@@ -20,6 +20,7 @@ pub const FORBIDDEN_ENV_VARS: &[&str] =
 pub const PORTABLE_MARKERS: &[&str] = &[crate::platform::PORTABLE_MARKER];
 
 /// Top-level entries inside the nightly profile root that, if present, must be directories.
+// i18n-exempt: these are fixed on-disk profile directory names.
 pub const FOLDER_ONLY_ENTRIES: &[&str] = &["Recovery", "Logs", "plugins", "Templates", "Commands", "themes", "Thumbnails"];
 
 /// Builds AniCraft's [`craft_nightly::AppProfileSpec`].
@@ -59,6 +60,7 @@ fn extra_forbidden_roots(env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf>
         if let Some(local) = non_empty_abs(&env, "LOCALAPPDATA") {
             roots.push(local.join("Programs").join("ArtCraft").join("AniCraft")); // i18n-exempt: a path component
         }
+        // i18n-exempt: these are Windows environment variable names.
         for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
             if let Some(base) = non_empty_abs(&env, key) {
                 roots.push(base.join("ArtCraft").join("AniCraft")); // i18n-exempt: a path component
