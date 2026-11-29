@@ -432,7 +432,16 @@ fn report_launch_profile_error(error: &str) {
 /// has been answered (the only answer that comes before the profile is validated).
 #[cfg(not(target_arch = "wasm32"))]
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
-    let early = launch_profile::prepare_launch(build_flavor::COMPILED, std::env::args_os().skip(1)).unwrap_or_else(|error| {
+    let argv: Vec<_> = std::env::args_os().skip(1).collect();
+    // Standalone version probes must work even without a resolvable profile directory.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1
+        && argv.len() == 1
+        && argv.first().is_some_and(|arg| arg == "--version" || arg == "-V")
+    {
+        let _ = writeln!(std::io::stdout(), "AniCraft {}", version_line()); // i18n-exempt: console text
+        return None;
+    }
+    let early = launch_profile::prepare_launch(build_flavor::COMPILED, argv).unwrap_or_else(|error| {
         report_launch_profile_error(&error.to_string());
         std::process::exit(2)
     });
