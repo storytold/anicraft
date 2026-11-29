@@ -160,8 +160,11 @@ mod tests {
             craft_nightly::validate_and_prepare_root(Path::new("relative/profile"), &spec),
             Err(craft_nightly::ProfileError::RelativeProfileRoot(_))
         ));
+        // Use a non-verbatim absolute path: on Windows `fs::canonicalize` returns a `\\?\`
+        // verbatim prefix where `Path::components()` does not parse `..` as `ParentDir`.
+        let traversal = std::env::temp_dir().join("sub").join("..").join("escape");
         assert!(matches!(
-            craft_nightly::validate_and_prepare_root(&tmp.path().join("sub/../escape"), &spec),
+            craft_nightly::validate_and_prepare_root(&traversal, &spec),
             Err(craft_nightly::ProfileError::ParentTraversalInProfileRoot(_))
         ));
 
