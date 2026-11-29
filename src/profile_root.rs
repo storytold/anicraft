@@ -34,7 +34,7 @@ pub fn app_profile_spec() -> craft_nightly::AppProfileSpec {
         forbidden_env_vars: FORBIDDEN_ENV_VARS,
         portable_markers: PORTABLE_MARKERS,
         folder_only_entries: FOLDER_ONLY_ENTRIES,
-        extra_forbidden_roots: extra_forbidden_roots(std::env::var_os),
+        extra_forbidden_roots: extra_forbidden_roots(|key| std::env::var_os(key)),
     }
 }
 
