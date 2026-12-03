@@ -108,6 +108,7 @@ pub use anicraft_svg as svg;
 /// Whether a path is an Animate document (`.fla`, `.xfl`, or an XFL folder) that `file.open`
 /// imports.
 pub use cmds_file::{Import, import_package, is_animate};
+pub use cmds_script::{NamedInstance, editing_path, named_instances};
 pub use cmds_modify::{Item as SelectedItem, transform_origins};
 
 #[derive(Debug, thiserror::Error)]
@@ -1370,6 +1371,7 @@ impl Session {
         let sounds: Vec<Value> = self.doc.sounds.iter().map(|x| json!({"id": x.id.0, "name": x.name, "format": x.format.label(), "rate": x.rate, "channels": x.channels, "seconds": x.seconds()})).collect();
         cut.noted(json!({
             "stage": {"width": self.doc.stage.width, "height": self.doc.stage.height, "fps": self.doc.stage.fps, "background": self.doc.stage.background.to_hex()},
+            "script_language": self.doc.script_language.key(),
             "frames": self.frame_count(),
             "frame": self.frame,
             "scene": self.scene,

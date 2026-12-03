@@ -949,7 +949,7 @@ fn screen_reader_names_are_translated_too() {
         if let Some(button) = a.s.doc.library.iter().find(|s| s.kind == anicraft_engine::doc::SymbolKind::Button).map(|s| s.id.0) {
             a.run("library.place", serde_json::json!({"symbol": button, "x": 100.0, "y": 100.0}));
         }
-        crate::actions_panel::open(a, crate::actions_panel::Tab::Instance);
+        crate::actions_panel::open(a);
     }));
     for style in ["brightness", "tint", "advanced", "alpha"] {
         found.extend(untranslated_names(&format!("colour effect {style}"), |a, _| {

@@ -20,11 +20,14 @@ fn a_kept_script_replaces_actions_in_one_undo_step_and_lists_verbatim() {
     assert_eq!((v["language"].as_str(), v["lines"].as_u64(), v["replaced"].as_str()), (Some("actionscript3"), Some(2), Some("actions")));
     assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript3, AS3.to_string())), "byte for byte");
     assert_eq!(s.undo_label(), Some("Set Frame Script"));
-    // The language alone; then the text again keeps that language.
-    s.execute("script.set", &json!({"layer": layer, "frame": 0, "language": "actionscript1or2"})).unwrap();
+    // Changing the document's script language updates kept scripts in one undo step; new scripts
+    // inherit it without a per-frame language parameter.
+    assert!(s.execute("script.set", &json!({"layer": layer, "frame": 0, "language": "actionscript1or2"})).is_err());
+    s.execute("script.set_language", &json!({"language": "actionscript1or2"})).unwrap();
     s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();"})).unwrap();
     assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript1or2, "stop();".into())));
     let list = s.execute("script.list", &json!({})).unwrap();
+    assert_eq!(list["script_language"].as_str(), Some("actionscript1or2"));
     assert_eq!(list["frames"].as_array().map(Vec::len), Some(1));
     assert_eq!((list["frames"][0]["text"].as_str(), list["frames"][0]["scene"].as_u64(), list["frames"][0]["layer_name"].as_str()), (Some("stop();"), Some(0), Some("Actions")));
     assert!(s.execute("script.list", &json!({"text": false})).unwrap()["frames"][0].get("text").is_none());
@@ -42,6 +45,82 @@ fn a_kept_script_replaces_actions_in_one_undo_step_and_lists_verbatim() {
     s.execute("script.set", &json!({"layer": layer, "frame": 5, "text": "trace(1);"})).unwrap();
     assert_eq!(s.execute("script.set", &json!({"layer": layer, "frame": 5, "text": "  \n"})).unwrap()["cleared"], 1);
     assert!(s.doc.timeline(0).layers[0].keyframes[1].script.is_none());
+}
+
+#[test]
+fn document_script_language_updates_all_scripts_normalizes_paste_and_infers_legacy_files() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    let sym = s.doc.library[0].id.0;
+    let sym_layer = s.doc.library[0].timeline.layers[0].id.0;
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();"})).unwrap();
+    s.execute("script.set", &json!({"symbol": sym, "layer": sym_layer, "frame": 0, "text": "play();"})).unwrap();
+
+    // Switching document language re-tags both scene and symbol scripts in one undo step.
+    let res = s.execute("script.set_language", &json!({"language": "actionscript1or2"})).unwrap();
+    assert_eq!((res["language"].as_str(), res["updated_scripts"].as_u64()), (Some("actionscript1or2"), Some(2)));
+    assert_eq!(s.doc.script_language, Language::ActionScript1or2);
+    assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript1or2, "stop();".into())));
+    assert_eq!(
+        s.doc.library[0].timeline.layers[0].keyframes[0].script.as_ref().and_then(FrameScript::source).map(|x| x.language),
+        Some(Language::ActionScript1or2)
+    );
+    // `script.check` defaults to the document's active script language.
+    let chk = s.execute("script.check", &json!({"text": "stop();"})).unwrap();
+    assert_eq!(chk["runs"], false, "AS1/2 script does not run in the AS3-subset player");
+
+    // Legacy `.anicraft` JSON without top-level `script_language` infers `ActionScript1or2` from kept scripts.
+    let mut raw: Value = serde_json::to_value(&s.doc).unwrap();
+    raw.as_object_mut().unwrap().remove("script_language");
+    let loaded: anicraft_doc::Document = serde_json::from_value(raw).unwrap();
+    assert_eq!(loaded.script_language, Language::ActionScript1or2);
+
+    // Pasting frames from an AS1/2 document into an AS3 document normalizes the pasted script's language.
+    s.execute("timeline.copy_frames", &json!({"layer": layer, "from": 0, "to": 0})).unwrap();
+    let mut dest = Session { frame_clipboard: s.frame_clipboard.clone(), ..Default::default() };
+    assert_eq!(dest.doc.script_language, Language::ActionScript3);
+    dest.execute("timeline.paste_frames", &json!({"frame": 0})).unwrap();
+    assert_eq!(kept(&dest, 0, 0), Some((Language::ActionScript3, "stop();".into())));
+
+    // Single undo restores both scripts and document language back to AS3.
+    s.undo().unwrap();
+    assert_eq!(s.doc.script_language, Language::ActionScript3);
+    assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript3, "stop();".into())));
+}
+
+#[test]
+fn group_member_scripts_are_normalized_with_document_language() {
+    use anicraft_doc::{Element, ElementId, Keyframe, Layer, LayerId, Timeline, actions::SourceScript};
+    use std::sync::Arc;
+
+    let mut doc = anicraft_doc::Document::default();
+    let mut member_key = Keyframe::new(0, 1);
+    member_key.script = Some(FrameScript::Source(Arc::new(SourceScript::new(Language::ActionScript1or2, "stop();"))));
+    let mut member_layer = Layer::new(LayerId(doc.alloc_id()), "Inner");
+    member_layer.keyframes = vec![Arc::new(member_key)];
+    let group_id = ElementId(doc.alloc_id());
+    let group = Element {
+        id: group_id,
+        name: String::new(),
+        transform: Default::default(),
+        color: Default::default(),
+        kind: ElementKind::Group { members: Timeline { layers: vec![Arc::new(member_layer)] } },
+    };
+    let layer = Arc::make_mut(&mut doc.timeline_mut(0).layers[0]);
+    Arc::make_mut(&mut layer.keyframes[0]).elements.push(Arc::new(group));
+
+    // Legacy load infers AS1/2 from the nested group script.
+    let mut raw: Value = serde_json::to_value(&doc).unwrap();
+    raw.as_object_mut().unwrap().remove("script_language");
+    let loaded: anicraft_doc::Document = serde_json::from_value(raw).unwrap();
+    assert_eq!(loaded.script_language, Language::ActionScript1or2);
+
+    // Changing the document language updates the nested group script too.
+    let updated = doc.set_script_language(Language::ActionScript3);
+    assert_eq!(updated, 1);
+    let ElementKind::Group { members } = &doc.timeline(0).layers[0].keyframes[0].elements[0].kind else { panic!("expected group") };
+    let lang = members.layers[0].keyframes[0].script.as_ref().and_then(FrameScript::source).map(|s| s.language);
+    assert_eq!(lang, Some(Language::ActionScript3));
 }
 
 #[test]
@@ -160,7 +239,7 @@ var n:int = 1; switch (n) { }"})).unwrap();
     let list = s.execute("script.list", &json!({"text": false})).unwrap();
     assert_eq!((list["frames"][0]["runs"].as_bool(), list["frames"][0]["problems"][0]["line"].as_u64()), (Some(false), Some(2)));
     // Plug-ins may read and write kept scripts, as they may actions.
-    for id in ["script.set", "script.clear", "script.list", "script.set_class", "script.check"] {
+    for id in ["script.set", "script.clear", "script.list", "script.set_class", "script.check", "script.insert_instance_path"] {
         assert!(crate::cmds_plugin::plugin_may_call(id).is_ok(), "{id}");
     }
 }
@@ -390,5 +469,156 @@ fn fields_embed_glyph_outlines_in_the_html_export() {
     let e = crate::embed::embedded_faces(&doc);
     assert!(e.faces.is_empty() && e.summary[0]["state"] == "not installed", "{:?}", e.summary);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A named movie clip or button as `script.insert_instance_path` lists it, outer first.
+struct Listed {
+    name: String,
+    path: String,
+    absolute: String,
+    kind: String,
+    children: usize,
+}
+
+fn listed(v: &Value) -> Vec<Listed> {
+    let mut out = Vec::new();
+    fn walk(v: &Value, out: &mut Vec<Listed>) {
+        let Some(rows) = v.as_array() else { return };
+        for n in rows {
+            out.push(Listed {
+                name: n["name"].as_str().unwrap_or("").to_string(),
+                path: n["relative"].as_str().unwrap_or("").to_string(),
+                absolute: n["absolute"].as_str().unwrap_or("").to_string(),
+                kind: n["kind"].as_str().unwrap_or("").to_string(),
+                children: n["children"].as_array().map(|c| c.len()).unwrap_or(0),
+            });
+            walk(&n["children"], out);
+        }
+    }
+    walk(v, &mut out);
+    out
+}
+
+fn clip(s: &mut Session, name: &str, kind: &str) -> u64 {
+    s.execute("library.new_symbol", &json!({"name": name, "kind": kind, "edit": false})).unwrap()["symbol"].as_u64().unwrap()
+}
+
+fn place_named(s: &mut Session, symbol: u64, name: &str) -> u64 {
+    let el = s.execute("library.place", &json!({"symbol": symbol})).unwrap()["element"].as_u64().unwrap();
+    s.execute("instance.set_name", &json!({"element": el, "name": name})).unwrap();
+    el
+}
+
+#[test]
+fn insert_instance_path_lists_nested_names_in_order_and_leaves_out_what_a_script_cannot_address() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    // n0 contains n1 … contains n5. A graphic with a name, an unnamed clip, and a button that
+    // itself holds a named clip.
+    let mut inner = None;
+    for i in (0..6).rev() {
+        let id = clip(&mut s, &format!("c{i}"), "movie_clip");
+        if let Some(child) = inner {
+            s.execute("symbol.edit", &json!({"symbol": id})).unwrap();
+            place_named(&mut s, child, &format!("n{}", i + 1));
+            s.execute("symbol.exit", &json!({"all": true})).unwrap();
+        }
+        inner = Some(id);
+    }
+    place_named(&mut s, inner.unwrap(), "n0");
+    let graphic = clip(&mut s, "Art", "graphic");
+    let painted = s.execute("library.place", &json!({"symbol": graphic})).unwrap()["element"].as_u64().unwrap();
+    {
+        let tl = s.doc.timeline_mut(s.scene);
+        for layer in &mut tl.layers {
+            let layer = std::sync::Arc::make_mut(layer);
+            for frame in &mut layer.keyframes {
+                let frame = std::sync::Arc::make_mut(frame);
+                for element in &mut frame.elements {
+                    if element.id.0 == painted {
+                        std::sync::Arc::make_mut(element).name = "painted".into();
+                    }
+                }
+            }
+        }
+    }
+    let spare = clip(&mut s, "Spare", "movie_clip");
+    s.execute("library.place", &json!({"symbol": spare})).unwrap();
+    let hidden = clip(&mut s, "Hidden", "movie_clip");
+    let button = clip(&mut s, "Go", "button");
+    s.execute("symbol.edit", &json!({"symbol": button})).unwrap();
+    place_named(&mut s, hidden, "inside_btn");
+    s.execute("symbol.exit", &json!({"all": true})).unwrap();
+    place_named(&mut s, button, "go_btn");
+
+    let before = s.doc.clone();
+    let label = s.undo_label().map(str::to_string);
+    let v = s.execute("script.insert_instance_path", &json!({})).unwrap();
+    assert_eq!(s.doc, before, "listing changes nothing");
+    assert_eq!(s.undo_label().map(str::to_string), label);
+    assert_eq!(v["from_main_known"], true);
+    assert!(v["from_main"].as_array().is_some_and(|a| a.is_empty()), "the main timeline has no chain above it: {}", v["from_main"]);
+
+    let top: Vec<&str> = v["instances"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
+    assert!(top.contains(&"n0") && top.contains(&"go_btn"), "{top:?}");
+    assert!(top.iter().all(|n| *n == "n0" || *n == "go_btn"), "graphics and unnamed instances stay out: {top:?}");
+    let flat = listed(&v["instances"]);
+    let at = |name: &str| flat.iter().position(|n| n.name == name);
+    let (n0, n1) = (at("n0").expect("outer"), at("n1").expect("the clip inside it"));
+    assert!(n0 < n1, "a parent is listed before what it contains");
+    assert!(at("n5").is_none(), "the walk stops short of the deepest name");
+    assert!(flat.iter().all(|n| n.name != "painted" && n.name != "inside_btn" && n.kind != "graphic"));
+    let outer = &flat[n0];
+    let inner = &flat[n1];
+    assert!(outer.absolute.starts_with("root.") && outer.absolute.ends_with(&outer.path));
+    assert!(inner.path.find("n0") < inner.path.find("n1"), "the relative path names the outer instance first: {}", inner.path);
+    assert!(inner.absolute.starts_with("root.") && inner.absolute.ends_with(&inner.path));
+    let btn = flat.iter().find(|n| n.name == "go_btn").expect("the button");
+    assert_eq!(btn.kind, "button");
+    assert_eq!(btn.children, 0, "a button is listed and not opened");
+}
+
+#[test]
+fn insert_instance_path_starts_at_the_main_timeline_only_when_the_way_there_is_named() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    let outer = clip(&mut s, "Ball", "movie_clip");
+    let inner = clip(&mut s, "Wheel", "movie_clip");
+    s.execute("symbol.edit", &json!({"symbol": outer})).unwrap();
+    place_named(&mut s, inner, "wheel_mc");
+    s.execute("symbol.exit", &json!({"all": true})).unwrap();
+    let placed = place_named(&mut s, outer, "ball_mc");
+
+    // Opened from the named instance: the absolute path includes that name, the relative one does not.
+    s.execute("symbol.edit", &json!({"id": placed})).unwrap();
+    let v = s.execute("script.insert_instance_path", &json!({})).unwrap();
+    assert_eq!(v["from_main_known"], true);
+    assert!(v["from_main"].as_array().is_some_and(|a| a.iter().any(|n| n == "ball_mc")), "{}", v["from_main"]);
+    let here = listed(&v["instances"]);
+    let wheel = here.iter().find(|n| n.name == "wheel_mc").expect("the instance on this timeline");
+    assert!(wheel.path.split('.').all(|part| part != "ball_mc"), "relative to this timeline: {}", wheel.path);
+    assert!(wheel.absolute.starts_with("root."));
+    assert!(wheel.absolute.find("ball_mc") < wheel.absolute.find("wheel_mc"), "{}", wheel.absolute);
+
+    // Opened from the Library, the chain of names is unknown, so the absolute path does not invent one.
+    s.execute("symbol.exit", &json!({"all": true})).unwrap();
+    s.execute("symbol.edit", &json!({"symbol": outer})).unwrap();
+    let v = s.execute("script.insert_instance_path", &json!({})).unwrap();
+    assert!(v["from_main"].is_null() && v["from_main_known"] == false, "{v}");
+    let wheel = listed(&v["instances"]).into_iter().find(|n| n.name == "wheel_mc").expect("still listed");
+    assert!(wheel.absolute.starts_with("root."));
+    assert!(wheel.absolute.split('.').all(|part| part != "ball_mc"), "{}", wheel.absolute);
+
+    // Asking for a symbol's timeline, from the main timeline, is the same: that chain is not this one.
+    s.execute("symbol.exit", &json!({"all": true})).unwrap();
+    let v = s.execute("script.insert_instance_path", &json!({"symbol": outer})).unwrap();
+    assert!(v["from_main"].is_null() && v["from_main_known"] == false);
+    let wheel = listed(&v["instances"]).into_iter().find(|n| n.name == "wheel_mc").expect("the symbol's instances");
+    assert!(wheel.absolute.starts_with("root.") && wheel.absolute.split('.').all(|part| part != "ball_mc"), "{}", wheel.absolute);
+
+    let mut blank = Session::new(anicraft_doc::Document::default());
+    let label = blank.undo_label().map(str::to_string);
+    let v = blank.execute("script.insert_instance_path", &json!({})).unwrap();
+    assert!(v["instances"].as_array().is_some_and(|a| a.is_empty()));
+    assert_eq!(blank.undo_label().map(str::to_string), label);
+    assert!(blank.execute("script.insert_instance_path", &json!({"symbol": "no"})).is_err());
 }
 

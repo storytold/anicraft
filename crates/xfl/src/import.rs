@@ -1601,6 +1601,7 @@ fn import_from_with_budget<'a>(read: &'a Reader<'a>, fonts: Option<&'a Fonts>, b
         faces: HashMap::new(),
     };
     b.publish_settings()?;
+    b.doc.script_language = b.language;
     // Only symbols keep a script class yet.
     for _ in root.list("media").iter().filter(|m| m.attr("linkageClassName").is_some_and(|c| !c.trim().is_empty())) {
         b.report.skip("linkage classes on bitmaps and sounds (left out)");

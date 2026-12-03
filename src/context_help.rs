@@ -91,10 +91,11 @@ pub enum Dialog {
     ManageSavedCommands,
     Palette,
     CloseUnsaved,
+    InsertInstancePath,
 }
 
 impl Dialog {
-    pub const ALL: [Dialog; 32] = [
+    pub const ALL: [Dialog; 33] = [
         Dialog::Preferences,
         Dialog::Shortcuts,
         Dialog::Licenses,
@@ -127,6 +128,7 @@ impl Dialog {
         Dialog::ManageSavedCommands,
         Dialog::Palette,
         Dialog::CloseUnsaved,
+        Dialog::InsertInstancePath,
     ];
 
     /// The id its window is drawn under (`egui::Window::id`), for the ones that are windows.
@@ -158,6 +160,7 @@ impl Dialog {
             Dialog::ManageWorkspaces => "manage_workspaces",
             Dialog::SaveAsCommand => "save_as_command",
             Dialog::ManageSavedCommands => "manage_saved_commands",
+            Dialog::InsertInstancePath => "insert_instance_path",
             Dialog::Updates | Dialog::PluginSettings | Dialog::AudioKeys | Dialog::LipSync | Dialog::Palette | Dialog::CloseUnsaved => return None,
         })
     }
@@ -195,6 +198,7 @@ impl Dialog {
             Dialog::ManageSavedCommands => "saved-commands.md#managing-saved-commands",
             Dialog::Palette => "workspace.md#the-command-palette",
             Dialog::CloseUnsaved => "getting-started.md#save-your-work",
+            Dialog::InsertInstancePath => "interactivity.md#insert-an-instance-path",
         }
     }
 }

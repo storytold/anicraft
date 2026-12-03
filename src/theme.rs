@@ -43,6 +43,13 @@ pub struct Tokens {
     pub text: Color32,
     pub text_dim: Color32,
     pub text_faint: Color32,
+    /// Script editor syntax colours (ADR 0013): keywords, built-in names, string literals,
+    /// comments and numbers. Plain names, operators and punctuation use `text`.
+    pub code_keyword: Color32,
+    pub code_builtin: Color32,
+    pub code_string: Color32,
+    pub code_comment: Color32,
+    pub code_number: Color32,
     /// Selection, focus, active tool.
     pub accent: Color32,
     pub accent_dim: Color32,
@@ -153,6 +160,11 @@ pub const GRAPHITE: Tokens = Tokens {
     text_dim: Color32::from_rgb(0xb0, 0xb0, 0xb8),
     // ≥ 4.5:1 on every surface up to `header`, so even hints stay readable.
     text_faint: Color32::from_rgb(0x98, 0x98, 0xa2),
+    code_keyword: Color32::from_rgb(0x9a, 0x72, 0xff),
+    code_builtin: Color32::from_rgb(0x5c, 0xc2, 0xf7),
+    code_string: Color32::from_rgb(0x3a, 0xd2, 0xb4),
+    code_comment: Color32::from_rgb(0x8f, 0x9a, 0xa8),
+    code_number: Color32::from_rgb(0xf2, 0xa1, 0x3b),
     accent: Color32::from_rgb(0x2e, 0x66, 0xf0),
     accent_end: Color32::from_rgb(0x2e, 0x66, 0xf0),
     accent_dim: Color32::from_rgb(0x1f, 0x35, 0x70),
@@ -218,6 +230,11 @@ pub const HIGH_CONTRAST: Tokens = Tokens {
     text: Color32::from_rgb(0xff, 0xff, 0xff),
     text_dim: Color32::from_rgb(0xe8, 0xe8, 0xe8),
     text_faint: Color32::from_rgb(0xc8, 0xc8, 0xc8),
+    code_keyword: Color32::from_rgb(0xc9, 0xa7, 0xff),
+    code_builtin: Color32::from_rgb(0x6f, 0xd3, 0xff),
+    code_string: Color32::from_rgb(0x74, 0xff, 0xb0),
+    code_comment: Color32::from_rgb(0xc8, 0xc8, 0xc8),
+    code_number: Color32::from_rgb(0xff, 0xd8, 0x1a),
     accent: Color32::from_rgb(0xff, 0xd8, 0x1a),
     accent_end: Color32::from_rgb(0xff, 0xd8, 0x1a),
     accent_dim: Color32::from_rgb(0x4d, 0x3d, 0x00),
@@ -290,6 +307,11 @@ pub const LIGHT: Tokens = Tokens {
     text: rgb(0x17171b),
     text_dim: rgb(0x44444d),
     text_faint: rgb(0x5c5c66),
+    code_keyword: rgb(0x5b2fc4),
+    code_builtin: rgb(0x1a6fb5),
+    code_string: rgb(0x0f6b52),
+    code_comment: rgb(0x5c5c66),
+    code_number: rgb(0x8a5300),
     accent: rgb(0x2457e0),
     accent_end: rgb(0x2457e0),
     accent_dim: rgb(0xd3dffb),
@@ -545,6 +567,11 @@ colour_roles!(
     text,
     text_dim,
     text_faint,
+    code_keyword,
+    code_builtin,
+    code_string,
+    code_comment,
+    code_number,
     accent,
     accent_dim,
     accent_end,
@@ -654,6 +681,11 @@ pub fn shortfalls(t: &Tokens, standard: Standard) -> Vec<Shortfall> {
         need(format!("accent_text on {s}"), t.accent_text, bg, 4.5, 4.5, true);
         need(format!("error on {s}"), t.error, bg, 4.5, 4.5, true);
         need(format!("ok on {s}"), t.ok, bg, 4.5, 4.5, true);
+    }
+    // The script editor's syntax colours, on its inset field. Reported, not refused: a theme
+    // made before these roles existed keeps the base's colours, which its own `field` may not suit.
+    for (role, c) in [("code_keyword", t.code_keyword), ("code_builtin", t.code_builtin), ("code_string", t.code_string), ("code_comment", t.code_comment), ("code_number", t.code_number)] {
+        need(format!("{role} on field"), c, t.field, 4.5, 4.5, false);
     }
     need("text on hover".into(), t.text, t.hover, 4.5, 4.5, true);
     // A selected row.
