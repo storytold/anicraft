@@ -70,6 +70,8 @@ pub fn plugin_may_call(id: &str) -> std::result::Result<(), &'static str> {
             // show and snap is how you work.
             "view" if matches!(id, "view.aids" | "view.guide_add" | "view.guide_move" | "view.guide_delete" | "view.guides_clear") => Ok(()),
             "view" => Err("plug-ins can't change how your stage shows and snaps"),
+            // How the script editor shows its code is the artist's working setting too (#725).
+            "script" if matches!(id, "script.word_wrap" | "script.invisibles" | "script.line_numbers") => Err("plug-ins can't change how your script editor shows"),
             ns if DOCUMENT.contains(&ns) => Ok(()),
             _ => Err("plug-ins can't call this command"),
         },

@@ -139,6 +139,15 @@ pub struct Prefs {
     pub timeline_layer_w: f32,
     /// The timeline's parenting view (ADR 0113): the layer list shows each layer's parent.
     pub timeline_parenting: bool,
+    /// View › Word Wrap (#725): long lines in the Actions panel's code wrap inside the editor
+    /// instead of running past its edge. Off in older files.
+    pub word_wrap: bool,
+    /// View › Show Invisible Characters (#725): spaces, tabs and line ends show as faint marks
+    /// in the code. Off in older files.
+    pub invisibles: bool,
+    /// View › Line Numbers (#725): the gutter beside the code. On in older files, as it was
+    /// always there.
+    pub line_numbers: bool,
     /// Keyboard shortcuts the user changed: action id → its full list of keys (empty =
     /// unbound). Actions not listed keep their defaults (`keymap`).
     pub shortcuts: std::collections::BTreeMap<String, Vec<String>>,
@@ -251,6 +260,9 @@ impl Default for Prefs {
             timeline_short_rows: false,
             timeline_layer_w: LAYER_W_DEFAULT,
             timeline_parenting: false,
+            word_wrap: false,
+            invisibles: false,
+            line_numbers: true,
             shortcuts: Default::default(),
             autosave: true,
             autosave_secs: 60,
