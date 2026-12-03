@@ -486,6 +486,8 @@ fn hostile_input_never_panics_and_ends_quickly() {
     for _ in 0..5_000 {
         let n = rng.next() as usize % 80;
         let src: String = (0..n).map(|_| rng.pick(&PIECES)).collect();
+        // Formatting token soup must never panic and must end quickly.
+        let _ = format(&src, &Options::default());
         if let Ok(c) = compile(&src) {
             compiled += 1;
             // What compiles runs, within its fuel, whatever it is.
@@ -499,7 +501,9 @@ fn hostile_input_never_panics_and_ends_quickly() {
     for _ in 0..1_000 {
         let n = rng.next() as usize % 200;
         let bytes: Vec<u8> = (0..n).map(|_| rng.next() as u8).collect();
-        let _ = compile(&String::from_utf8_lossy(&bytes));
+        let text = String::from_utf8_lossy(&bytes);
+        let _ = compile(&text);
+        let _ = format(&text, &Options::default());
     }
     assert!(compiled > 0, "some soup should compile (empty scripts at least)");
     assert!(t0.elapsed().as_secs_f32() < 20.0, "fuzzing took {:?}", t0.elapsed());

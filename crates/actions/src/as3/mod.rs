@@ -29,8 +29,11 @@
 pub mod ir;
 mod lex;
 mod lower;
+pub mod format;
 mod parse;
 pub mod run;
+
+pub use format::{Options, format, try_format};
 
 use ir::{Function, Ty};
 use serde::{Deserialize, Serialize};

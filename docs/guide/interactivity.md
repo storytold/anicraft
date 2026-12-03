@@ -134,8 +134,15 @@ window, it floats inside the editor and says why.
 ## Frame scripts in ActionScript 3.0
 
 Animate documents often carry ActionScript on their frames, and you can write your own. In the
-Actions panel's **Frame** tab, set **Type** to **Script**. The script view has line numbers, a
-**Language** menu and edits live; a burst of typing undoes in one step.
+Actions panel's **Frame** tab, set **Type** to **Script**. The script view has line numbers and
+edits live; a burst of typing undoes in one step.
+
+The script language belongs to the whole document, as in Animate: every script in it is
+ActionScript 3.0, ActionScript 1.0 & 2.0, or Other (for older documents that only hold scripts in
+another language, kept as text that does not run). The Actions panel shows it; change it
+in **Properties › Document** or **Publish Settings** (**Script language**). An imported Animate
+document keeps the language its publish settings name, even if it has no scripts yet, and
+scripts pasted from another document take this document's language.
 
 ```actionscript
 stop();
