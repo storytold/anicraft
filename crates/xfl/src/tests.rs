@@ -594,6 +594,20 @@ trace(n);]]></script></Actionscript><elements><DOMSymbolInstance libraryItemName
 }
 
 #[test]
+fn the_documents_script_language_is_kept_when_no_keyframe_has_a_script() {
+    // #714: the language was only stamped on frame scripts, so a package without any came in
+    // as ActionScript 3.0 and the next script typed into it was in the wrong language.
+    let doc = r#"<DOMDocument><timelines><DOMTimeline name="Scene 1"><layers><DOMLayer name="art"><frames>
+        <DOMFrame index="0"><elements/></DOMFrame></frames></DOMLayer></layers></DOMTimeline></timelines></DOMDocument>"#;
+    let settings = r#"<flash_profiles><flash_profile name="Default" current="true"><PublishFlashProperties><ActionScriptVersion>2</ActionScriptVersion></PublishFlashProperties></flash_profile></flash_profiles>"#;
+    let (d, _) = import(&HashMap::from([("DOMDocument.xml", doc), ("PublishSettings.xml", settings)])).unwrap();
+    assert!(d.timelines().flat_map(|tl| tl.layers.iter()).flat_map(|l| l.keyframes.iter()).all(|k| k.script.is_none()), "the package holds no frame script");
+    assert_eq!(d.script_language, anicraft_doc::Language::ActionScript1or2, "its publish profile says ActionScript 2");
+    let (plain, _) = import(&HashMap::from([("DOMDocument.xml", doc)])).unwrap();
+    assert_ne!(plain.script_language, d.script_language, "without publish settings it is the default, not what the profile said");
+}
+
+#[test]
 fn shared_symbol_metadata_views_keep_prefixed_library_mapping_and_defaults() {
     let document = r#"<x:DOMDocument xmlns:x="http://ns.adobe.com/xfl/2008/">
       <x:symbols>

@@ -6,7 +6,8 @@
 //!
 //! `script.set / clear / list` edit and list a keyframe's kept script; `script.check` says
 //! whether a text would run; `script.set_class` sets a symbol's linkage class or the document
-//! class. A keyframe holds actions, a plug-in
+//! class. `script.find` and `script.replace_all` search every kept script in the document.
+//! A keyframe holds actions, a plug-in
 //! frame script *or* a kept script (one `Keyframe.script`), so setting one replaces the other,
 //! as one undo step.
 
@@ -23,11 +24,19 @@ use std::sync::Arc;
 pub fn specs() -> Vec<CommandSpec> {
     let c = |id, label, menu, shortcut, params, mutates, run| CommandSpec { id, label, menu, shortcut, params, mutates, run };
     vec![
-        c("script.set", "Set Frame Script", "", None, "{text?: the script, verbatim (\"\" clears; at most 1 MiB), language?: actionscript3|actionscript1or2|other (default: the script's, else actionscript3), symbol?: id, layer?, frame?} keeps a script on the keyframe at the frame (it replaces actions there); ActionScript 3.0 in the subset runs in Test Movie and the HTML export, the rest is kept and not run (`runs`, `problems` say which)", true, set as crate::RunFn),
+        c("script.set", "Set Frame Script", "", None, "{text?: the script, verbatim (\"\" clears; at most 1 MiB), language?: must match the document's script_language if passed, symbol?: id, layer?, frame?} keeps a script on the keyframe at the frame in the document's script language (it replaces actions there); ActionScript 3.0 in the subset runs in Test Movie and the HTML export, the rest is kept and not run (`runs`, `problems` say which)", true, set as crate::RunFn),
+        c("script.set_language", "Set Script Language", "", None, "{language: actionscript3|actionscript1or2|other} sets the document's script language and updates all kept frame scripts in one undo step", true, set_language),
         c("script.clear", "Clear Frame Script", "", None, "{symbol?, layer?, frame?} removes the keyframe's kept script (actions are left alone: actions.clear)", true, clear),
-        c("script.list", "List Frame Scripts", "", None, "{text?: bool (default true)} every kept script in every scene and symbol, with its text, whether it runs and its problems, plus symbol linkage classes and the document class", false, list),
-        c("script.check", "Check Frame Script", "", None, "{text: the script, language?: actionscript3|actionscript1or2|other (default actionscript3)} whether it would run (the ActionScript 3.0 subset, ADR 0013), its problems with line and column, what is ignored, the names it takes from other frames of its timeline (`uses`), and what it compiles to (`steps`, `program`); changes nothing", false, check),
+        c("script.list", "List Frame Scripts", "", None, "{text?: bool (default true)} every kept script in every scene and symbol, with its text, whether it runs and its problems, plus the document's script language, symbol linkage classes and the document class", false, list),
+        c("script.check", "Check Frame Script", "", None, "{text: the script, language?: actionscript3|actionscript1or2|other (default: the document's script language)} whether it would run (the ActionScript 3.0 subset, ADR 0013), its problems with line and column, what is ignored, the names it takes from other frames of its timeline (`uses`), and what it compiles to (`steps`, `program`); changes nothing", false, check),
         c("script.set_class", "Set Script Class", "", None, "{symbol?: id (default: the document), class: dotted class name (\"\" clears), base?: the class it extends} sets a symbol's linkage class, or the document class; kept as text, not run", true, set_class),
+        c("script.find", "Find in Scripts", "Edit", None, "{text: what to find (plain text, not a pattern), match_case?: bool (default false), whole_word?: bool (default false)} → {matches: [{scene | symbol, layer, frame (the keyframe's first frame, from 0), line, column (both from 1, in characters), line_text}], total} every match in every kept frame script, scenes then symbols; action lists and plug-in entries are not scripts", false, find),
+        c("script.replace_all", "Replace in Scripts", "", None, "{text, replacement (plain text; empty removes the match; a $ is kept as written), match_case?, whole_word?} replaces every match in every kept frame script, as one undo step (asks first above 100 matches) → {replaced, scripts, skipped, notes}; a script that would pass 1 MiB is left unchanged and counted in skipped; a script left blank is cleared", true, replace_all),
+        c("script.goto_line", "Go to Line", "Edit", None, "{line: a 1-based line number, symbol?: id, layer?, frame?} → {line, column: 1, index (the line start's 0-based character offset), total_lines} where the caret goes for that line of the one kept frame script at that keyframe (default: the keyframe being edited); a line past the end clamps to the last line and a line below 1 to the first; an empty script is line 1, character 0; changes nothing", false, goto_line),
+        c("script.find_in", "Find in Script", "Edit", None, "{text, match_case?: bool (default false), whole_word?: bool (default false), regex?: bool (default false; a pattern, run in linear time and size-limited), symbol?: id, layer?, frame?} → {matches: [{start, end (characters, from 0), line, column (from 1)}], total, truncated} every match in the one kept frame script at that keyframe (default: the keyframe being edited); changes nothing", false, find_in),
+        c("script.find_next", "Find Next in Script", "", None, "{the script.find_in query, at?: the current match's character start (leave it out for the first)} → {index, start, end, line, column, total, wrapped} the match after `at`, wrapping round to the first; `index` is null when there is no match", false, find_next),
+        c("script.find_prev", "Find Previous in Script", "", None, "{the script.find_in query, at?: the current match's character start (leave it out for the last)} → {index, start, end, line, column, total, wrapped} the match before `at`, wrapping round to the last; `index` is null when there is no match", false, find_prev),
+        c("script.replace_in", "Replace in Script", "", None, "{text, replacement (with regex, $1 and ${name} put back a group; empty removes the match), match_case?, whole_word?, regex?, at?: the character start of the one match to replace (omit: every match), symbol?: id, layer?, frame?} → {replaced, cleared, text, after (the character just past the one replacement)} replaces matches in the one kept frame script as one undo step; a script left blank is cleared; a result past 1 MiB is refused whole", true, replace_in),
     ]
 }
 
@@ -76,12 +85,12 @@ fn links(doc: &Document, which: Option<TimelineRef>, c: &CompileResult) -> Vec<P
     }
 }
 
-fn check(_: &mut Session, p: &Value) -> Result<Value> {
+fn check(s: &mut Session, p: &Value) -> Result<Value> {
     let text = str_req(p, "text")?;
     if text.len() > actions::MAX_SOURCE_BYTES {
         return Err(EngineError::Param(format!("a script is at most {} KiB", actions::MAX_SOURCE_BYTES / 1024)));
     }
-    let script = SourceScript::new(language(p)?.unwrap_or_default(), text);
+    let script = SourceScript::new(language(p)?.unwrap_or(s.doc.script_language), text);
     let c = script.compiled();
     let mut v = status(c, &[]);
     if let Ok(c) = c {
@@ -92,27 +101,42 @@ fn check(_: &mut Session, p: &Value) -> Result<Value> {
     Ok(v)
 }
 
+fn set_language(s: &mut Session, p: &Value) -> Result<Value> {
+    let lang = language(p)?.ok_or_else(|| EngineError::Param("param 'language' is required".into()))?;
+    let updated = s.doc.set_script_language(lang);
+    Ok(json!({"language": lang.key(), "updated_scripts": updated}))
+}
+
 fn set(s: &mut Session, p: &Value) -> Result<Value> {
     let lang = language(p)?;
+    if let Some(l) = lang
+        && l != s.doc.script_language
+    {
+        return Err(EngineError::Param(format!(
+            "frame scripts use the document's script language ({}); call script.set_language to change the document",
+            s.doc.script_language.key()
+        )));
+    }
     let text = match p.get("text") {
         None | Some(Value::Null) => None,
         Some(Value::String(t)) => Some(t.clone()),
         Some(_) => return Err(EngineError::Param("param 'text' must be a string".into())),
     };
     if text.is_none() && lang.is_none() {
-        return Err(EngineError::Param("pass 'text' (the script), or 'language' to change a kept script's".into()));
+        return Err(EngineError::Param("pass 'text' (the script)".into()));
     }
     if let Some(t) = &text
         && t.len() > actions::MAX_SOURCE_BYTES
     {
         return Err(EngineError::Param(format!("a script is at most {} KiB", actions::MAX_SOURCE_BYTES / 1024)));
     }
+    let doc_lang = s.doc.script_language;
     let (lid, k) = keyframe_in(s, p, Scope::Keeps)?;
     let before = what(&k.script);
     let old = k.script.as_ref().and_then(FrameScript::source).cloned();
     let text = match text {
         Some(t) => t,
-        None => old.as_ref().map(|o| o.text.clone()).ok_or_else(|| EngineError::State(format!("the keyframe at frame {} keeps no script to change the language of", k.start + 1)))?,
+        None => old.as_ref().map(|o| o.text.clone()).ok_or_else(|| EngineError::State(format!("the keyframe at frame {} keeps no script", k.start + 1)))?,
     };
     if text.trim().is_empty() {
         // An empty script clears it (not actions that are there).
@@ -122,7 +146,7 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return Ok(json!({"layer": lid.0, "keyframe": k.start, "cleared": u32::from(cleared)}));
     }
-    let script = SourceScript::new(lang.or(old.map(|o| o.language)).unwrap_or_default(), text);
+    let script = SourceScript::new(doc_lang, text);
     script.check().map_err(EngineError::Param)?;
     let mut out = json!({"layer": lid.0, "keyframe": k.start, "language": script.language.key(), "lines": script.lines(), "bytes": script.text.len(), "replaced": if before == json!("script") { Value::Null } else { before }});
     let script = Arc::new(script);
@@ -167,7 +191,7 @@ fn list(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let classes: Vec<Value> = s.doc.library.iter().filter_map(|sym| sym.linkage.as_ref().map(|l| json!({"symbol": sym.id.0, "name": sym.name, "class": l.class, "base": l.base}))).collect();
-    Ok(json!({"frames": frames, "classes": classes, "document_class": s.doc.document_class}))
+    Ok(json!({"script_language": s.doc.script_language.key(), "frames": frames, "classes": classes, "document_class": s.doc.document_class}))
 }
 
 fn set_class(s: &mut Session, p: &Value) -> Result<Value> {
@@ -195,4 +219,320 @@ fn set_class(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({"symbol": id.0, "class": class, "base": base}))
         }
     }
+}
+
+/// The plain-text pattern `script.find` and `script.replace_all` share. Patterns are not
+/// accepted: the text is escaped, so a character such as `.` matches itself.
+fn pattern(p: &Value) -> Result<regex::Regex> {
+    let opts = crate::find::TextOptions {
+        match_case: opt_bool(p, "match_case")?.unwrap_or(false),
+        whole_word: opt_bool(p, "whole_word")?.unwrap_or(false),
+        regex: false,
+    };
+    match crate::find::text_needle(str_req(p, "text")?, opts)? {
+        crate::find::Needle::Text { re, .. } => Ok(re),
+        crate::find::Needle::Font(_) | crate::find::Needle::Color(_) | crate::find::Needle::Symbol(_) | crate::find::Needle::Sound(_) | crate::find::Needle::Bitmap(_) => Err(EngineError::Param("type something to find".into())),
+    }
+}
+
+/// A byte offset snapped back to a character boundary, so a column is never read mid-character.
+fn char_floor(text: &str, at: usize) -> usize {
+    let at = at.min(text.len());
+    if text.is_char_boundary(at) {
+        return at;
+    }
+    let mut floor = 0usize;
+    for (i, _) in text.char_indices() {
+        if i >= at {
+            break;
+        }
+        floor = i;
+    }
+    floor
+}
+
+/// 1-based line and character column of byte `at`, and that line with a trailing CR removed.
+fn line_at(text: &str, at: usize) -> (u32, u32, String) {
+    let at = char_floor(text, at);
+    let mut line = 1u32;
+    let mut start = 0usize;
+    for (i, c) in text.char_indices() {
+        if i >= at {
+            break;
+        }
+        if c == '\n' {
+            line = line.saturating_add(1);
+            start = i + c.len_utf8();
+        }
+    }
+    let tail = text.get(start..).unwrap_or("");
+    let raw = tail.get(..tail.find('\n').unwrap_or(tail.len())).unwrap_or("");
+    let line_text = raw.strip_suffix('\r').unwrap_or(raw).to_string();
+    let column = u32::try_from(text.get(start..at).unwrap_or("").chars().count()).unwrap_or(u32::MAX).saturating_add(1);
+    (line, column, line_text)
+}
+
+fn hit(at: &Value, layer: u64, frame: u32, line: u32, column: u32, line_text: String) -> Value {
+    let mut v = json!({"layer": layer, "frame": frame, "line": line, "column": column, "line_text": line_text});
+    if let (Some(o), Some(e)) = (v.as_object_mut(), at.as_object()) {
+        o.extend(e.clone());
+    }
+    v
+}
+
+/// Every non-empty match in every kept script: scenes in order, then library symbols, layers
+/// in stack order, keyframes in order. `at` is `{scene}` or `{symbol}`.
+fn collect(doc: &Document, re: &regex::Regex) -> Vec<Value> {
+    let mut out = Vec::new();
+    let mut take = |at: Value, tl: &anicraft_doc::Timeline| {
+        for l in &tl.layers {
+            for k in &l.keyframes {
+                let Some(src) = k.script.as_ref().and_then(FrameScript::source) else { continue };
+                for m in re.find_iter(&src.text) {
+                    if m.range().is_empty() {
+                        continue;
+                    }
+                    let (line, column, line_text) = line_at(&src.text, m.start());
+                    out.push(hit(&at, l.id.0, k.start, line, column, line_text));
+                }
+            }
+        }
+    };
+    for (i, sc) in doc.scenes.iter().enumerate() {
+        take(json!({"scene": i}), &sc.timeline);
+    }
+    for sym in &doc.library {
+        take(json!({"symbol": sym.id.0}), &sym.timeline);
+    }
+    out
+}
+
+fn find(s: &mut Session, p: &Value) -> Result<Value> {
+    let re = pattern(p)?;
+    let matches = collect(&s.doc, &re);
+    let total = matches.len();
+    Ok(json!({"matches": matches, "total": total}))
+}
+
+/// How many matches `script.replace_all` would change. `None` when `p` is not that query, so a
+/// confirmation is not asked for a command that would only report an error.
+pub(crate) fn replace_count(s: &Session, p: &Value) -> Option<usize> {
+    p.get("replacement")?.as_str()?;
+    let re = pattern(p).ok()?;
+    Some(collect(&s.doc, &re).len())
+}
+
+/// The text a replacement would write, when it actually changes the script. Hits are counted
+/// on the original text: the replacement is not searched again.
+fn rewrite(script: Option<&FrameScript>, re: &regex::Regex, replacement: &str) -> Option<(Language, String, usize)> {
+    let src = script.and_then(FrameScript::source)?;
+    let hits = re.find_iter(&src.text).filter(|m| !m.range().is_empty()).count();
+    if hits == 0 {
+        return None;
+    }
+    let next = re.replace_all(&src.text, regex::NoExpand(replacement)).into_owned();
+    (next != src.text).then_some((src.language, next, hits))
+}
+
+fn replace_all(s: &mut Session, p: &Value) -> Result<Value> {
+    let re = pattern(p)?;
+    let replacement = str_req(p, "replacement")?;
+    let mut replaced = 0usize;
+    let mut scripts = 0usize;
+    let mut skipped = 0usize;
+    let mut notes: Vec<String> = Vec::new();
+    let mut one = |tl: &mut anicraft_doc::Timeline| {
+        for layer in &mut tl.layers {
+            let layer = Arc::make_mut(layer);
+            for key in &mut layer.keyframes {
+                let Some((lang, next, hits)) = rewrite(key.script.as_ref(), &re, replacement) else { continue };
+                if next.len() > actions::MAX_SOURCE_BYTES {
+                    skipped += 1;
+                    if !notes.iter().any(|n| n == "a script would be too long") {
+                        notes.push("a script would be too long".into());
+                    }
+                    continue;
+                }
+                let key = Arc::make_mut(key);
+                key.script = if next.trim().is_empty() { None } else { Some(FrameScript::Source(Arc::new(SourceScript::new(lang, next)))) };
+                replaced += hits;
+                scripts += 1;
+            }
+        }
+    };
+    for scene in &mut s.doc.scenes {
+        one(&mut Arc::make_mut(scene).timeline);
+    }
+    for symbol in &mut s.doc.library {
+        one(&mut Arc::make_mut(symbol).timeline);
+    }
+    Ok(json!({"replaced": replaced, "scripts": scripts, "skipped": skipped, "notes": notes}))
+}
+
+// ----- find and replace in one script --------------------------------------------------------
+
+/// The pattern a find or replace in one script uses, and whether a replacement expands `$1`
+/// groups. A pattern is taken only when `regex` is set; otherwise the text matches itself.
+fn text_query(p: &Value) -> Result<(regex::Regex, bool)> {
+    let opts = crate::find::TextOptions {
+        match_case: opt_bool(p, "match_case")?.unwrap_or(false),
+        whole_word: opt_bool(p, "whole_word")?.unwrap_or(false),
+        regex: opt_bool(p, "regex")?.unwrap_or(false),
+    };
+    match crate::find::text_needle(str_req(p, "text")?, opts)? {
+        crate::find::Needle::Text { re, expand } => Ok((re, expand)),
+        _ => Err(EngineError::Param("type something to find".into())),
+    }
+}
+
+/// One match in a script: its characters, and its 1-based line and column.
+struct Found {
+    start: usize,
+    end: usize,
+    line: u32,
+    column: u32,
+}
+
+impl Found {
+    fn to_json(&self) -> Value {
+        json!({"start": self.start, "end": self.end, "line": self.line, "column": self.column})
+    }
+}
+
+/// Every non-empty match of `re` in `text`, in order, and whether there were more than
+/// [`crate::find::MAX_HITS`]. Line and column are counted in the same pass, so a long script with
+/// many matches takes time in the length of the text, not its square.
+fn matches_in(re: &regex::Regex, text: &str) -> (Vec<Found>, bool) {
+    let mut out = Vec::new();
+    let (mut at, mut line, mut column) = (0usize, 1u32, 1u32);
+    for (start_byte, _, start, end) in crate::find::text_matches(re, text) {
+        if out.len() >= crate::find::MAX_HITS {
+            return (out, true);
+        }
+        for c in text.get(at..start_byte).unwrap_or("").chars() {
+            if c == '\n' {
+                line = line.saturating_add(1);
+                column = 1;
+            } else {
+                column = column.saturating_add(1);
+            }
+        }
+        at = start_byte;
+        out.push(Found { start, end, line, column });
+    }
+    (out, false)
+}
+
+/// The script kept on the keyframe `p` names, or `""` when it keeps none.
+fn kept_text(k: &anicraft_doc::Keyframe) -> &str {
+    k.script.as_ref().and_then(FrameScript::source).map_or("", |src| src.text.as_str())
+}
+
+/// The 0-based character offset where 1-based `line` starts (lines split at `\n`). `line` is
+/// already within the script; an empty script has one line starting at 0.
+fn line_start(text: &str, line: u64) -> usize {
+    let mut at = 0usize;
+    for (i, part) in text.split('\n').enumerate() {
+        if i as u64 + 1 >= line {
+            break;
+        }
+        at += part.chars().count() + 1;
+    }
+    at
+}
+
+/// `script.goto_line`: where the caret goes for a line in one kept script. A line past the end
+/// clamps to the last and one below 1 to the first, so an editor never has to guess.
+fn goto_line(s: &mut Session, p: &Value) -> Result<Value> {
+    let want = opt_u64(p, "line")?.ok_or_else(|| EngineError::Param("param 'line' is required (a 1-based line number)".into()))?;
+    let (_, k) = keyframe_in(s, p, Scope::Keeps)?;
+    let text = kept_text(k);
+    let total_lines = text.split('\n').count().max(1) as u64;
+    let line = want.clamp(1, total_lines);
+    Ok(json!({"line": line, "column": 1, "index": line_start(text, line), "total_lines": total_lines}))
+}
+
+fn find_in(s: &mut Session, p: &Value) -> Result<Value> {
+    let (re, _) = text_query(p)?;
+    let (_, k) = keyframe_in(s, p, Scope::Keeps)?;
+    let (found, truncated) = matches_in(&re, kept_text(k));
+    Ok(json!({"matches": found.iter().map(Found::to_json).collect::<Vec<_>>(), "total": found.len(), "truncated": truncated}))
+}
+
+/// The match after (or before) the one at `at`; `None` when there is none. Leaving `at` out
+/// starts at the first (or the last), and both wrap round.
+fn next_index(found: &[Found], at: Option<usize>, forward: bool) -> Option<usize> {
+    let n = found.len();
+    if n == 0 {
+        return None;
+    }
+    Some(match (at, forward) {
+        (None, true) => 0,
+        (None, false) => n - 1,
+        (Some(a), true) => found.iter().position(|m| m.start > a).unwrap_or(0),
+        (Some(a), false) => found.iter().rposition(|m| m.start < a).unwrap_or(n - 1),
+    })
+}
+
+fn step_in(s: &mut Session, p: &Value, forward: bool) -> Result<Value> {
+    let (re, _) = text_query(p)?;
+    let at = opt_u64(p, "at")?.and_then(|n| usize::try_from(n).ok());
+    let (_, k) = keyframe_in(s, p, Scope::Keeps)?;
+    let (found, _) = matches_in(&re, kept_text(k));
+    let Some(index) = next_index(&found, at, forward) else {
+        return Ok(json!({"index": Value::Null, "total": 0, "wrapped": false}));
+    };
+    let wrapped = at.is_some_and(|a| if forward { !found.iter().any(|m| m.start > a) } else { !found.iter().any(|m| m.start < a) });
+    let m = &found[index];
+    let mut v = m.to_json();
+    v["index"] = json!(index);
+    v["total"] = json!(found.len());
+    v["wrapped"] = json!(wrapped);
+    Ok(v)
+}
+
+fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
+    step_in(s, p, true)
+}
+
+fn find_prev(s: &mut Session, p: &Value) -> Result<Value> {
+    step_in(s, p, false)
+}
+
+fn replace_in(s: &mut Session, p: &Value) -> Result<Value> {
+    let (re, expand) = text_query(p)?;
+    let replacement = str_req(p, "replacement")?;
+    let only = opt_u64(p, "at")?.and_then(|n| usize::try_from(n).ok());
+    let (_, k) = keyframe_in(s, p, Scope::Keeps)?;
+    let Some(src) = k.script.as_ref().and_then(FrameScript::source).cloned() else {
+        return if only.is_some() {
+            Err(EngineError::State("that match isn't there any more; search again".into()))
+        } else {
+            Ok(json!({"replaced": 0, "cleared": false, "text": ""}))
+        };
+    };
+    // The count is over the whole script, not the list find caps: a replace changes them all.
+    let (hits, at_end) = match only {
+        Some(a) => match crate::find::text_matches(&re, &src.text).find(|(_, _, start, _)| *start == a) {
+            Some((_, _, _, end)) => (1usize, end),
+            None => (0, a),
+        },
+        None => (crate::find::text_matches(&re, &src.text).count(), 0),
+    };
+    let Some(next) = crate::find::replace_text(&re, expand, &src.text, replacement, only) else {
+        return if only.is_some() {
+            Err(EngineError::State("that match isn't there any more; search again".into()))
+        } else {
+            Ok(json!({"replaced": 0, "cleared": false, "text": src.text.as_str()}))
+        };
+    };
+    if next.len() > actions::MAX_SOURCE_BYTES {
+        return Err(EngineError::Param(format!("the script would be longer than {} KiB: make the replacement shorter", actions::MAX_SOURCE_BYTES / 1024)));
+    }
+    // Where the one replacement ends in the new text, so a Replace can go on to the next match.
+    let delta = next.chars().count() as i64 - src.text.chars().count() as i64;
+    let after = usize::try_from((at_end as i64 + delta).max(0)).unwrap_or(0);
+    let cleared = next.trim().is_empty();
+    k.script = if cleared { None } else { Some(FrameScript::Source(Arc::new(SourceScript::new(src.language, next.clone())))) };
+    Ok(json!({"replaced": hits, "cleared": cleared, "text": next, "after": after}))
 }
