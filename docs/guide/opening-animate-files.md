@@ -64,7 +64,7 @@ objects and groups stay objects.
 ## Scripts
 
 Every frame script comes across as it was written, in the language the file's publish settings
-name (usually ActionScript 3.0). Open them in the Actions panel's Script view (**F9**).
+name (usually ActionScript 3.0). Open them in the Actions panel (**F9**): choose a keyframe in its Scripts tree.
 
 * Scripts in the ActionScript 3.0 subset AniCraft runs (timeline control, buttons, variables,
   `if` and loops, functions, keyboard and enter-frame listeners, text fields) **play in Test
