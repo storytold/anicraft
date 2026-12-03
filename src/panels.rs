@@ -878,6 +878,8 @@ pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
             section(ui, "prop_primitive", Section::Rule, crate::i18n::t(crate::primitives::title(&p)), None, |ui| crate::primitives::selected_rows(app, ui, one.id, p));
         }
         section(ui, "prop_selection", Section::Rule, &title, None, |ui| selection_props(app, ui, e, &sel));
+        // A button, movie clip or input text instance: what it does on events (shown for one).
+        crate::instance_events::section(app, ui, &sel);
     } else if let Some((id, name)) = app.s.editing_symbol().and_then(|id| app.s.doc.symbol(id).map(|x| (id, x.name.clone()))) {
         // Inside a symbol, nothing selected: the symbol's own settings (ADR 0055).
         section(ui, "prop_symbol", Section::Rule, &tr!("Symbol: {name}", name = name), None, |ui| scale_grid_props(app, ui, id, "open"));
@@ -890,6 +892,7 @@ pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
         // Mixed title: prose label, data value.
         let detail = format!("{} · {}", frame + 1, layer.name);
         section(ui, "prop_frame", Section::Rule, tr!("Frame"), Some(&detail), |ui| frame_props(app, ui, &layer, frame));
+        crate::frame_actions::section(app, ui);
         // ---- the layer's effects, and the keyframe's (ADR 0141) ----
         let picked = app.s.picked_layers().len();
         let detail = if picked > 1 { trn!("{n} layer", "{n} layers", picked) } else { layer.name.clone() };
@@ -1241,10 +1244,10 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
         lines_to_fills_button(app, ui);
         ui.add_space(4.0);
     }
-    if let ElementKind::Symbol { symbol, events, .. } = &e.kind
+    if let ElementKind::Symbol { symbol, .. } = &e.kind
         && app.s.doc.symbol(*symbol).is_some_and(|x| x.kind != SymbolKind::Graphic)
     {
-        instance_rows(app, ui, e, events);
+        instance_rows(app, ui, e);
     }
     {
         let d = e.transform.decompose();
@@ -1835,22 +1838,14 @@ fn text_field_rows(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
     ui.add_space(4.0);
 }
 
-/// A movie clip or button instance's name (what actions address it by) and its events, as at
-/// the top of Animate's Properties.
-fn instance_rows(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::Element, events: &[anicraft_engine::doc::EventHandler]) {
+/// A movie clip or button instance's name (what actions address it by), as at the top of
+/// Animate's Properties. Its events are their own section (`instance_events`).
+fn instance_rows(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::Element) {
     let mut name = e.name.clone();
     row_prose(ui, tr!("Instance"), |ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(crate::theme::fit(ui, 150.0)).hint_text(tr!("instance name"))).named(tr!("Instance name"));
         if r.on_hover_text(tr!("The name actions use to address it (letters, digits and _)")).changed() {
             live(app, tr_noop!("Instance name"), "instance.set_name", json!({"element": e.id.0, "name": name}));
-        }
-    });
-    let key = app.keymap.primary("view.actions").map(crate::platform::shortcut_label).unwrap_or_default();
-    row_prose(ui, tr!("Events"), |ui| {
-        let what = if events.is_empty() { tr!("None").to_string() } else { events.iter().map(|h| crate::i18n::t(h.event.label())).collect::<Vec<_>>().join(", ") };
-        ui.label(text(Type::Body, what).color(if events.is_empty() { T.text_faint } else { T.text }));
-        if ui.small_button(tr!("Actions…")).on_hover_text(tr!("Edit what it does on clicks and the pointer ({key})", key = key)).clicked() {
-            crate::actions_panel::open(app, crate::actions_panel::Tab::Instance);
         }
     });
     ui.add_space(4.0);
@@ -2963,8 +2958,11 @@ fn document_props(app: &mut App, ui: &mut egui::Ui) {
             }
             ui.label(text(Type::Data, trn!("{n} frame", "{n} frames", app.s.frame_count())).color(T.text_faint));
         });
-        // The document class, in documents that use scripts (kept, not run; ADR 0013).
+        // The document's script language and class, in documents that use scripts (ADR 0013, #714).
         if crate::actions_panel::scripted(&app.s.doc) {
+            row_prose(ui, tr!("Script"), |ui| {
+                crate::actions_panel::language_picker(app, ui, "prop_doclang", tr!("Script language"));
+            });
             let current = app.s.doc.document_class.clone();
             row_prose(ui, tr!("Class"), |ui| {
                 if let Some(v) = crate::actions_panel::class_field(ui, "prop_docclass", &current, tr!("Document class"), tr!("The class scripts run the main timeline as (the document class). Kept with the document; scripts don't run yet")) {
@@ -3016,8 +3014,7 @@ fn frame_props(app: &mut App, ui: &mut egui::Ui, layer: &anicraft_engine::doc::L
                     let short = if short.len() < what.len() { format!("{short}…") } else { short };
                     ui.label(text(Type::Body, short).color(if k.script.is_none() { T.text_faint } else { T.text })).on_hover_text(what);
                     if ui.small_button(tr!("Edit…")).on_hover_text(tr!("What runs when the playhead enters this keyframe ({key})", key = key)).clicked() {
-                        app.actions.symbol = None;
-                        crate::actions_panel::open(app, crate::actions_panel::Tab::Frame);
+                        crate::actions_panel::open(app);
                     }
                 });
                 if let Some(m) = &k.motion {

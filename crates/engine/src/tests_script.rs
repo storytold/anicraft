@@ -20,11 +20,14 @@ fn a_kept_script_replaces_actions_in_one_undo_step_and_lists_verbatim() {
     assert_eq!((v["language"].as_str(), v["lines"].as_u64(), v["replaced"].as_str()), (Some("actionscript3"), Some(2), Some("actions")));
     assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript3, AS3.to_string())), "byte for byte");
     assert_eq!(s.undo_label(), Some("Set Frame Script"));
-    // The language alone; then the text again keeps that language.
-    s.execute("script.set", &json!({"layer": layer, "frame": 0, "language": "actionscript1or2"})).unwrap();
+    // Changing the document's script language updates kept scripts in one undo step; new scripts
+    // inherit it without a per-frame language parameter.
+    assert!(s.execute("script.set", &json!({"layer": layer, "frame": 0, "language": "actionscript1or2"})).is_err());
+    s.execute("script.set_language", &json!({"language": "actionscript1or2"})).unwrap();
     s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();"})).unwrap();
     assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript1or2, "stop();".into())));
     let list = s.execute("script.list", &json!({})).unwrap();
+    assert_eq!(list["script_language"].as_str(), Some("actionscript1or2"));
     assert_eq!(list["frames"].as_array().map(Vec::len), Some(1));
     assert_eq!((list["frames"][0]["text"].as_str(), list["frames"][0]["scene"].as_u64(), list["frames"][0]["layer_name"].as_str()), (Some("stop();"), Some(0), Some("Actions")));
     assert!(s.execute("script.list", &json!({"text": false})).unwrap()["frames"][0].get("text").is_none());
@@ -42,6 +45,82 @@ fn a_kept_script_replaces_actions_in_one_undo_step_and_lists_verbatim() {
     s.execute("script.set", &json!({"layer": layer, "frame": 5, "text": "trace(1);"})).unwrap();
     assert_eq!(s.execute("script.set", &json!({"layer": layer, "frame": 5, "text": "  \n"})).unwrap()["cleared"], 1);
     assert!(s.doc.timeline(0).layers[0].keyframes[1].script.is_none());
+}
+
+#[test]
+fn document_script_language_updates_all_scripts_normalizes_paste_and_infers_legacy_files() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    let sym = s.doc.library[0].id.0;
+    let sym_layer = s.doc.library[0].timeline.layers[0].id.0;
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();"})).unwrap();
+    s.execute("script.set", &json!({"symbol": sym, "layer": sym_layer, "frame": 0, "text": "play();"})).unwrap();
+
+    // Switching document language re-tags both scene and symbol scripts in one undo step.
+    let res = s.execute("script.set_language", &json!({"language": "actionscript1or2"})).unwrap();
+    assert_eq!((res["language"].as_str(), res["updated_scripts"].as_u64()), (Some("actionscript1or2"), Some(2)));
+    assert_eq!(s.doc.script_language, Language::ActionScript1or2);
+    assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript1or2, "stop();".into())));
+    assert_eq!(
+        s.doc.library[0].timeline.layers[0].keyframes[0].script.as_ref().and_then(FrameScript::source).map(|x| x.language),
+        Some(Language::ActionScript1or2)
+    );
+    // `script.check` defaults to the document's active script language.
+    let chk = s.execute("script.check", &json!({"text": "stop();"})).unwrap();
+    assert_eq!(chk["runs"], false, "AS1/2 script does not run in the AS3-subset player");
+
+    // Legacy `.anicraft` JSON without top-level `script_language` infers `ActionScript1or2` from kept scripts.
+    let mut raw: Value = serde_json::to_value(&s.doc).unwrap();
+    raw.as_object_mut().unwrap().remove("script_language");
+    let loaded: anicraft_doc::Document = serde_json::from_value(raw).unwrap();
+    assert_eq!(loaded.script_language, Language::ActionScript1or2);
+
+    // Pasting frames from an AS1/2 document into an AS3 document normalizes the pasted script's language.
+    s.execute("timeline.copy_frames", &json!({"layer": layer, "from": 0, "to": 0})).unwrap();
+    let mut dest = Session { frame_clipboard: s.frame_clipboard.clone(), ..Default::default() };
+    assert_eq!(dest.doc.script_language, Language::ActionScript3);
+    dest.execute("timeline.paste_frames", &json!({"frame": 0})).unwrap();
+    assert_eq!(kept(&dest, 0, 0), Some((Language::ActionScript3, "stop();".into())));
+
+    // Single undo restores both scripts and document language back to AS3.
+    s.undo().unwrap();
+    assert_eq!(s.doc.script_language, Language::ActionScript3);
+    assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript3, "stop();".into())));
+}
+
+#[test]
+fn group_member_scripts_are_normalized_with_document_language() {
+    use anicraft_doc::{Element, ElementId, Keyframe, Layer, LayerId, Timeline, actions::SourceScript};
+    use std::sync::Arc;
+
+    let mut doc = anicraft_doc::Document::default();
+    let mut member_key = Keyframe::new(0, 1);
+    member_key.script = Some(FrameScript::Source(Arc::new(SourceScript::new(Language::ActionScript1or2, "stop();"))));
+    let mut member_layer = Layer::new(LayerId(doc.alloc_id()), "Inner");
+    member_layer.keyframes = vec![Arc::new(member_key)];
+    let group_id = ElementId(doc.alloc_id());
+    let group = Element {
+        id: group_id,
+        name: String::new(),
+        transform: Default::default(),
+        color: Default::default(),
+        kind: ElementKind::Group { members: Timeline { layers: vec![Arc::new(member_layer)] } },
+    };
+    let layer = Arc::make_mut(&mut doc.timeline_mut(0).layers[0]);
+    Arc::make_mut(&mut layer.keyframes[0]).elements.push(Arc::new(group));
+
+    // Legacy load infers AS1/2 from the nested group script.
+    let mut raw: Value = serde_json::to_value(&doc).unwrap();
+    raw.as_object_mut().unwrap().remove("script_language");
+    let loaded: anicraft_doc::Document = serde_json::from_value(raw).unwrap();
+    assert_eq!(loaded.script_language, Language::ActionScript1or2);
+
+    // Changing the document language updates the nested group script too.
+    let updated = doc.set_script_language(Language::ActionScript3);
+    assert_eq!(updated, 1);
+    let ElementKind::Group { members } = &doc.timeline(0).layers[0].keyframes[0].elements[0].kind else { panic!("expected group") };
+    let lang = members.layers[0].keyframes[0].script.as_ref().and_then(FrameScript::source).map(|s| s.language);
+    assert_eq!(lang, Some(Language::ActionScript3));
 }
 
 #[test]
@@ -390,5 +469,184 @@ fn fields_embed_glyph_outlines_in_the_html_export() {
     let e = crate::embed::embedded_faces(&doc);
     assert!(e.faces.is_empty() && e.summary[0]["state"] == "not installed", "{:?}", e.summary);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+fn sources(s: &Session) -> Vec<(Language, String)> {
+    let mut out = Vec::new();
+    for tl in s.doc.scenes.iter().map(|sc| &sc.timeline).chain(s.doc.library.iter().map(|sy| &sy.timeline)) {
+        for l in &tl.layers {
+            for k in &l.keyframes {
+                if let Some(src) = k.script.as_ref().and_then(FrameScript::source) {
+                    out.push((src.language, src.text.clone()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The `n` characters of `line_text` starting at the reported column.
+fn at_column(hit: &Value, n: usize) -> String {
+    let line = hit["line_text"].as_str().unwrap();
+    let col = hit["column"].as_u64().unwrap() as usize;
+    assert!(col >= 1, "{hit}");
+    line.chars().skip(col - 1).take(n).collect()
+}
+
+#[test]
+fn find_lists_source_scripts_in_document_order_with_character_columns() {
+    let cmds = crate::commands();
+    assert!(cmds.iter().any(|c| c.id == "script.find" && !c.menu.is_empty() && !c.mutates));
+    assert!(cmds.iter().any(|c| c.id == "script.replace_all" && c.menu.is_empty() && c.mutates));
+
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    // Action lists are not scripts, and neither is a plug-in entry.
+    assert_eq!(s.execute("script.find", &json!({"text": "stop"})).unwrap()["total"], 0);
+    s.execute("actions.set", &json!({"plugin": "missing.plugin", "entry": "main", "layer": layer, "frame": 35})).unwrap();
+    assert_eq!(s.execute("script.find", &json!({"text": "missing"})).unwrap()["total"], 0);
+    assert!(s.execute("script.find", &json!({"text": ""})).is_err());
+    assert!(s.execute("script.find", &json!({})).is_err());
+
+    let steps = s.history().undo_len();
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop(); stop();\nnext();\nstop();"})).unwrap();
+    let spinner = s.doc.library.iter().find(|x| x.name == "Spinner").unwrap();
+    let (symbol, sym_layer) = (spinner.id.0, spinner.timeline.layers[0].id.0);
+    s.execute("script.set", &json!({"symbol": symbol, "layer": sym_layer, "frame": 12, "text": "éstop();"})).unwrap();
+    assert_eq!(s.history().undo_len(), steps + 2, "finding changes nothing; the two script.set steps are the history");
+
+    let v = s.execute("script.find", &json!({"text": "stop"})).unwrap();
+    let matches = v["matches"].as_array().unwrap();
+    assert_eq!(v["total"].as_u64(), Some(matches.len() as u64));
+    assert!(matches.len() > 1);
+    assert!(matches.iter().all(|m| m.get("scene").is_some() != m.get("symbol").is_some()));
+    let scene_at = matches.iter().position(|m| m.get("scene").is_some()).unwrap();
+    let symbol_at = matches.iter().position(|m| m.get("symbol").is_some()).unwrap();
+    assert!(scene_at < symbol_at, "scenes are listed before symbols: {matches:?}");
+    assert!(matches.iter().filter(|m| m.get("scene").is_some()).all(|m| m["frame"] == 0));
+    assert!(matches.iter().filter(|m| m.get("symbol").is_some()).all(|m| m["frame"] == 12 && m["symbol"] == symbol));
+
+    let scene_hits: Vec<(u64, u64)> = matches.iter().filter(|m| m.get("scene").is_some()).map(|m| (m["line"].as_u64().unwrap(), m["column"].as_u64().unwrap())).collect();
+    let mut ordered = scene_hits.clone();
+    ordered.sort();
+    assert_eq!(scene_hits, ordered, "matches in one script run down the text: {scene_hits:?}");
+    let first_line = scene_hits[0].0;
+    let on_first: Vec<u64> = scene_hits.iter().filter(|(l, _)| *l == first_line).map(|(_, c)| *c).collect();
+    assert!(on_first.len() >= 2 && on_first[1] > on_first[0], "two matches on one line keep their order: {scene_hits:?}");
+    assert!(scene_hits.iter().any(|(l, _)| *l > first_line), "a later line is a later match");
+    assert!(matches.iter().filter(|m| m.get("scene").is_some()).all(|m| at_column(m, 4) == "stop"));
+
+    let wide = matches.iter().find(|m| m["line_text"].as_str().unwrap().contains('é')).unwrap();
+    let line = wide["line_text"].as_str().unwrap();
+    let col = wide["column"].as_u64().unwrap() as usize;
+    assert!(col - 1 < line.find("stop").unwrap(), "a column counts characters, so a multibyte prefix is one column: {wide}");
+    assert_eq!(at_column(wide, 4), "stop");
+}
+
+#[test]
+fn whole_word_and_match_case_drop_matches_the_looser_search_keeps() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stoppable();\nStop(); stop();"})).unwrap();
+    let plain = s.execute("script.find", &json!({"text": "stop"})).unwrap();
+    let word = s.execute("script.find", &json!({"text": "stop", "whole_word": true})).unwrap();
+    let plain_n = plain["total"].as_u64().unwrap();
+    let word_n = word["total"].as_u64().unwrap();
+    assert!(word_n < plain_n && word_n >= 1, "whole word is a narrower search: {plain_n} vs {word_n}");
+    for hit in word["matches"].as_array().unwrap() {
+        assert!(at_column(hit, 4).eq_ignore_ascii_case("stop"), "{hit}");
+        let line = hit["line_text"].as_str().unwrap();
+        let col = hit["column"].as_u64().unwrap() as usize;
+        let after: String = line.chars().skip(col - 1 + 4).take(1).collect();
+        assert!(after.chars().all(|c| !c.is_alphanumeric() && c != '_'), "the hit is not a prefix of a longer word: {hit}");
+    }
+    let cased = s.execute("script.find", &json!({"text": "Stop", "match_case": true})).unwrap();
+    assert!(cased["total"].as_u64().unwrap() < plain_n);
+    assert!(cased["matches"].as_array().unwrap().iter().all(|m| at_column(m, 4) == "Stop"));
+    assert!(plain["matches"].as_array().unwrap().iter().any(|m| at_column(m, 4) == "stop"), "without match case the other spelling is found too");
+}
+
+#[test]
+fn replace_all_is_one_undo_and_does_not_search_what_it_inserts() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();"})).unwrap();
+    let spinner = s.doc.library.iter().find(|x| x.name == "Spinner").unwrap();
+    let (symbol, sym_layer) = (spinner.id.0, spinner.timeline.layers[0].id.0);
+    s.execute("script.set", &json!({"symbol": symbol, "layer": sym_layer, "frame": 0, "text": "stop();"})).unwrap();
+    s.execute("script.set_language", &json!({"language": "other"})).unwrap();
+
+    let found = s.execute("script.find", &json!({"text": "stop"})).unwrap()["total"].as_u64().unwrap();
+    assert!(found >= 2);
+    let before = sources(&s);
+    let steps = s.history().undo_len();
+    let v = s.execute("script.replace_all", &json!({"text": "stop", "replacement": "halt"})).unwrap();
+    assert_eq!(v["replaced"].as_u64(), Some(found));
+    assert_eq!(v["skipped"].as_u64(), Some(0));
+    assert_eq!(s.history().undo_len(), steps + 1, "every script changes in the one step");
+    assert_eq!(s.execute("script.find", &json!({"text": "stop"})).unwrap()["total"], 0);
+    assert_eq!(s.execute("script.find", &json!({"text": "halt"})).unwrap()["total"].as_u64(), Some(found));
+    assert!(sources(&s).iter().all(|(_, t)| t.contains("halt")));
+    assert!(sources(&s).iter().all(|(lang, _)| *lang == Language::Other), "a script keeps its language");
+    s.undo().unwrap();
+    assert_eq!(sources(&s), before);
+
+    // Inserting the needle does not replace that insertion too.
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "q;"})).unwrap();
+    let grew = s.execute("script.replace_all", &json!({"text": "q", "replacement": "qQ"})).unwrap();
+    assert_eq!(grew["replaced"].as_u64(), Some(1));
+    let text = sources(&s).into_iter().find(|(_, t)| t.contains('q')).unwrap().1;
+    assert_eq!(text, "qQ;", "one extra character, not a second pass over the Q");
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();"})).unwrap();
+    s.execute("script.replace_all", &json!({"text": "stop", "replacement": "$1"})).unwrap();
+    assert!(sources(&s).iter().any(|(_, t)| t.contains("$1")), "a dollar in the replacement stays as written");
+
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();"})).unwrap();
+    let steps = s.history().undo_len();
+    let cleared = s.execute("script.replace_all", &json!({"text": "stop();", "replacement": ""})).unwrap();
+    assert!(cleared["replaced"].as_u64().unwrap() >= 1);
+    assert!(sources(&s).iter().all(|(_, t)| t != "stop();"));
+    assert_eq!(s.history().undo_len(), steps + 1);
+    s.undo().unwrap();
+    assert!(sources(&s).iter().any(|(_, t)| t == "stop();"));
+
+    let idle = s.history().undo_len();
+    let none = s.execute("script.replace_all", &json!({"text": "no-such-token", "replacement": "x"})).unwrap();
+    assert_eq!((none["replaced"].as_u64(), s.history().undo_len()), (Some(0), idle));
+    assert!(s.execute("script.replace_all", &json!({"text": "stop"})).is_err());
+}
+
+#[test]
+fn replace_all_skips_a_script_that_would_pass_the_size_limit_and_asks_past_the_threshold() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    let max = anicraft_doc::actions::MAX_SOURCE_BYTES;
+    let long = format!("{}z", "a".repeat(max - 1));
+    assert_eq!(long.len(), max);
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": long})).unwrap();
+    s.execute("script.set", &json!({"layer": layer, "frame": 1, "text": "z"})).unwrap();
+    let found = s.execute("script.find", &json!({"text": "z"})).unwrap()["total"].as_u64().unwrap();
+    assert!(found >= 2);
+    let before = sources(&s);
+    let steps = s.history().undo_len();
+    let v = s.execute("script.replace_all", &json!({"text": "z", "replacement": "zz"})).unwrap();
+    assert!(v["skipped"].as_u64().unwrap() >= 1);
+    assert!(v["replaced"].as_u64().unwrap() >= 1 && v["replaced"].as_u64().unwrap() < found);
+    let now = sources(&s);
+    assert!(now.iter().any(|(_, t)| t.len() == max && t.ends_with('z')), "the script at the limit is unchanged");
+    assert!(now.iter().any(|(_, t)| t == "zz"));
+    assert_eq!(s.history().undo_len(), steps + 1);
+    s.undo().unwrap();
+    assert_eq!(sources(&s), before);
+
+    let ask = crate::find::REPLACE_ASK;
+    // The long script still held a z; replace it so the count is only this text.
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "z ".repeat(ask)})).unwrap();
+    s.execute("script.set", &json!({"layer": layer, "frame": 1, "text": "no"})).unwrap();
+    assert!(s.confirmation("script.replace_all", &json!({"text": "z", "replacement": "q"})).is_none());
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "z ".repeat(ask + 1)})).unwrap();
+    let c = s.confirmation("script.replace_all", &json!({"text": "z", "replacement": "q"})).unwrap();
+    assert!(!c.irreversible);
+    assert!(c.message.contains(&(ask + 1).to_string()), "{}", c.message);
 }
 

@@ -275,6 +275,19 @@ pub fn confirmation(s: &Session, id: &str, p: &Value) -> Option<Confirmation> {
                 irreversible: false,
             })
         }
+        "script.replace_all" => {
+            // Same threshold as Find and Replace. `plural` would write "matchs".
+            let n = crate::cmds_script::replace_count(s, p)?;
+            (n > crate::find::REPLACE_ASK).then(|| {
+                let matches = if n == 1 { "1 match".to_string() } else { format!("{n} matches") };
+                Confirmation {
+                    title: "Replace in every script?".into(),
+                    message: format!("This replaces {matches} in scripts. You can undo this in one step."),
+                    action: "Replace All".into(),
+                    irreversible: false,
+                }
+            })
+        }
         "library.delete" => {
             // Routine when nothing deleted is in use and no folder holds anything (undo is there);
             // asks when instances go with it or a folder takes its contents (ADR 0050).

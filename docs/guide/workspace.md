@@ -327,6 +327,9 @@ AniCraft switches to the scene and frame, opens the symbol if needed, and select
 **Replace** replaces the current result and moves on to the next one. **Replace All** is a
 single undo step, and asks first if it would change more than 100 places.
 
+**Edit › Find in Scripts** searches only frame-script text, in every scene and every symbol,
+and replaces every match in one step. See [Finding text in every script](interactivity.md#finding-text-in-every-script).
+
 ### The Movie Explorer
 
 **Window › Movie Explorer** (**Alt+F3**) is a tab next to the Library. It shows your movie as
