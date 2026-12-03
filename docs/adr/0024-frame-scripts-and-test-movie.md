@@ -104,14 +104,16 @@ confirmation). Command plug-ins may call `actions.*` and `instance.*` but not `c
 
 ### App
 
-* **Actions panel** (Window › Actions, **F9**, as in Animate): a *Frame* tab for the keyframe
-  at the playhead on the active layer (or any movie clip's layer and keyframe), and an
-  *Instance* tab for the selected button or movie clip: its name and its events. Actions are
+* **Actions panel** (Window › Actions, **F9**, as in Animate): the keyframe at the playhead on
+  the active layer, in the timeline being edited. (Later changes, #748: the panel is a tree of
+  every script and the code; a keyframe is switched to an action list or a plug-in entry, and
+  that list or entry edited, in a *Frame actions* section of Properties, and the selected
+  button's, movie clip's or input text's events are an *Events* section of Properties.) Actions are
   added from a menu and edited in place: targets from the document's instance names (dot
   paths, marked button or movie clip), frames by number or picked label, scenes from the
   scene list, properties from a list. No typing except a trace message.
-* **Properties**: *Instance* name and *Events* rows at the top for movie clips and buttons;
-  an *Actions* row for the keyframe; both open the panel. The timeline marks keyframes that
+* **Properties**: *Instance* name at the top for movie clips and buttons; an *Actions* row
+  for the keyframe that opens the panel. The timeline marks keyframes that
   run actions with an "a" after the dot.
 * **Test Movie** window: a snapshot of the document played by the player at its frame rate,
   the pointer routed to buttons (hand cursor over them), Restart (Ctrl+Enter), Pause, Step,

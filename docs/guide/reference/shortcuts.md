@@ -75,6 +75,10 @@ This page is generated from the editor's shortcut map, so it always matches the 
 | Paste in Place | Ctrl+Shift+V | ⇧⌘V |
 | Edit Symbols | Ctrl+E | ⌘E |
 | Find and Replace | Ctrl+F | ⌘F |
+| Indent Lines | Ctrl+\] | ⌘\] |
+| Outdent Lines | Ctrl+\[ | ⌘\[ |
+| Toggle Comment | Ctrl+/ | ⌘/ |
+| Duplicate Line | Ctrl+Alt+D | ⌥⌘D |
 
 ## View
 

@@ -660,6 +660,8 @@ pub struct App {
     /// Window › Movie Explorer, the Library dock's other tab (ADR 0058).
     pub explorer: crate::movie_explorer::ExplorerView,
     pub actions: crate::actions_panel::State,
+    /// The script navigator beside the script editor (#719).
+    pub script_nav: crate::script_navigator::View,
     /// Control › Test Movie: the movie playing in its own window.
     pub test_movie: Option<crate::test_movie::TestMovie>,
     /// Edit Envelope: a keyframe sound's volume per channel, in its own window (ADR 0039).
@@ -1007,6 +1009,7 @@ impl App {
             video_failed: None,
             explorer: Default::default(),
             actions: crate::actions_panel::State::default(),
+            script_nav: Default::default(),
             test_movie: None,
             envelope: None,
             ease: None,
@@ -2229,18 +2232,19 @@ impl App {
                 self.open_panel(Some("testmovie"));
             }
             Some(which @ ("actions" | "testmovie")) => {
-                // The interactive sample: its Play button selected with the Actions panel on
-                // its events, or playing in Test Movie with the pointer over the button.
+                // The interactive sample: its Play button selected, its events in Properties
+                // (with the Actions panel open on the keyframe), or playing in Test Movie with
+                // the pointer over the button.
                 self.perform("file.new_sample", json!({"which": "interactive"}));
                 self.run("layer.select", json!({"index": 1}));
                 if which == "actions" {
                     if let Some(id) = self.s.visible_elements().iter().find(|e| e.name == "play_btn").map(|e| e.id.0) {
                         self.run("element.select", json!({"ids": [id]}));
                     }
-                    crate::actions_panel::open(self, crate::actions_panel::Tab::Instance);
+                    crate::actions_panel::open(self);
                 } else {
                     self.run("layer.select", json!({"index": 0}));
-                    crate::actions_panel::open(self, crate::actions_panel::Tab::Frame);
+                    crate::actions_panel::open(self);
                     crate::test_movie::open(self);
                     crate::test_movie::demo_pointer(self);
                 }
@@ -2292,7 +2296,7 @@ impl App {
                 if let Some(button) = self.s.doc.library.iter().find(|s| s.kind == anicraft_engine::doc::SymbolKind::Button).map(|s| s.id.0) {
                     self.run("script.set_class", json!({"symbol": button, "class": "com.example.PlayButton", "base": "flash.display.SimpleButton"}));
                 }
-                crate::actions_panel::open(self, crate::actions_panel::Tab::Frame);
+                crate::actions_panel::open(self);
                 if which == "testscript" {
                     crate::test_movie::open(self);
                     crate::test_movie::demo_pointer(self);
@@ -3858,6 +3862,23 @@ impl App {
                 self.status_ok(if platform::WEB { tr!("Saved {path} to your downloads", path = path) } else { tr!("Saved {path}", path = path) });
             }
             "data.import_table" => crate::data_ui::imported(self, v),
+            "script.set_language" => {
+                let lang = crate::i18n::t(self.s.doc.script_language.label());
+                let n = v["updated_scripts"].as_u64().unwrap_or(0) as usize;
+                let msg = if n == 0 {
+                    tr!("Script language set to {lang}", lang = lang)
+                } else if self.s.doc.script_language == anicraft_engine::doc::actions::Language::ActionScript3 {
+                    trn!("Script language set to {lang} ({n} script updated)", "Script language set to {lang} ({n} scripts updated)", n, lang = lang)
+                } else {
+                    trn!(
+                        "Script language set to {lang} ({n} script kept as text; only ActionScript 3.0 runs)",
+                        "Script language set to {lang} ({n} scripts kept as text; only ActionScript 3.0 runs)",
+                        n,
+                        lang = lang
+                    )
+                };
+                self.status_ok(msg);
+            }
             "data.unbind" => {
                 let n = v["removed"].as_u64().unwrap_or(0);
                 self.status_ok(trn!("Removed {n} data binding. {undo} to undo.", "Removed {n} data bindings. {undo} to undo.", n, undo = self.undo_key()));
@@ -4090,6 +4111,12 @@ impl App {
         };
         if let Some(why) = platform::unavailable(id) {
             self.status_err(crate::i18n::t(why));
+            return;
+        }
+        // The script editor's line commands use the caret the panel stored (the menu and
+        // shortcuts run before the editor is drawn) and each one is its own undo step.
+        if crate::actions_panel::is_script_aid(id) {
+            crate::actions_panel::run_aid(self, id);
             return;
         }
         // Edit Multiple Frames (ADR 0047, 0051) selects and edits on every keyframe between the
@@ -4659,6 +4686,16 @@ impl App {
         if let Some(forward) = panel_step {
             self.focus_panel(ctx, forward);
         }
+        // The script editor keeps Tab and letters, but its own commands, and undo and redo,
+        // still run: the buffer is the document's, so the field's own undo would fight it.
+        if self.script_nav.editor.is_some_and(|id| ctx.memory(|m| m.focused()) == Some(id)) {
+            const WANT: &[&str] = &["edit.undo", "edit.redo", "script.indent", "script.outdent", "script.toggle_comment", "script.duplicate_line"];
+            let keys: Vec<(Modifiers, Key, &'static str)> = self.shortcuts.iter().filter(|(_, _, id)| WANT.contains(id)).copied().collect();
+            let fire: Vec<&'static str> = ctx.input_mut(|i| keys.iter().filter_map(|(m, k, id)| i.consume_key(*m, *k).then_some(*id)).collect());
+            for id in fire {
+                self.invoke(id);
+            }
+        }
         // Who has the keyboard (ADR 0022): nothing focused, or the stage or timeline, gets every
         // shortcut. A focused control (button, checkbox, menu) keeps Enter, Space and the arrows
         // for itself (press, move to the next control) but the other shortcuts still work. A
@@ -4697,6 +4734,7 @@ impl App {
             crate::warp_tool::consume_keys(self, ctx);
         }
         crate::library::consume_keys(self, ctx);
+        crate::script_navigator::consume_keys(self, ctx);
         crate::ease_editor::consume_keys(self, ctx);
         let mut fire: Vec<&'static str> = Vec::new();
         let mut tool = None;

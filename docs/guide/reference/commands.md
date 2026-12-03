@@ -1,6 +1,6 @@
 # Command reference
 
-Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 433 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Help › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
+Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 438 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Help › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
 
 This page is generated from the command registry, so it always matches the version of AniCraft it came with.
 
@@ -93,6 +93,14 @@ This page is generated from the command registry, so it always matches the versi
   Parameters: `{all?: bool} closes the open symbol (default: one level; all: back to the scene), selecting the instance it was opened from`
 - **Find and Replace** `find.search` · **Ctrl+F** (macOS **⌘F**)
   Parameters: `{kind: text | font | color | symbol | sound | bitmap, text? (kind text: what to find), match_case?, whole_word?, regex? (a pattern; linear-time engine, size-limited), font? (family), color? (#rrggbb; alpha is ignored), symbol? | sound? | bitmap?: library id, in?: [text, labels, layers, instances, scripts] (kind text) | [fills, strokes, text] (kind color) (default: all), scope?: scene (the current scene and the symbols it uses; default) | document, offset?, limit? (default 500, at most 10000)} → {hits: [{kind, field, scene | symbol, layer, layer_name, frame (keyframe start; null on a layer name), element?, start, end (characters, text only), found, context}], total, truncated}`
+- **Indent Lines** `script.indent` · **Ctrl+\]** (macOS **⌘\]**) · changes the document
+  Parameters: `{from?: character index, to?: character index, symbol?, layer?, frame?} indents each whole line the selection covers. from and to are character indices (not bytes); omitted, the whole script. A selection that ends on the first character of a line does not include that line. Returns anchor and primary, the selection afterwards`
+- **Outdent Lines** `script.outdent` · **Ctrl+\[** (macOS **⌘\[**) · changes the document
+  Parameters: `{from?: character index, to?: character index, symbol?, layer?, frame?} removes one indent level from each whole line the selection covers (a run of spaces, or one tab). Same selection rules as script.indent. Returns anchor and primary`
+- **Toggle Comment** `script.toggle_comment` · **Ctrl+/** (macOS **⌘/**) · changes the document
+  Parameters: `{from?: character index, to?: character index, symbol?, layer?, frame?} puts // at the start of each non-blank line in the selection, or removes it when every such line already starts with //. A blank line is left unchanged. Returns anchor and primary`
+- **Duplicate Line** `script.duplicate_line` · **Ctrl+Alt+D** (macOS **⌥⌘D**) · changes the document
+  Parameters: `{from?: character index, to?: character index (the caret; from when to is omitted; 0 when both are), symbol?, layer?, frame?} copies the caret's line below it and moves the caret onto the copy, in the same column. Returns anchor and primary`
 
 ## View
 
@@ -874,13 +882,15 @@ These commands have no menu item: the panels, the stage and the timeline use the
 - **Instance Name** `instance.set_name` · changes the document
   Parameters: `{element?: id (default: the selected instance), name: letters, digits, _ or $, not starting with a digit; "" clears} names a movie clip or button instance, or a dynamic or input text field, for actions and scripts`
 - **Set Frame Script** `script.set` · changes the document
-  Parameters: ``{text?: the script, verbatim ("" clears; at most 1 MiB), language?: actionscript3|actionscript1or2|other (default: the script's, else actionscript3), symbol?: id, layer?, frame?} keeps a script on the keyframe at the frame (it replaces actions there); ActionScript 3.0 in the subset runs in Test Movie and the HTML export, the rest is kept and not run (`runs`, `problems` say which)``
+  Parameters: ``{text?: the script, verbatim ("" clears; at most 1 MiB), language?: must match the document's script_language if passed, symbol?: id, layer?, frame?} keeps a script on the keyframe at the frame in the document's script language (it replaces actions there); ActionScript 3.0 in the subset runs in Test Movie and the HTML export, the rest is kept and not run (`runs`, `problems` say which)``
+- **Set Script Language** `script.set_language` · changes the document
+  Parameters: `{language: actionscript3|actionscript1or2|other} sets the document's script language and updates all kept frame scripts in one undo step`
 - **Clear Frame Script** `script.clear` · changes the document
   Parameters: `{symbol?, layer?, frame?} removes the keyframe's kept script (actions are left alone: actions.clear)`
 - **List Frame Scripts** `script.list`
-  Parameters: `{text?: bool (default true)} every kept script in every scene and symbol, with its text, whether it runs and its problems, plus symbol linkage classes and the document class`
+  Parameters: `{text?: bool (default true)} every kept script in every scene and symbol, with its text, whether it runs and its problems, plus the document's script language, symbol linkage classes and the document class`
 - **Check Frame Script** `script.check`
-  Parameters: ``{text: the script, language?: actionscript3|actionscript1or2|other (default actionscript3)} whether it would run (the ActionScript 3.0 subset, ADR 0013), its problems with line and column, what is ignored, the names it takes from other frames of its timeline (`uses`), and what it compiles to (`steps`, `program`); changes nothing``
+  Parameters: ``{text: the script, language?: actionscript3|actionscript1or2|other (default: the document's script language)} whether it would run (the ActionScript 3.0 subset, ADR 0013), its problems with line and column, what is ignored, the names it takes from other frames of its timeline (`uses`), and what it compiles to (`steps`, `program`); changes nothing``
 - **Set Script Class** `script.set_class` · changes the document
   Parameters: `{symbol?: id (default: the document), class: dotted class name ("" clears), base?: the class it extends} sets a symbol's linkage class, or the document class; kept as text, not run`
 - **List History Steps** `macro.history`

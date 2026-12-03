@@ -50,6 +50,7 @@ pub mod cmds_desktop;
 pub mod cmds_template;
 mod cmds_recovery;
 mod cmds_script;
+pub mod script_aids;
 pub mod cmds_plugin;
 mod cmds_scene;
 pub mod cmds_frame_ops;
@@ -258,7 +259,28 @@ pub use cmds_layer::LAYER_COLORS;
 /// The command namespaces that change a timeline's layers and frames, refused while a group is
 /// open for editing (ADR 0073): a group is one layer and one frame. A name ending in `.` is a
 /// namespace, any other one command.
-const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "modify.distribute_to_keyframes", "modify.break_apart_to_layers", "modify.layers_to_symbol", "sound.place", "sound.split", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear"];
+const GROUP_REFUSES: &[&str] = &[
+    "timeline.",
+    "layer.",
+    "camera.",
+    "bone.",
+    "motion.",
+    "tween.",
+    "frames.",
+    "modify.distribute_to_keyframes",
+    "modify.break_apart_to_layers",
+    "modify.layers_to_symbol",
+    "sound.place",
+    "sound.split",
+    "sound.to_keyframes",
+    "sound.lip_sync",
+    "script.set",
+    "script.clear",
+    "script.indent",
+    "script.outdent",
+    "script.toggle_comment",
+    "script.duplicate_line",
+];
 
 /// Last addressable frame (0-based); about 70 minutes at 24 fps.
 pub const MAX_FRAME: u32 = anicraft_doc::MAX_FRAME;
@@ -1370,6 +1392,7 @@ impl Session {
         let sounds: Vec<Value> = self.doc.sounds.iter().map(|x| json!({"id": x.id.0, "name": x.name, "format": x.format.label(), "rate": x.rate, "channels": x.channels, "seconds": x.seconds()})).collect();
         cut.noted(json!({
             "stage": {"width": self.doc.stage.width, "height": self.doc.stage.height, "fps": self.doc.stage.fps, "background": self.doc.stage.background.to_hex()},
+            "script_language": self.doc.script_language.key(),
             "frames": self.frame_count(),
             "frame": self.frame,
             "scene": self.scene,
