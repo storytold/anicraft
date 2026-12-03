@@ -191,8 +191,8 @@ setting and reading instance properties, variables, `if`, loops and functions. S
 Animate document are always kept with it. One that uses more than the subset doesn't run at all
 (never halfway), and the Actions panel shows each problem with its line.
 
-The Actions panel also offers a simple list of actions, so you can stop a movie or make a button
-go to a frame without writing code. Not yet: arrays, objects, `switch`, string methods,
+A keyframe can also run a simple list of actions (**Properties › Frame actions**), so you can stop a movie or make
+a button go to a frame without writing code. Not yet: arrays, objects, `switch`, string methods,
 ActionScript 1.0 and 2.0, and scripts placed on instances. See [Interactivity](interactivity.md).
 
 ### Files, Test Movie and publishing

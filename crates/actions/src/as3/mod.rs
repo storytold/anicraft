@@ -26,6 +26,8 @@
 //! 3.0 language reference; no Adobe code. Everything is bounded: source length, token count,
 //! nesting depth, listeners and problems here; fuel, call depth and text length when it runs.
 
+pub mod fold;
+pub mod highlight;
 pub mod ir;
 mod lex;
 mod lower;

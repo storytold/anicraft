@@ -649,6 +649,10 @@ pub struct App {
     pub output_log: Vec<(u64, String)>,
     /// Edit › Find and Replace (Ctrl+F) and its results (ADR 0058).
     pub find: crate::find_panel::FindState,
+    /// Edit › Find in Scripts: every kept frame script in the document (#729).
+    pub script_find: crate::script_find::State,
+    /// Find and replace in the open script, above the code in the Actions panel (#728).
+    pub script_bar: crate::script_find_bar::State,
     /// File › Publish Settings and the publish running or last run (ADR 0060).
     pub publish: crate::publish_panel::PublishState,
     /// File › Import › Import Video while its window is open (ADR 0116).
@@ -660,6 +664,8 @@ pub struct App {
     /// Window › Movie Explorer, the Library dock's other tab (ADR 0058).
     pub explorer: crate::movie_explorer::ExplorerView,
     pub actions: crate::actions_panel::State,
+    /// The script navigator beside the script editor (#719).
+    pub script_nav: crate::script_navigator::View,
     /// Control › Test Movie: the movie playing in its own window.
     pub test_movie: Option<crate::test_movie::TestMovie>,
     /// Edit Envelope: a keyframe sound's volume per channel, in its own window (ADR 0039).
@@ -868,6 +874,14 @@ impl App {
         session.filter_presets.restore_hidden(&prefs.filter_presets_hidden);
         // Whether rulers, grid and guides show and snap carries over between sessions (ADR 0076).
         session.aids = prefs.aids;
+        // How the Actions panel's code editor shows (#725, #722): folding itself is not kept.
+        session.script_view = anicraft_engine::ScriptView {
+            word_wrap: prefs.word_wrap,
+            invisibles: prefs.invisibles,
+            line_numbers: prefs.line_numbers,
+            folding_margin: prefs.folding_margin,
+            ..Default::default()
+        };
         // The editor draws as Animate does: merge drawing, until Object Drawing (J) is switched on.
         session.style.object_drawing = false;
         let mut app = App {
@@ -1001,12 +1015,15 @@ impl App {
             show_plugins: false,
             output_log: Vec::new(),
             find: Default::default(),
+            script_find: Default::default(),
+            script_bar: Default::default(),
             publish: Default::default(),
             video_import: None,
             video: Default::default(),
             video_failed: None,
             explorer: Default::default(),
             actions: crate::actions_panel::State::default(),
+            script_nav: Default::default(),
             test_movie: None,
             envelope: None,
             ease: None,
@@ -1174,6 +1191,32 @@ impl App {
                 }
                 if id == "view.hide_edges" {
                     self.status_ok(if self.s.aids.hide_edges { tr!("Selection edges hidden") } else { tr!("Selection edges shown") });
+                }
+                // The script editor's view options say what they did (#725).
+                if id == "script.word_wrap" {
+                    self.status_ok(if self.s.script_view.word_wrap { tr!("Word wrap on") } else { tr!("Word wrap off") });
+                }
+                if id == "script.invisibles" {
+                    self.status_ok(if self.s.script_view.invisibles { tr!("Invisible characters shown") } else { tr!("Invisible characters hidden") });
+                }
+                if id == "script.line_numbers" {
+                    self.status_ok(if self.s.script_view.line_numbers { tr!("Line numbers shown") } else { tr!("Line numbers hidden") });
+                }
+                if id == "script.folding_margin" {
+                    self.status_ok(if self.s.script_view.folding_margin { tr!("Folding margin shown") } else { tr!("Folding margin hidden") });
+                }
+                // Folding says which lines went or came back, in the status bar's live region.
+                if id == "script.fold_toggle"
+                    && let (Some(start), Some(end)) = (v["start"].as_u64(), v["end"].as_u64())
+                {
+                    self.status_ok(if v["folded"].as_bool() == Some(true) {
+                        tr!("Folded lines {start} to {end}", start = start, end = end)
+                    } else {
+                        tr!("Unfolded lines {start} to {end}", start = start, end = end)
+                    });
+                }
+                if id == "script.fold_all" {
+                    self.status_ok(if v["folded"].as_bool() == Some(true) { tr!("Folded every block") } else { tr!("Unfolded every block") });
                 }
                 Some(v)
             }
@@ -2229,18 +2272,19 @@ impl App {
                 self.open_panel(Some("testmovie"));
             }
             Some(which @ ("actions" | "testmovie")) => {
-                // The interactive sample: its Play button selected with the Actions panel on
-                // its events, or playing in Test Movie with the pointer over the button.
+                // The interactive sample: its Play button selected, its events in Properties
+                // (with the Actions panel open on the keyframe), or playing in Test Movie with
+                // the pointer over the button.
                 self.perform("file.new_sample", json!({"which": "interactive"}));
                 self.run("layer.select", json!({"index": 1}));
                 if which == "actions" {
                     if let Some(id) = self.s.visible_elements().iter().find(|e| e.name == "play_btn").map(|e| e.id.0) {
                         self.run("element.select", json!({"ids": [id]}));
                     }
-                    crate::actions_panel::open(self, crate::actions_panel::Tab::Instance);
+                    crate::actions_panel::open(self);
                 } else {
                     self.run("layer.select", json!({"index": 0}));
-                    crate::actions_panel::open(self, crate::actions_panel::Tab::Frame);
+                    crate::actions_panel::open(self);
                     crate::test_movie::open(self);
                     crate::test_movie::demo_pointer(self);
                 }
@@ -2272,7 +2316,7 @@ impl App {
                     self.run("timeline.goto", json!({"frame": 1}));
                 }
             }
-            Some(which @ ("script" | "scriptproblems" | "testscript")) => {
+            Some(which @ ("script" | "scriptproblems" | "testscript" | "scriptfind")) => {
                 // The interactive sample as an imported Animate document might bring it: a
                 // frame script kept on the Actions layer's first keyframe (in place of its
                 // Stop action), a linkage class and a document class; the Actions panel shows
@@ -2292,7 +2336,15 @@ impl App {
                 if let Some(button) = self.s.doc.library.iter().find(|s| s.kind == anicraft_engine::doc::SymbolKind::Button).map(|s| s.id.0) {
                     self.run("script.set_class", json!({"symbol": button, "class": "com.example.PlayButton", "base": "flash.display.SimpleButton"}));
                 }
-                crate::actions_panel::open(self, crate::actions_panel::Tab::Frame);
+                crate::actions_panel::open(self);
+                if which == "scriptfind" {
+                    // Find and replace in the open script (#728): a word that appears twice, the
+                    // bar in Replace mode.
+                    crate::script_find_bar::open(self);
+                    self.script_bar.text = "play".into();
+                    self.script_bar.replacing = true;
+                    self.script_bar.replacement = "start".into();
+                }
                 if which == "testscript" {
                     crate::test_movie::open(self);
                     crate::test_movie::demo_pointer(self);
@@ -3858,6 +3910,23 @@ impl App {
                 self.status_ok(if platform::WEB { tr!("Saved {path} to your downloads", path = path) } else { tr!("Saved {path}", path = path) });
             }
             "data.import_table" => crate::data_ui::imported(self, v),
+            "script.set_language" => {
+                let lang = crate::i18n::t(self.s.doc.script_language.label());
+                let n = v["updated_scripts"].as_u64().unwrap_or(0) as usize;
+                let msg = if n == 0 {
+                    tr!("Script language set to {lang}", lang = lang)
+                } else if self.s.doc.script_language == anicraft_engine::doc::actions::Language::ActionScript3 {
+                    trn!("Script language set to {lang} ({n} script updated)", "Script language set to {lang} ({n} scripts updated)", n, lang = lang)
+                } else {
+                    trn!(
+                        "Script language set to {lang} ({n} script kept as text; only ActionScript 3.0 runs)",
+                        "Script language set to {lang} ({n} scripts kept as text; only ActionScript 3.0 runs)",
+                        n,
+                        lang = lang
+                    )
+                };
+                self.status_ok(msg);
+            }
             "data.unbind" => {
                 let n = v["removed"].as_u64().unwrap_or(0);
                 self.status_ok(trn!("Removed {n} data binding. {undo} to undo.", "Removed {n} data bindings. {undo} to undo.", n, undo = self.undo_key()));
@@ -4073,6 +4142,24 @@ impl App {
                 let n = v["removed"].as_u64().unwrap_or(1);
                 self.status_ok(if n == 1 { tr!("Removed frame — {undo} to undo", undo = self.undo_key()).to_string() } else { trn!("Removed {n} frame — {undo} to undo", "Removed {n} frames — {undo} to undo", n, undo = self.undo_key()) });
             }
+            "script.replace_all" => {
+                let n = v["replaced"].as_u64().unwrap_or(0);
+                let skipped = v["skipped"].as_u64().unwrap_or(0);
+                self.status_ok(if skipped > 0 {
+                    trn!("Replaced {n} match in scripts. Some scripts could not be changed. {undo} to undo.", "Replaced {n} matches in scripts. Some scripts could not be changed. {undo} to undo.", n, undo = self.undo_key())
+                } else {
+                    trn!("Replaced {n} match in scripts. {undo} to undo.", "Replaced {n} matches in scripts. {undo} to undo.", n, undo = self.undo_key())
+                });
+            }
+            "script.replace_in" => {
+                let n = v["replaced"].as_u64().unwrap_or(0);
+                let undo = self.undo_key();
+                self.status_ok(if v["cleared"] == true {
+                    trn!("Replaced {n} match and cleared the script — {undo} to undo", "Replaced {n} matches and cleared the script — {undo} to undo", n, undo = undo)
+                } else {
+                    trn!("Replaced {n} match in the script — {undo} to undo", "Replaced {n} matches in the script — {undo} to undo", n, undo = undo)
+                });
+            }
             _ => {}
         }
     }
@@ -4138,6 +4225,22 @@ impl App {
         if id == "find.search" {
             // Edit › Find and Replace (Ctrl+F): its window (headless, the command searches).
             crate::find_panel::open(self);
+            return;
+        }
+        if id == "script.find" {
+            // Edit › Find in Scripts: its window (headless, the command searches).
+            crate::script_find::open(self);
+            return;
+        }
+        if id == "script.find_in" {
+            // Edit › Find in Script (Cmd/Ctrl+F in the editor): the bar above the code
+            // (headless, the command finds in the one script).
+            crate::script_find_bar::open(self);
+            return;
+        }
+        if id == "script.goto_line" {
+            // Edit › Go to Line: its dialog (headless, the command says where the line starts).
+            crate::script_goto_line::open(self);
             return;
         }
         if id == "publish.settings_get" {
@@ -4381,6 +4484,13 @@ impl App {
             self.request(id, p);
             return;
         }
+        // Fold at the caret's line, as View › Toggle Fold does (#722).
+        if id == "script.fold_toggle"
+            && let Some((line, _, _)) = self.actions.caret
+        {
+            self.request(id, json!({"line": line}));
+            return;
+        }
         self.request(id, json!({}));
     }
 
@@ -4614,6 +4724,21 @@ impl App {
         if self.modal_open() || self.key_capture.is_some() {
             return;
         }
+        // Cmd/Ctrl+F finds in the open script when the keyboard is in the Actions panel (#728);
+        // its text fields give every other key to themselves. Elsewhere it stays Edit › Find and
+        // Replace, so Cmd/Ctrl+F on the stage is unchanged.
+        let in_script = self.panel_visible(crate::dock::Panel::Actions) && (self.actions.focused || self.script_nav.editor.is_some_and(|id| ctx.memory(|m| m.has_focus(id))));
+        if in_script && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+            ctx.input_mut(|i| {
+                i.consume_key(Modifiers::COMMAND, Key::F);
+            });
+            if self.script_bar.open {
+                self.script_bar.focus_find = true;
+            } else {
+                crate::script_find_bar::open(self);
+            }
+            return;
+        }
         // Alt+letter opens a menu (ADR 0064), before the tool letters: egui would match those
         // with Alt held too.
         let alt_bound = |k: Key| self.shortcuts.iter().any(|(m, key, _)| *key == k && m.alt && !m.ctrl && !m.command && !m.shift);
@@ -4697,6 +4822,7 @@ impl App {
             crate::warp_tool::consume_keys(self, ctx);
         }
         crate::library::consume_keys(self, ctx);
+        crate::script_navigator::consume_keys(self, ctx);
         crate::ease_editor::consume_keys(self, ctx);
         let mut fire: Vec<&'static str> = Vec::new();
         let mut tool = None;
@@ -5329,6 +5455,8 @@ impl App {
         crate::workspaces_window::show(self, &ctx);
         crate::macros_ui::show(self, &ctx);
         crate::find_panel::show(self, &ctx);
+        crate::script_find::show(self, &ctx);
+        crate::script_goto_line::show(self, &ctx);
         crate::brush_panel::show(self, &ctx);
         crate::publish_panel::show(self, &ctx);
         crate::video_import::window(self, &ctx);
@@ -5367,6 +5495,8 @@ impl App {
         crate::brush_panel::sync(self);
         crate::panels::sync_filter_presets(self);
         crate::rulers::sync(self);
+        // The script editor's view options, into the preferences too (#725).
+        crate::actions_panel::sync_view(self);
         let pointer_down = ctx.input(|i| i.pointer.any_down());
         crate::brushtool::sync(self, pointer_down);
         // A browser asks before leaving a page with unsaved work (its close guard).
