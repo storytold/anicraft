@@ -146,8 +146,14 @@ fn inside(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, acts: 
 fn own_window(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, acts: &mut Vec<Act>) {
     let Some(p) = f.shown() else { return };
     let title = crate::i18n::t(p.label()).to_string();
-    let mut builder = egui::ViewportBuilder::default().with_title(title.clone()).with_inner_size(f.size).with_min_inner_size([crate::dock::MIN_FLOAT, 120.0]);
-    if let Some(at) = f.at.filter(|_| crate::platform::window_positions()) {
+    // A saved corner on a display that has gone opens over the editor instead (and the layout
+    // keeps that place).
+    let (at, size) = crate::platform::opening_place(ctx, f.at.map(|a| pos2(a[0], a[1])), vec2(f.size[0], f.size[1]));
+    if let Some(at) = at.filter(|a| f.at != Some([a.x, a.y])) {
+        acts.push(Act::Placed(f.id, [at.x.round(), at.y.round()], [size.x.round(), size.y.round()]));
+    }
+    let mut builder = egui::ViewportBuilder::default().with_title(title.clone()).with_inner_size(size).with_min_inner_size([crate::dock::MIN_FLOAT, 120.0]);
+    if let Some(at) = at {
         builder = builder.with_position(at);
     }
     let builder = crate::platform::secondary_window(builder);
@@ -159,6 +165,12 @@ fn own_window(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, ac
         if let (Some(o), Some(i)) = (outer, inner) {
             app.dock_view.live.insert(f.id, ([o.min.x.round(), o.min.y.round()], [i.width().round(), i.height().round()]));
             app.dock_view.desk.insert(f.id, i);
+        }
+        // On no screen (its display was unplugged): over the editor, and the layout keeps it.
+        if let Some((at, size)) = crate::platform::bring_stray_back(ui.ctx(), app.dock_view.stray.entry(f.id).or_default()) {
+            let (at, size) = ([at.x.round(), at.y.round()], [size.x.round(), size.y.round()]);
+            app.dock_view.live.insert(f.id, (at, size));
+            acts.push(Act::Placed(f.id, at, size));
         }
         // A drag that began here: this window holds the pointer until the button is let go,
         // so it tells the editor where the pointer is (the editor shows the drop targets).

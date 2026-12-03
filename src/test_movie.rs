@@ -136,6 +136,8 @@ pub struct TestMovie {
     /// Where the window of its own was last drawn (its outer top-left corner), when the system
     /// says.
     pub last_pos: Option<egui::Pos2>,
+    /// Watches the window for being on no screen (a display that went away).
+    pub stray: crate::platform::Stray,
 }
 
 impl TestMovie {
@@ -180,7 +182,7 @@ pub fn open(app: &mut App) {
     let old = app.test_movie.as_ref();
     let hit_areas = old.is_some_and(|t| t.hit_areas);
     let (placement, last_pos) = (old.and_then(|t| t.placement), old.and_then(|t| t.last_pos));
-    let mut tm = TestMovie { doc, movie, paused: false, acc: 0.0, texture: None, shown: None, pointer: None, down: false, name, ms: 0.0, voices: Vec::new(), audio: false, skipped, focus: true, shift: false, hit_areas, placement, last_pos };
+    let mut tm = TestMovie { doc, movie, paused: false, acc: 0.0, texture: None, shown: None, pointer: None, down: false, name, ms: 0.0, voices: Vec::new(), audio: false, skipped, focus: true, shift: false, hit_areas, placement, last_pos, stray: Default::default() };
     // Sound only when there is some, and never in screenshot runs or tests.
     if sound::has_sounds(&tm.doc) && app.shot.is_none() {
         tm.resume(&mut app.sound);
@@ -324,17 +326,22 @@ fn title(tm: &TestMovie) -> String {
 /// across threads; its repaints run the editor's frame too (ADR 0062).
 fn own_window(app: &mut App, ctx: &egui::Context) -> Asked {
     let monitor = ctx.input(|i| i.viewport().monitor_size);
-    let remembered = app.prefs.test_movie_pos.and_then(|p| crate::platform::usable_position(p, monitor));
+    let saved = app.prefs.test_movie_pos.map(|p| egui::pos2(p[0], p[1]));
     let plugins = &app.s.plugins;
     let out = &mut app.sound;
     let shortcuts = &app.shortcuts;
     let Some(tm) = app.test_movie.as_mut() else { return Asked::default() };
     let stage = egui::vec2(tm.doc.stage.width as f32, tm.doc.stage.height as f32);
     // Worked out once the screen's size is known (not always on the very first frame).
+    // A saved corner where no screen is (a display that went away) opens over the editor instead.
+    let opening = |size: egui::Vec2| {
+        let (at, size) = crate::platform::opening_place(ctx, saved, size);
+        Placement { size, at }
+    };
     let place = match (tm.placement, monitor) {
         (Some(p), _) => p,
-        (None, Some(_)) => *tm.placement.insert(Placement { size: window_size(stage, monitor), at: remembered }),
-        (None, None) => Placement { size: window_size(stage, None), at: remembered },
+        (None, Some(_)) => *tm.placement.insert(opening(window_size(stage, monitor))),
+        (None, None) => opening(window_size(stage, None)),
     };
     let mut builder = egui::ViewportBuilder::default().with_title(title(tm)).with_inner_size(place.size).with_min_inner_size(MIN_SIZE);
     if let Some(at) = place.at.filter(|_| crate::platform::window_positions()) {
@@ -348,6 +355,11 @@ fn own_window(app: &mut App, ctx: &egui::Context) -> Asked {
         let (close_requested, outer) = ui.input(|i| (i.viewport().close_requested(), i.viewport().outer_rect));
         if let Some(r) = outer {
             tm.last_pos = Some(r.min);
+        }
+        // On no screen (its display was unplugged): over the editor, and the place is kept.
+        if let Some((at, size)) = crate::platform::bring_stray_back(ui.ctx(), &mut tm.stray) {
+            tm.placement = Some(Placement { size, at: Some(at) });
+            tm.last_pos = Some(at);
         }
         // Opened or restarted: the window comes to the front, with the keyboard.
         if tm.focus {

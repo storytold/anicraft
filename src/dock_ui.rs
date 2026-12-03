@@ -88,6 +88,8 @@ pub struct DockView {
     pub(crate) placed: HashSet<u32>,
     /// Where windows of their own are now (desktop points), kept when AniCraft quits.
     pub(crate) live: HashMap<u32, ([f32; 2], [f32; 2])>,
+    /// Windows of their own watched for being on no screen (a display that went away).
+    pub(crate) stray: HashMap<u32, crate::platform::Stray>,
     /// Windows of their own on the desktop (points): drop targets for a drag.
     pub(crate) desk: HashMap<u32, Rect>,
     /// A drag that began in a window of its own: the pointer, in the editor's points, and
@@ -1737,6 +1739,90 @@ mod tests {
         // Dock puts it back where it came from.
         apply(&mut app, vec![Act::DockBack(Panel::Output)]);
         assert!(matches!(app.dock.place(Panel::Output), Some(Place::Docked { side: Side::Bottom, .. })));
+    }
+
+    /// #747: a floating window saved where a display used to be (and is not now) opens over the
+    /// editor, and the layout keeps that place; one on a screen that is there stays.
+    #[test]
+    fn a_floating_window_saved_off_every_screen_opens_over_the_editor() {
+        if !crate::platform::window_positions() {
+            return; // Wayland: the desktop places windows, so there is no place to keep.
+        }
+        let main = Rect::from_min_size(pos2(40.0, 30.0), vec2(1600.0, 940.0));
+        let run = |at: [f32; 2]| {
+            let (mut app, ctx) = self::app();
+            ctx.set_embed_viewports(false);
+            app.dock.move_to(Panel::Output, Target::Float(Some(at)));
+            for _ in 0..3 {
+                let mut raw = input(Vec::new());
+                raw.viewports.insert(egui::ViewportId::ROOT, egui::ViewportInfo { outer_rect: Some(main), monitor_size: Some(vec2(1920.0, 1080.0)), ..Default::default() });
+                ctx.run_ui(raw, |ui| app.frame(ui)).textures_delta.clear();
+            }
+            app.dock.floating[0].at
+        };
+        let kept = run([300.0, 200.0]);
+        assert_eq!(kept, Some([300.0, 200.0]), "on the editor's screen: where it was");
+        let beside = run([2400.0, 200.0]);
+        assert_eq!(beside, Some([2400.0, 200.0]), "beside it, where a second display may be: where it was");
+        let lost = run([90_000.0, 200.0]).expect("it has a place");
+        assert!(main.contains(pos2(lost[0], lost[1])), "{lost:?} is over the editor");
+    }
+
+    /// #747: a window open on a display that is then unplugged (the window system reports it on
+    /// no screen) comes back over the editor, and the layout keeps the place; one still on a
+    /// screen stays.
+    #[test]
+    fn an_open_floating_window_on_a_display_that_went_away_comes_back() {
+        if !crate::platform::window_positions() {
+            return; // Wayland: the desktop places windows, so there is no place to keep.
+        }
+        use std::{cell::RefCell, rc::Rc};
+        let main = Rect::from_min_size(pos2(40.0, 30.0), vec2(1600.0, 940.0));
+        let run = |on_a_screen: bool| {
+            let (mut app, ctx) = self::app();
+            ctx.set_embed_viewports(false);
+            app.dock.move_to(Panel::Output, Target::Float(Some([2500.0, 200.0])));
+            let child = egui::ViewportId::from_hash_of(("dock_float", app.dock.floating[0].id));
+            // Stands in for the window system: each window of its own is drawn in a pass of its
+            // own, told where it is and what screen is under it, and what it asks for is kept.
+            let infos: Rc<RefCell<egui::ViewportIdMap<egui::ViewportInfo>>> = Rc::default();
+            let commands: Rc<RefCell<Vec<egui::ViewportCommand>>> = Rc::default();
+            let (i, c) = (infos.clone(), commands.clone());
+            egui::Context::set_immediate_viewport_renderer(move |ctx, vp| {
+                let raw = egui::RawInput { viewport_id: vp.ids.this, viewports: i.borrow().clone(), screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(520.0, 360.0))), ..Default::default() };
+                let mut cb = Some(vp.viewport_ui_cb);
+                let mut out = ctx.run_ui(raw, |ui| {
+                    if let Some(mut cb) = cb.take() {
+                        cb(ui);
+                    }
+                });
+                out.textures_delta.clear();
+                c.borrow_mut().extend(out.viewport_output.values().flat_map(|v| v.commands.clone()));
+            });
+            for _ in 0..8 {
+                let at = app.dock.floating[0].at.unwrap_or_default();
+                let outer = Rect::from_min_size(pos2(at[0], at[1]), vec2(520.0, 360.0));
+                let mut m = infos.borrow_mut();
+                m.insert(egui::ViewportId::ROOT, egui::ViewportInfo { outer_rect: Some(main), monitor_size: Some(vec2(1920.0, 1080.0)), ..Default::default() });
+                let monitor_size = on_a_screen.then(|| vec2(1920.0, 1080.0));
+                m.insert(child, egui::ViewportInfo { outer_rect: Some(outer), inner_rect: Some(outer.shrink2(vec2(0.0, 14.0))), monitor_size, ..Default::default() });
+                drop(m);
+                let mut raw = input(Vec::new());
+                raw.viewports = infos.borrow().clone();
+                let mut out = ctx.run_ui(raw, |ui| app.frame(ui));
+                out.textures_delta.clear();
+                commands.borrow_mut().extend(out.viewport_output.values().flat_map(|v| v.commands.clone()));
+            }
+            let seen = commands.borrow().clone();
+            (app.dock.floating[0].at, seen)
+        };
+        let (kept, seen) = run(true);
+        assert_eq!(kept, Some([2500.0, 200.0]), "on a connected second screen: where it is");
+        assert!(!seen.iter().any(|c| matches!(c, egui::ViewportCommand::OuterPosition(_))), "{seen:?}");
+        let (moved, seen) = run(false);
+        let at = moved.expect("it has a place");
+        assert!(main.contains(pos2(at[0], at[1])), "{at:?} is over the editor");
+        assert!(seen.iter().any(|c| matches!(c, egui::ViewportCommand::OuterPosition(p) if main.contains(*p))), "the window is told to move: {seen:?}");
     }
 
     #[test]

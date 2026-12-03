@@ -927,6 +927,157 @@ pub fn usable_position(at: [f32; 2], monitor: Option<egui::Vec2>) -> Option<egui
     ok.then(|| egui::pos2(x, y))
 }
 
+/// A rectangle's width and height.
+fn extent(r: egui::Rect) -> egui::Vec2 {
+    egui::vec2(r.width(), r.height())
+}
+
+/// What is known about the screen a window of its own is on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnScreen {
+    /// The window system reports a screen under the window (egui's `monitor_size` is set).
+    Yes,
+    /// The window system reports none: the window is where no connected display is (macOS: the
+    /// display it was on was unplugged).
+    No,
+    /// Nothing is known yet (the window is not open): only the saved corner can be judged.
+    Unknown,
+}
+
+/// How the window system's screen report (egui's `ViewportInfo::monitor_size`) reads, given
+/// whether the window has a place at all (it has none while minimized).
+pub fn on_screen(monitor_size: Option<egui::Vec2>, has_place: bool) -> OnScreen {
+    match (monitor_size, has_place) {
+        (Some(_), _) => OnScreen::Yes,
+        (None, true) => OnScreen::No,
+        (None, false) => OnScreen::Unknown,
+    }
+}
+
+/// Where a window of its own should be, when where it is (or was saved) cannot be used: over
+/// the editor's window, at the window's size, shrunk to fit the editor's screen. `None` when it
+/// should stay as it is: on a screen (a second monitor counts: only a lost window moves), or
+/// when its place is unknown and the saved corner is plausible ([`usable_position`]).
+///
+/// `at` and `size` are the window's outer corner and size (points) as saved or as now; `main` is
+/// the editor window's outer rectangle, `monitor` its screen's size.
+pub fn bring_back(at: egui::Pos2, size: egui::Vec2, main: egui::Rect, monitor: Option<egui::Vec2>, on: OnScreen) -> Option<(egui::Pos2, egui::Vec2)> {
+    let kept = match on {
+        OnScreen::Yes => true,
+        OnScreen::No => false,
+        OnScreen::Unknown => usable_position([at.x, at.y], monitor).is_some(),
+    };
+    if kept || !main.is_finite() || main.width() <= 0.0 || main.height() <= 0.0 {
+        return None;
+    }
+    // As big as the editor's window (so it lies on the screen the editor is on), and the screen
+    // if that is smaller; a little less in height, for a title bar the size may not count.
+    let mut room = extent(main);
+    if let Some(m) = monitor.filter(|m| m.x > 0.0 && m.y > 0.0) {
+        room = room.min(m);
+    }
+    let room = (room - egui::vec2(0.0, 40.0)).max(egui::vec2(1.0, 1.0));
+    let size = if size.is_finite() { size.min(room).max(egui::vec2(1.0, 1.0)) } else { room };
+    // Centred on the editor's window, and no further out than its top-left corner.
+    let mut x = main.center().x - size.x * 0.5;
+    let mut y = main.center().y - size.y * 0.5;
+    x = x.min(main.max.x - size.x).max(main.min.x);
+    y = y.min(main.max.y - size.y).max(main.min.y);
+    Some((egui::pos2(x, y), size))
+}
+
+/// Debounce for the screen report: a window that has just opened may not have a screen for a
+/// frame, so it takes a few frames in a row with none before the window is moved, and a window
+/// the system will not move is not chased for ever.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stray {
+    off: u8,
+    moves: u8,
+}
+
+impl Stray {
+    /// Frames in a row with no screen before a window is moved.
+    const FRAMES: u8 = 3;
+    /// Times one window is moved, if it still reports no screen after each.
+    const MOVES: u8 = 2;
+
+    /// One frame of the window with what is known of its screen: true when it should be moved now.
+    pub fn lost(&mut self, on: OnScreen) -> bool {
+        if on != OnScreen::No {
+            self.off = 0;
+            return false;
+        }
+        self.off = self.off.saturating_add(1);
+        if self.off < Self::FRAMES || self.moves >= Self::MOVES {
+            return false;
+        }
+        self.off = 0;
+        self.moves += 1;
+        true
+    }
+
+    /// Whether the window is being watched for a loss (frames with no screen so far), so the
+    /// next frame is wanted soon.
+    pub fn watching(&self) -> bool {
+        self.off > 0
+    }
+}
+
+/// The editor's window on the desktop (points) and the size of its screen, as the window system
+/// last reported them. `None` while the editor's place is not known (minimized, Wayland).
+pub fn editor_window(ctx: &egui::Context) -> Option<(egui::Rect, Option<egui::Vec2>)> {
+    ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().outer_rect.map(|r| (r, i.viewport().monitor_size)))
+}
+
+/// Where a window of its own is wanted before it is opened: its saved corner, or over the editor
+/// when the saved corner is nowhere a screen can be (a display that went away). `at` is the saved
+/// corner, `size` its size; the result is the corner (if any) and the size to open it with.
+pub fn opening_place(ctx: &egui::Context, at: Option<egui::Pos2>, size: egui::Vec2) -> (Option<egui::Pos2>, egui::Vec2) {
+    let Some(at) = at.filter(|_| window_positions()) else { return (None, size) };
+    let Some((main, monitor)) = editor_window(ctx) else {
+        // The editor's place is not known: judge the corner by the screen's size alone.
+        let monitor = ctx.input_for(egui::ViewportId::ROOT, |i| i.viewport().monitor_size);
+        return (usable_position([at.x, at.y], monitor), size);
+    };
+    match bring_back(at, size, main, monitor, OnScreen::Unknown) {
+        Some((at, size)) => (Some(at), size),
+        None => (Some(at), size),
+    }
+}
+
+/// Once a frame, from inside a window of its own: when the window system says the window is on
+/// no screen (a display was unplugged while it was open, or its saved place was on one that is
+/// gone), moves it over the editor and returns the new corner and inner size to remember. Only
+/// macOS reports a window on no screen (winit's `current_monitor` is `None` there); Windows and
+/// X11 name the nearest screen, which is why [`opening_place`] also judges the saved corner.
+pub fn bring_stray_back(ctx: &egui::Context, stray: &mut Stray) -> Option<(egui::Pos2, egui::Vec2)> {
+    if !window_positions() {
+        return None;
+    }
+    // A slow look, so a display unplugged while the window sits idle is noticed.
+    ctx.request_repaint_after_for(std::time::Duration::from_secs(2), egui::ViewportId::ROOT);
+    let (outer, inner, monitor) = ctx.input(|i| (i.viewport().outer_rect, i.viewport().inner_rect, i.viewport().monitor_size));
+    let (Some(outer), Some(inner)) = (outer, inner) else { return None };
+    let (main, main_monitor) = editor_window(ctx)?;
+    // Nowhere to bring it to while the editor itself reports no screen.
+    main_monitor?;
+    let on = on_screen(monitor, true);
+    if stray.watching() {
+        ctx.request_repaint_after_for(std::time::Duration::from_millis(100), egui::ViewportId::ROOT);
+    }
+    if !stray.lost(on) {
+        return None;
+    }
+    let (at, size) = bring_back(outer.min, extent(outer), main, main_monitor, on)?;
+    // The window is shrunk by the same amount in its content: its title bar stays what it was.
+    let inner_size = (extent(inner) - (extent(outer) - size)).max(egui::vec2(1.0, 1.0));
+    ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(at));
+    if inner_size != extent(inner) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(inner_size));
+    }
+    Some((at, inner_size))
+}
+
 // ----- documents the system asks AniCraft to open (ADR 0062) ------------------------------------
 
 /// Something the system asked of the running app, outside its windows.
@@ -1580,6 +1731,64 @@ mod tests {
         assert_eq!(usable_position([90_000.0, 0.0], monitor), None, "lost far off-screen");
         assert_eq!(usable_position([f32::NAN, 0.0], monitor), None);
         assert!(usable_position([3000.0, 10.0], None).is_some(), "without the screen's size, a broad check");
+    }
+
+    /// #747: a window whose display was unplugged comes back over the editor; one on a connected
+    /// screen stays.
+    #[test]
+    fn a_window_on_no_screen_comes_back_over_the_editor_and_one_on_a_screen_stays() {
+        let screen = egui::vec2(1920.0, 1080.0);
+        let main = egui::Rect::from_min_size(egui::pos2(100.0, 60.0), egui::vec2(1400.0, 900.0));
+        let size = egui::vec2(480.0, 360.0);
+        let inside = |at: egui::Pos2, size: egui::Vec2| main.contains_rect(egui::Rect::from_min_size(at, size));
+        // On the editor's screen: kept, whatever is known.
+        for on in [OnScreen::Yes, OnScreen::Unknown] {
+            assert_eq!(bring_back(egui::pos2(300.0, 200.0), size, main, Some(screen), on), None, "{on:?}");
+        }
+        // Beside the editor's screen with a display there: kept (the reason `usable_position` allows it).
+        assert_eq!(bring_back(egui::pos2(2500.0, 100.0), size, main, Some(screen), OnScreen::Yes), None, "a connected second screen");
+        assert_eq!(bring_back(egui::pos2(-1500.0, 100.0), size, main, Some(screen), OnScreen::Yes), None);
+        // The same place with the window system saying no screen is there: over the editor, same size.
+        let (at, now) = bring_back(egui::pos2(2500.0, 100.0), size, main, Some(screen), OnScreen::No).expect("lost");
+        assert!(inside(at, now), "{at:?} {now:?} is over the editor");
+        assert_eq!(now, size, "its size is kept when it fits");
+        // A saved corner nowhere near a screen, before the window exists: over the editor too.
+        for lost in [egui::pos2(90_000.0, 10.0), egui::pos2(f32::NAN, 0.0)] {
+            let (at, now) = bring_back(lost, size, main, Some(screen), OnScreen::Unknown).expect("lost");
+            assert!(inside(at, now), "{lost:?}");
+        }
+        // Bigger than the editor's screen: shrunk to fit it, and still over the editor.
+        let (at, now) = bring_back(egui::pos2(2500.0, 100.0), egui::vec2(5000.0, 4000.0), main, Some(screen), OnScreen::No).expect("lost");
+        assert!(now.x <= screen.x && now.y <= screen.y && now.x < 5000.0, "{now:?} fits the screen");
+        assert!(inside(at, now), "{at:?} {now:?}");
+        // A small editor window: the window is smaller than it, not bigger.
+        let small = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(640.0, 480.0));
+        let (at, now) = bring_back(egui::pos2(2500.0, 100.0), size, small, Some(screen), OnScreen::No).expect("lost");
+        assert!(small.contains_rect(egui::Rect::from_min_size(at, now)), "{at:?} {now:?}");
+        // Nowhere to bring it to without the editor's size: left alone.
+        let empty = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::Vec2::ZERO);
+        assert_eq!(bring_back(egui::pos2(2500.0, 100.0), size, empty, Some(screen), OnScreen::No), None);
+    }
+
+    #[test]
+    fn a_screen_report_reads_as_on_a_screen_or_on_none() {
+        assert_eq!(on_screen(Some(egui::vec2(1920.0, 1080.0)), true), OnScreen::Yes);
+        assert_eq!(on_screen(None, true), OnScreen::No);
+        assert_eq!(on_screen(None, false), OnScreen::Unknown, "a minimized window has no place to judge");
+    }
+
+    #[test]
+    fn a_window_is_moved_only_after_several_frames_on_no_screen_and_not_for_ever() {
+        let mut s = Stray::default();
+        assert!(!s.lost(OnScreen::No), "one frame without a screen can be a window still opening");
+        assert!(s.watching());
+        assert!(!s.lost(OnScreen::Yes), "a screen again: the count starts over");
+        assert!(!s.watching());
+        let frames = (0..10).filter(|_| s.lost(OnScreen::No)).count();
+        assert!((1..=2).contains(&frames), "moved {frames} times in ten frames: a few, not every frame");
+        let later = (0..100).filter(|_| s.lost(OnScreen::No)).count();
+        assert!(later == 0 && frames <= 2, "the window system keeps saying none: given up on after a couple of tries");
+        assert!(!s.lost(OnScreen::Unknown));
     }
 
     #[test]
