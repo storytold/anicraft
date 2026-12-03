@@ -154,7 +154,8 @@ fn own_window(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, ac
     let shortcuts = app.shortcuts.clone();
     // The window's surface is set up and drawn inside the call (ADR 0105).
     let paused = crate::gpu_stage::paused();
-    let (close, commands) = ctx.show_viewport_immediate(egui::ViewportId::from_hash_of(("dock_float", f.id)), builder, |ui, class| {
+    let viewport_id = egui::ViewportId::from_hash_of(("dock_float", f.id));
+    let (close, commands) = ctx.show_viewport_immediate(viewport_id, builder, |ui, class| {
         let (close, outer, inner) = ui.input(|i| (i.viewport().close_requested(), i.viewport().outer_rect, i.viewport().inner_rect));
         if let (Some(o), Some(i)) = (outer, inner) {
             app.dock_view.live.insert(f.id, ([o.min.x.round(), o.min.y.round()], [i.width().round(), i.height().round()]));
@@ -190,6 +191,11 @@ fn own_window(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, ac
         (close, commands)
     });
     drop(paused);
+    if app.dock_view.raise_float == Some(f.id) {
+        app.dock_view.raise_float = None;
+        ctx.send_viewport_cmd_to(viewport_id, egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd_to(viewport_id, egui::ViewportCommand::Focus);
+    }
     for id in commands {
         app.invoke(id);
     }

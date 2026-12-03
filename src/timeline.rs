@@ -1582,6 +1582,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     join_motion(app, join);
                     ui.close();
                 }
+                // The keyframe's script, at the bottom of the frame menu (#733).
+                ui.separator();
+                menus::panel_item(app, ui, crate::dock::Panel::Actions);
                 return;
             }
             let tween = here.and_then(|k| k.tween.clone());
@@ -1607,6 +1610,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     menus::cmd_item(app, ui, "timeline.create_shape_tween");
                 }
             }
+            // The keyframe's script, at the bottom of the frame menu (#733).
+            ui.separator();
+            menus::panel_item(app, ui, crate::dock::Panel::Actions);
         });
         painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, T.separator));
     }

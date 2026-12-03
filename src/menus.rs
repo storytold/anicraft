@@ -608,6 +608,90 @@ fn ui_item(ui: &mut egui::Ui, label: &str, shortcut: &str, checked: Option<bool>
     clicked
 }
 
+/// Whether the Edit and View menus belong to the script editor (#733): it has the keyboard and
+/// an editor is on screen (not just the tree, with an action list where the code would be).
+fn script_editor(app: &App) -> bool {
+    app.script_focus && app.script_nav.editor.is_some()
+}
+
+/// Edit, while the script editor has the keyboard: the code's own undo, redo, clipboard and
+/// selection, then any script-editing commands this build registers. The stage's Edit commands
+/// come back the moment the editor does not have the keyboard.
+fn script_edit_menu(app: &mut App, ui: &mut egui::Ui) {
+    use crate::actions_panel::TextAction;
+    choose_text(app, ui, TextAction::SelectAll);
+    ui.separator();
+    for action in [TextAction::Undo, TextAction::Redo] {
+        choose_text(app, ui, action);
+    }
+    ui.separator();
+    for action in [TextAction::Cut, TextAction::Copy, TextAction::Paste, TextAction::Delete] {
+        choose_text(app, ui, action);
+    }
+    let mut extra = false;
+    for id in ["script.find_in", "script.find_in_scripts", "script.find", "script.goto_line", "script.duplicate_line", "script.indent", "script.outdent", "script.toggle_comment", "script.comment"] {
+        if anicraft_engine::find_command(id).is_some() {
+            if !extra {
+                ui.separator();
+                extra = true;
+            }
+            cmd_item(app, ui, id);
+        }
+    }
+}
+
+/// One text action as a menu item. The shortcut is a property for the screen reader, so its
+/// name is the command's own.
+fn script_text_item(ui: &mut egui::Ui, action: crate::actions_panel::TextAction) -> bool {
+    let shortcut = platform::shortcut_label(action.shortcut());
+    let resp = ui.add(egui::Button::new(action.label()).shortcut_text(text(Type::Key, shortcut.clone())));
+    ui.ctx().accesskit_node_builder(resp.id, |n| {
+        n.set_label(action.label());
+        n.set_keyboard_shortcut(shortcut);
+    });
+    resp.clicked()
+}
+
+/// Runs `action` from the menu: the panel carries it out when it draws next, and the menu goes.
+fn choose_text(app: &mut App, ui: &mut egui::Ui, action: crate::actions_panel::TextAction) {
+    if script_text_item(ui, action) {
+        app.script_nav.edit = Some(action);
+        ui.close();
+    }
+}
+
+/// View, while the script editor has the keyboard: the script view commands this build
+/// registers (line numbers, wrapping, formatting, pinning, hints). Returns how many it drew.
+fn script_view_menu(app: &mut App, ui: &mut egui::Ui) -> usize {
+    let mut n = 0;
+    for id in ["script.line_numbers", "script.word_wrap", "script.invisibles", "script.folding_margin", "script.fold_toggle", "script.fold_all", "script.format", "script.pin", "script.unpin", "script.unpin_all", "script.code_hints"] {
+        if anicraft_engine::find_command(id).is_some() {
+            cmd_item(app, ui, id);
+            n += 1;
+        }
+    }
+    n
+}
+
+/// A panel's item in a context menu: its name and key, opening it (the Window menu's own
+/// items close it when it is in front; a context menu only ever opens).
+pub fn panel_item(app: &mut App, ui: &mut egui::Ui, p: crate::dock::Panel) -> bool {
+    let key = app.keymap.primary(p.action()).unwrap_or("");
+    let label = crate::i18n::t(p.label()).to_string();
+    let shortcut = platform::shortcut_label(key);
+    let resp = ui.add(egui::Button::new(label).shortcut_text(text(Type::Key, shortcut.clone())));
+    ui.ctx().accesskit_node_builder(resp.id, |n| {
+        n.set_label(crate::i18n::t(p.label()));
+        n.set_keyboard_shortcut(shortcut);
+    });
+    if resp.clicked() {
+        app.show_panel(p);
+        ui.close();
+        return true;
+    }
+    false
+}
+
 /// A top menu's registry items: its own, then one submenu per "Top/Sub" path, in order.
 fn registry_items(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &[CommandSpec]) {
     for spec in cmds.iter().filter(|c| c.menu == top) {
@@ -663,9 +747,12 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
         crate::plugins_ui::menu(app, ui, cmds, item);
         return;
     }
+    // While the script editor has the keyboard (#733), Edit is the code's menu: the stage's
+    // commands stay out of the way. View keeps the stage's and puts the code's first.
+    let script = script_editor(app);
     // Direct items first, then one submenu per "Top/Sub" path, in registry order (in View,
     // after its zoom and preview items, where Animate keeps Snapping).
-    if top != "View" {
+    if top != "View" && !(top == "Edit" && script) {
         registry_items(app, ui, top, cmds);
     }
 
@@ -678,13 +765,21 @@ pub(crate) fn menu_contents(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
-        "Edit" if platform::OS != Os::Mac => {
-            ui.separator();
-            if ui_item(ui, tr!("Preferences…"), "Ctrl+U", None) {
-                app.open_prefs();
+        "Edit" => {
+            if script {
+                script_edit_menu(app, ui);
+            }
+            if platform::OS != Os::Mac {
+                ui.separator();
+                if ui_item(ui, tr!("Preferences…"), "Ctrl+U", None) {
+                    app.open_prefs();
+                }
             }
         }
         "View" => {
+            if script && script_view_menu(app, ui) > 0 {
+                ui.separator();
+            }
             let canvas = app.stage_cache.canvas;
             let center = canvas.center();
             let ppp = ui.ctx().pixels_per_point();

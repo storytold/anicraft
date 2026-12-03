@@ -86,6 +86,9 @@ pub struct DockView {
     pub(crate) stage: Option<Rect>,
     /// Floating windows placed this session (later frames leave them where the user put them).
     pub(crate) placed: HashSet<u32>,
+    /// Floating window to raise and focus next frame (`show_panel` when already open behind the
+    /// main window).
+    pub(crate) raise_float: Option<u32>,
     /// Where windows of their own are now (desktop points), kept when AniCraft quits.
     pub(crate) live: HashMap<u32, ([f32; 2], [f32; 2])>,
     /// Windows of their own on the desktop (points): drop targets for a drag.
@@ -206,6 +209,9 @@ impl App {
         if !self.dock.is_shown(p) {
             self.dock.show(p);
             self.dock_changed();
+        }
+        if let Some(f) = self.dock.floating.iter().find(|f| f.tabs.contains(&p)) {
+            self.dock_view.raise_float = Some(f.id);
         }
         if self.dock.collapsed_side(p).is_some() {
             self.dock_view.flyout = Some(p);
@@ -1000,10 +1006,10 @@ pub fn panel_body(app: &mut App, ui: &mut egui::Ui, p: Panel) {
         Panel::Timeline => crate::timeline::show(app, ui),
         Panel::MotionEditor => crate::motion_editor::show(app, ui),
         Panel::Actions => {
-            scroll("actions").show(ui, |ui| {
-                held(ui);
-                pad(10, 8).show(ui, |ui| crate::actions_panel::panel(app, ui))
-            });
+            // No scroll area around it: the tree and the code scroll inside, and the code takes
+            // the height left.
+            held(ui);
+            pad(10, 8).show(ui, |ui| crate::actions_panel::panel(app, ui));
         }
         Panel::Output => {
             pad(10, 8).show(ui, |ui| crate::test_movie::output_panel(app, ui));

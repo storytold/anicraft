@@ -100,12 +100,24 @@ pub enum Icon {
     PanelHistory,
     PanelOutput,
     PanelActions,
+    PinScript,
+    InstancePath,
+    Snippets,
+    FormatCode,
+    FindInScript,
+    ScriptHelp,
     PanelFramePicker,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 87] = [
+    pub const ALL: [Icon; 93] = [
+        Icon::PinScript,
+        Icon::InstancePath,
+        Icon::Snippets,
+        Icon::FormatCode,
+        Icon::FindInScript,
+        Icon::ScriptHelp,
         Icon::PanelFramePicker,
         Icon::Lasso,
         Icon::PolygonLasso,
@@ -328,6 +340,16 @@ impl Icon {
             Icon::PanelHistory => ("anicraft-panel-history", false),
             Icon::PanelOutput => ("anicraft-panel-output", false),
             Icon::PanelActions => ("anicraft-panel-actions", false),
+            // The Actions panel's toolbar (AniCraft originals, on Lucide's grid): a pin, a
+            // target for an instance path, a sheet with angle brackets for snippets, lines
+            // being aligned for Format Code, a magnifier with lines for Find in Script, and a
+            // question mark for scripting help.
+            Icon::PinScript => ("anicraft-pin-script", false),
+            Icon::InstancePath => ("anicraft-instance-path", false),
+            Icon::Snippets => ("anicraft-snippets", false),
+            Icon::FormatCode => ("anicraft-format-code", false),
+            Icon::FindInScript => ("anicraft-find-in-script", false),
+            Icon::ScriptHelp => ("anicraft-script-help", false),
             // The Frame Picker: a strip of frames, one ticked.
             Icon::PanelFramePicker => ("anicraft-panel-frame-picker", false),
         }
@@ -419,6 +441,12 @@ static FILES: &[(&str, &str)] = &[
     ("anicraft-panel-history", include_str!("../assets/icons/anicraft-panel-history.svg")),
     ("anicraft-panel-output", include_str!("../assets/icons/anicraft-panel-output.svg")),
     ("anicraft-panel-actions", include_str!("../assets/icons/anicraft-panel-actions.svg")),
+    ("anicraft-pin-script", include_str!("../assets/icons/anicraft-pin-script.svg")),
+    ("anicraft-instance-path", include_str!("../assets/icons/anicraft-instance-path.svg")),
+    ("anicraft-snippets", include_str!("../assets/icons/anicraft-snippets.svg")),
+    ("anicraft-format-code", include_str!("../assets/icons/anicraft-format-code.svg")),
+    ("anicraft-find-in-script", include_str!("../assets/icons/anicraft-find-in-script.svg")),
+    ("anicraft-script-help", include_str!("../assets/icons/anicraft-script-help.svg")),
     ("anicraft-panel-frame-picker", include_str!("../assets/icons/anicraft-panel-frame-picker.svg")),
 ];
 
