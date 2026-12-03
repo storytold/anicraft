@@ -868,6 +868,9 @@ impl App {
         session.filter_presets.restore_hidden(&prefs.filter_presets_hidden);
         // Whether rulers, grid and guides show and snap carries over between sessions (ADR 0076).
         session.aids = prefs.aids;
+        // The Actions panel's chip is kept with the workspace (#744).
+        let layout = prefs.workspaces.layout();
+        session.actions_collapsed = layout.is_chipped(crate::dock::Panel::Actions);
         // The editor draws as Animate does: merge drawing, until Object Drawing (J) is switched on.
         session.style.object_drawing = false;
         let mut app = App {
@@ -978,7 +981,7 @@ impl App {
             tl_parent_drag: None,
             tl_parent_dots: Vec::new(),
             tl_layer_w_drag: None,
-            dock: prefs.workspaces.layout(),
+            dock: layout,
             dock_view: Default::default(),
             manage_workspaces: Default::default(),
             me_prop: anicraft_engine::doc::Property::X,
@@ -1174,6 +1177,14 @@ impl App {
                 }
                 if id == "view.hide_edges" {
                     self.status_ok(if self.s.aids.hide_edges { tr!("Selection edges hidden") } else { tr!("Selection edges shown") });
+                }
+                if id == "view.actions_collapse" {
+                    self.sync_actions_chip();
+                    self.status_ok(tr!("{panel} panel collapsed to a chip", panel = crate::i18n::t(crate::dock::Panel::Actions.label())));
+                }
+                if id == "view.actions_restore" {
+                    self.sync_actions_chip();
+                    self.status_ok(tr!("{panel} panel restored", panel = crate::i18n::t(crate::dock::Panel::Actions.label())));
                 }
                 Some(v)
             }

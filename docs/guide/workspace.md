@@ -39,12 +39,20 @@ Some things open in windows of their own, which stay open while you work:
 * **Control › Test Movie** (**Ctrl+Enter**) plays your movie in its own window.
 
 **Window › Actions** (**F9**) opens the Actions panel floating in a window of its own (see
-[Interactivity](interactivity.md)); you can dock it like any other panel.
+[Interactivity](interactivity.md)). It only ever floats: it can't be docked, and a workspace
+saved with it docked opens with it floating. It can also shrink to a **chip**: the collapse
+button in its title strip (or **Collapse to a Chip** in its panel menu, or **Window › Collapse
+the Actions Panel to a Chip**) leaves a small button with the panel's icon and name. Drag the
+chip by its title bar, or drag the chip itself, to move it; click it, or press **Enter** or
+**Space** while it has the keyboard, to bring the full panel back at the chip's place and its
+earlier size. A workspace remembers whether the panel is a chip.
 
 ## Arranging panels and workspaces
 
-Every panel can go anywhere: Tools, Properties, Align, Colour, Swatches, Library, Movie
-Explorer, History, Layer Depth, Frame Picker, Timeline, Motion Editor, Actions and Output.
+Every panel can go anywhere (Tools, Properties, Align, Colour, Swatches, Library, Movie
+Explorer, History, Layer Depth, Frame Picker, Timeline, Motion Editor and Output), except Actions,
+which only floats. If you try to dock Actions, the status bar says it floats in its own window;
+you can still stack other panels in its window as tabs, and **Dock** puts only those back.
 
 * **Move a panel** by dragging its tab. While you drag, a blue area shows where it will go:
   * onto another group's header, or onto a floating window: it joins that group or window as
@@ -59,8 +67,8 @@ Explorer, History, Layer Depth, Frame Picker, Timeline, Motion Editor, Actions a
 * **Use the panel menu** (the ☰ button at the right of each group's header, or right-click a
   tab) to do the same without dragging: dock a panel on any side, float it, **Stack With**
   another group or floating window, fold its group, collapse its dock to icons, close it or
-  close the whole tab group. The menu works from the keyboard too: **Tab** to the ☰ button and
-  press **Enter**.
+  close the whole tab group. The Actions panel's menu also has **Collapse to a Chip**. The
+  menu works from the keyboard too: **Tab** to the ☰ button and press **Enter**.
 * **Move the tools** by dragging the dotted grip at the top of the tools bar (or click it for
   its menu). Near an edge of the stage they become a slim bar on that side, above or below
   the stage as a row; dropped on a group they become a tab there, laid out in as many columns
@@ -105,8 +113,9 @@ Each workspace remembers how you changed it, until you choose **Window › Works
 **Save Workspace…** keeps the current arrangement under a name of your own; it's listed with
 the others, and Reset brings it back as you saved it. **Manage Workspaces…** lists them all:
 rename or delete your own (delete asks with a second click, as it can't be undone), and reset
-any that changed. The built-in ones can be reset but not renamed or deleted. Your workspaces
-and where every panel is are kept in your preferences, so AniCraft opens the way you left it.
+any that changed. The built-in ones can be reset but not renamed or deleted. Your workspaces,
+where every panel is and whether the Actions panel is a chip are kept in your preferences, so
+AniCraft opens the way you left it.
 
 ### Properties
 

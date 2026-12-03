@@ -31,8 +31,14 @@ without a name. Dynamic and input text fields take an instance name too (see
 
 ## The Actions panel
 
-Open it with **Window › Actions** (**F9**). It floats beside your work and edits live: every
+Open it with **Window › Actions** (**F9**). It floats in a window of its own beside your work (it never docks) and edits live: every
 change is one undo step. Keyframes with actions or a script show a small "a" on the timeline.
+
+To give your work more room, collapse the panel to a **chip**: the collapse button in its title
+strip, **Collapse to a Chip** in its panel menu, or **Window › Collapse the Actions Panel to a
+Chip**. The chip shows the Actions icon and name at the panel's place; move it by dragging its
+title bar or the chip, then click the chip or press **Enter** or **Space** to bring the panel
+back with its script and caret where they were. The workspace keeps the chip as you left it.
 
 It has two tabs: **Frame**, for what a keyframe does, and the instance tab, for what the
 selected button or movie clip does on events.

@@ -469,6 +469,11 @@ mod tests {
         for state in ["dockicons", "floattabs", "docknarrow", "workspaces"] {
             found.extend(check(state, |a, _| a.open_panel(Some(state))));
         }
+        // The Actions panel's chip (#744).
+        found.extend(check("actions chip", |a, _| {
+            a.show_panel(crate::dock::Panel::Actions);
+            a.run("view.actions_collapse", serde_json::json!({}));
+        }));
         found.extend(check("tools above the stage", |a, _| a.dock.move_to(crate::dock::Panel::Tools, crate::dock::Target::Bar(crate::dock::Side::Top))));
         found.extend(check("tools as a tab", |a, _| a.dock.move_to(crate::dock::Panel::Tools, crate::dock::Target::Stack(crate::dock::Panel::Library))));
         found.extend(check("timeline above the stage", |a, _| a.dock.move_to(crate::dock::Panel::Timeline, crate::dock::Target::Split { side: crate::dock::Side::Top, before: None })));
@@ -668,6 +673,23 @@ mod tests {
         let said = app.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
         let name = app.s.timeline().layer(layer0).map(|l| l.name.clone()).unwrap_or_default();
         assert!(said.contains(&name), "the layer is announced: {said}");
+    }
+
+    #[test]
+    fn the_actions_chip_is_named_collapsed_and_restores_from_the_keyboard() {
+        let (t, mut app, ctx) = tree(|a, _| {
+            a.show_panel(crate::dock::Panel::Actions);
+            a.run("view.actions_collapse", serde_json::json!({}));
+        });
+        let chip = t.nodes.iter().map(|(_, n)| n).find(|n| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with("Actions"))).unwrap_or_else(|| panic!("no named Actions chip in the tree"));
+        assert!(chip.label().is_some_and(|l| l.contains("collapsed")), "{:?}", chip.label());
+        assert_eq!(chip.is_expanded(), Some(false), "the chip says the panel is collapsed");
+        // Enter on it restores the panel and puts the keyboard in it.
+        ctx.memory_mut(|m| m.request_focus(crate::dock_float::chip_id(crate::dock::Panel::Actions)));
+        let _ = key(&ctx, &mut app, egui::Key::Enter, egui::Modifiers::NONE);
+        frame(&ctx, &mut app, input(1.0));
+        assert!(!app.s.actions_collapsed && !app.dock.is_chipped(crate::dock::Panel::Actions));
+        assert_eq!(focused_region(&ctx), Some(Region::Panel(crate::dock::Panel::Actions)));
     }
 
     #[test]

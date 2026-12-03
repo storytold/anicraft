@@ -108,6 +108,12 @@ impl Panel {
         }
     }
 
+    /// It lives in a floating window and never docks: a code editor squeezed into a side dock
+    /// is too cramped to write in (#743).
+    pub fn floats_only(self) -> bool {
+        self == Panel::Actions
+    }
+
     /// The size a floating window of it starts at, in points.
     pub fn float_size(self) -> [f32; 2] {
         match self {
@@ -230,6 +236,10 @@ pub struct Float {
     /// system place it.
     pub at: Option<[f32; 2]>,
     pub size: [f32; 2],
+    /// Collapsed to a compact chip at `at` (the Actions panel, #744); `size` is the panel's,
+    /// kept for restoring it.
+    #[serde(default)]
+    pub collapsed: bool,
     /// Names its window while it is open, however its tabs change (never 0 once tidied).
     pub id: u32,
     /// The first tab, for versions before tabbed windows (they read only this one).
@@ -238,7 +248,7 @@ pub struct Float {
 
 impl Float {
     fn new(tabs: Vec<Panel>, at: Option<[f32; 2]>, size: [f32; 2], id: u32) -> Float {
-        Float { panel: tabs.first().copied(), tabs, active: 0, at, size, id }
+        Float { panel: tabs.first().copied(), tabs, active: 0, at, size, collapsed: false, id }
     }
 
     /// The panel shown.
@@ -260,6 +270,7 @@ struct FloatFile {
     at: Option<[f32; 2]>,
     #[serde(deserialize_with = "lenient_option")]
     size: Option<[f32; 2]>,
+    collapsed: bool,
     id: u32,
 }
 
@@ -267,7 +278,7 @@ impl From<FloatFile> for Float {
     fn from(f: FloatFile) -> Float {
         let tabs = if f.tabs.is_empty() { f.panel.into_iter().collect() } else { f.tabs };
         let size = f.size.or_else(|| tabs.first().map(|p| p.float_size())).unwrap_or([MIN_FLOAT, MIN_FLOAT]);
-        Float { active: f.active, ..Float::new(tabs, f.at, size, f.id) }
+        Float { active: f.active, collapsed: f.collapsed, ..Float::new(tabs, f.at, size, f.id) }
     }
 }
 
@@ -311,6 +322,17 @@ pub enum Target {
     Float(Option<[f32; 2]>),
     /// The tools' slim bar on this side (any other panel: a group of its own there).
     Bar(Side),
+}
+
+impl Target {
+    /// It puts the panel in a dock (or the tools' bar), or as a tab of a docked group.
+    fn docks(self, layout: &Layout) -> bool {
+        match self {
+            Target::Split { .. } | Target::Bar(_) => true,
+            Target::Stack(with) => matches!(layout.place(with), Some(Place::Docked { .. } | Place::Bar(_))),
+            Target::Float(_) => false,
+        }
+    }
 }
 
 /// Bounds a layout read from a file is held to.
@@ -392,6 +414,27 @@ impl Layout {
 
     pub fn is_floating(&self, p: Panel) -> bool {
         matches!(self.place(p), Some(Place::Floating { .. }))
+    }
+
+    /// Floating `p` is collapsed to its compact chip (#744).
+    pub fn is_chipped(&self, p: Panel) -> bool {
+        match self.place(p) {
+            Some(Place::Floating { window, .. }) => self.floating.get(window).is_some_and(|f| f.collapsed),
+            _ => false,
+        }
+    }
+
+    /// Collapses floating `p` to its chip, or restores it; a panel that isn't floating stays as
+    /// it is. Its size and position are kept, so restoring puts the panel back where the chip
+    /// is. Returns whether it changed.
+    pub fn set_chipped(&mut self, p: Panel, collapsed: bool) -> bool {
+        let Some(Place::Floating { window, .. }) = self.place(p) else { return false };
+        let Some(f) = self.floating.get_mut(window) else { return false };
+        if f.collapsed == collapsed {
+            return false;
+        }
+        f.collapsed = collapsed;
+        true
     }
 
     /// The side whose dock is collapsed to icons with `p` in it.
@@ -485,7 +528,7 @@ impl Layout {
             Some(Place::Bar(_)) => {}
             None => {
                 let home = self.homes.get(&p).copied().unwrap_or_else(|| default_home(p));
-                if home.floating {
+                if home.floating || p.floats_only() {
                     match home.beside.filter(|n| *n != p && self.is_floating(*n)) {
                         Some(n) => self.move_to(p, Target::Stack(n)),
                         None => self.move_to(p, Target::Float(None)),
@@ -508,7 +551,7 @@ impl Layout {
 
     /// Puts a floating panel back in the dock it came from.
     pub fn dock_back(&mut self, p: Panel) {
-        if !self.is_floating(p) {
+        if !self.is_floating(p) || p.floats_only() {
             return;
         }
         self.take(p);
@@ -517,7 +560,7 @@ impl Layout {
     }
 
     /// Puts every panel of floating window `id` back where it came from; the one shown stays
-    /// in front.
+    /// in front. A panel that only floats stays in the window.
     pub fn dock_back_window(&mut self, id: u32) {
         let Some(f) = self.window(id).and_then(|i| self.floating.get(i)).cloned() else { return };
         for p in &f.tabs {
@@ -542,6 +585,9 @@ impl Layout {
     pub fn move_window(&mut self, id: u32, target: Target) {
         let Some(f) = self.window(id).and_then(|i| self.floating.get(i)).cloned() else { return };
         let Some(first) = f.tabs.first().copied() else { return };
+        if self.refuses_window(id, target) {
+            return;
+        }
         match target {
             Target::Float(at) => {
                 if let (Some(w), Some(at)) = (self.window(id).and_then(|i| self.floating.get_mut(i)), at) {
@@ -569,6 +615,23 @@ impl Layout {
         }
     }
 
+    /// `moving` would dock a panel that only floats (the Actions panel, #743): `move_to` and
+    /// `move_window` refuse it, and the interface says so.
+    pub fn refuses(&self, p: Panel, target: Target) -> bool {
+        p.floats_only() && target.docks(self)
+    }
+
+    /// Dropping floating window `id` on `target` would dock a panel that only floats: the
+    /// whole window stays as it is.
+    pub fn refuses_window(&self, id: u32, target: Target) -> bool {
+        self.holds_float_only(id) && target.docks(self)
+    }
+
+    /// Floating window `id` has a panel in it that never docks.
+    pub fn holds_float_only(&self, id: u32) -> bool {
+        self.window(id).and_then(|i| self.floating.get(i)).is_some_and(|f| f.tabs.iter().any(|p| p.floats_only()))
+    }
+
     fn dock_home(&mut self, p: Panel, home: Home) {
         if home.bar && p == Panel::Tools {
             self.move_to(p, Target::Bar(home.side));
@@ -587,6 +650,9 @@ impl Layout {
 
     /// Moves `p` (dragged by its tab, or from its menu). Moving onto itself changes nothing.
     pub fn move_to(&mut self, p: Panel, target: Target) {
+        if self.refuses(p, target) {
+            return;
+        }
         match target {
             Target::Stack(with) => {
                 if with == p || !matches!(self.place(with), Some(Place::Docked { .. } | Place::Floating { .. })) {
@@ -667,6 +733,34 @@ impl Layout {
     /// Holds a layout read from a file to what the editor can draw: each panel once, no empty
     /// groups or windows, finite sizes in range, the shown tab in range, a name for each window.
     pub fn tidy(&mut self) {
+        // A panel that only floats, found docked (an older file, a hand edit): it floats.
+        let mut docked_floaters = Vec::new();
+        for side in Side::ALL {
+            let zone = self.zone_mut(side);
+            for g in &mut zone.groups {
+                let selected = g.tabs.get(g.active).copied();
+                g.tabs.retain(|p| {
+                    let keep = !p.floats_only();
+                    if !keep {
+                        docked_floaters.push(*p);
+                    }
+                    keep
+                });
+                g.active = selected.and_then(|s| g.tabs.iter().position(|p| *p == s)).unwrap_or(0);
+            }
+            zone.groups.retain(|g| !g.tabs.is_empty());
+        }
+        for p in docked_floaters {
+            if !self.floating.iter().any(|f| f.tabs.contains(&p)) {
+                // Named below, with the other windows that have no name.
+                self.floating.push(Float::new(vec![p], None, p.float_size(), 0));
+            }
+        }
+        for p in Panel::ALL.into_iter().filter(|p| p.floats_only()) {
+            if let Some(h) = self.homes.get_mut(&p) {
+                h.floating = true;
+            }
+        }
         let mut seen = std::collections::BTreeSet::new();
         if self.tools_bar.is_some() {
             seen.insert(Panel::Tools);
@@ -692,6 +786,8 @@ impl Layout {
                 f.active = 0;
             }
             f.panel = f.tabs.first().copied();
+            // Only a panel that always floats has a chip (the Actions panel, #744).
+            f.collapsed &= f.tabs.iter().any(|p| p.floats_only());
             f.at = f.at.filter(|a| a.iter().all(|v| v.is_finite() && v.abs() < 1e6));
             for v in &mut f.size {
                 *v = if v.is_finite() { v.clamp(MIN_FLOAT, MAX_ZONE) } else { MIN_FLOAT };
@@ -1033,6 +1129,103 @@ mod tests {
         assert!(l.is_floating(Panel::Actions), "Actions floats, as it always has");
     }
 
+    /// Actions floating beside a docked layout, for the tests of #743.
+    fn with_actions_floating() -> Layout {
+        let mut l = essentials();
+        l.show(Panel::Actions);
+        assert!(l.is_floating(Panel::Actions));
+        l
+    }
+
+    #[test]
+    fn the_actions_panel_cannot_be_docked_by_any_move() {
+        for target in [Target::Split { side: Side::Left, before: None }, Target::Split { side: Side::Right, before: Some(Panel::Align) }, Target::Bar(Side::Top), Target::Stack(Panel::Properties), Target::Stack(Panel::Timeline)] {
+            let mut l = with_actions_floating();
+            let before = l.clone();
+            l.move_to(Panel::Actions, target);
+            assert_eq!(l, before, "{target:?} is refused and changes nothing");
+            assert!(l.refuses(Panel::Actions, target));
+            assert!(!l.refuses(Panel::Align, target), "other panels may dock there");
+        }
+        // Moving it, or stacking it with another window, is fine: it still floats.
+        let mut l = with_actions_floating();
+        l.move_to(Panel::Colour, Target::Float(Some([5.0, 5.0])));
+        l.move_to(Panel::Actions, Target::Stack(Panel::Colour));
+        assert!(l.is_floating(Panel::Actions) && l.is_floating(Panel::Colour));
+        l.move_to(Panel::Actions, Target::Float(Some([50.0, 60.0])));
+        assert!(l.is_floating(Panel::Actions));
+        // Closed and reopened: floating again, whatever its home says.
+        l.close(Panel::Actions);
+        l.homes.insert(Panel::Actions, Home { side: Side::Right, near: Some(Panel::Align), floating: false, beside: None, bar: false });
+        l.show(Panel::Actions);
+        assert!(l.is_floating(Panel::Actions), "a home that says docked is not followed");
+    }
+
+    #[test]
+    fn docking_back_leaves_the_actions_panel_floating() {
+        let mut l = with_actions_floating();
+        let before = l.clone();
+        l.dock_back(Panel::Actions);
+        assert_eq!(l, before, "dock back is refused");
+        let id = l.floating[0].id;
+        l.dock_back_window(id);
+        assert_eq!(l, before, "a window holding only Actions stays as it is");
+        // Another panel stacked into its window: it docks back, Actions stays.
+        l.move_to(Panel::Colour, Target::Float(None));
+        l.move_to(Panel::Colour, Target::Stack(Panel::Actions));
+        let id = l.floating.iter().find(|f| f.tabs.contains(&Panel::Actions)).expect("window").id;
+        assert!(l.holds_float_only(id));
+        l.dock_back_window(id);
+        assert!(l.is_floating(Panel::Actions), "still floating");
+        assert!(matches!(l.place(Panel::Colour), Some(Place::Docked { .. })), "the other panel went back to its dock");
+        // Dragging the whole window to a dock is refused too.
+        l.move_to(Panel::Align, Target::Stack(Panel::Actions));
+        let id = l.floating.iter().find(|f| f.tabs.contains(&Panel::Actions)).expect("window").id;
+        let before = l.clone();
+        l.move_window(id, Target::Split { side: Side::Left, before: None });
+        l.move_window(id, Target::Stack(Panel::Properties));
+        assert_eq!(l, before, "the window does not dock, and none of its tabs moved");
+        assert!(l.refuses_window(id, Target::Bar(Side::Left)));
+    }
+
+    #[test]
+    fn a_layout_with_the_actions_panel_docked_is_tidied_to_floating() {
+        let mut l = essentials();
+        l.right.groups.push(Group::of(&[Panel::Actions], 1.0));
+        l.bottom.groups[0].tabs.push(Panel::Actions);
+        l.homes.insert(Panel::Actions, Home { side: Side::Right, near: None, floating: false, beside: None, bar: false });
+        l.tidy();
+        assert!(l.is_floating(Panel::Actions), "docked in a file: it opens floating");
+        assert_eq!(l.order().iter().filter(|p| **p == Panel::Actions).count(), 1, "once");
+        assert!(l.floating.iter().all(|f| f.id > 0));
+        assert!(l.homes[&Panel::Actions].floating, "and reopens floating");
+        assert!(l.is_open(Panel::Properties) && matches!(l.place(Panel::Properties), Some(Place::Docked { .. })), "the others stay docked");
+        // Saved workspaces are covered: they are read through `tidy`.
+        let mut w = Workspaces::default();
+        let mut docked = essentials();
+        docked.right.groups.push(Group::of(&[Panel::Actions], 1.0));
+        w.live.insert("essentials".into(), docked);
+        assert!(w.layout().is_floating(Panel::Actions));
+        // Already floating in a window: no second one.
+        let mut l = with_actions_floating();
+        l.bottom.groups[0].tabs.push(Panel::Actions);
+        l.tidy();
+        assert_eq!(l.floating.len(), 1);
+    }
+
+    #[test]
+    fn other_panels_still_dock_stack_and_dock_back() {
+        let mut l = with_actions_floating();
+        l.move_to(Panel::Output, Target::Split { side: Side::Left, before: None });
+        assert!(matches!(l.place(Panel::Output), Some(Place::Docked { side: Side::Left, .. })));
+        l.move_to(Panel::Colour, Target::Stack(Panel::Properties));
+        assert!(matches!(l.place(Panel::Colour), Some(Place::Docked { side: Side::Right, group: 0, .. })));
+        l.move_to(Panel::Swatches, Target::Float(None));
+        l.dock_back(Panel::Swatches);
+        assert!(!l.is_floating(Panel::Swatches));
+        assert!(l.is_floating(Panel::Actions));
+    }
+
     #[test]
     fn panels_move_stack_split_and_float() {
         let mut l = essentials();
@@ -1065,6 +1258,48 @@ mod tests {
         l.close(Panel::Output);
         l.show(Panel::Output);
         assert!(l.is_floating(Panel::Output));
+    }
+
+    #[test]
+    fn the_actions_chip_keeps_its_size_and_position_and_round_trips() {
+        let mut l = with_actions_floating();
+        let id = l.floating.iter().find(|f| f.tabs.contains(&Panel::Actions)).expect("window").id;
+        l.move_to(Panel::Actions, Target::Float(Some([120.0, 80.0])));
+        let (at, size) = l.floating.iter().find(|f| f.id == id).map(|f| (f.at, f.size)).expect("window");
+        assert_eq!(at, Some([120.0, 80.0]));
+        assert!(!l.is_chipped(Panel::Actions));
+        assert!(l.set_chipped(Panel::Actions, true));
+        assert!(l.is_chipped(Panel::Actions));
+        // Collapsed: the chip is at the panel's place and the panel's size is kept for it.
+        let chip = l.floating.iter().find(|f| f.id == id).expect("window");
+        assert_eq!((chip.at, chip.size, chip.collapsed), (at, size, true));
+        // Kept with the workspace, as it is.
+        let mut w = Workspaces::default();
+        w.keep(&l);
+        let json = serde_json::to_string(&w).expect("json");
+        let back: Workspaces = serde_json::from_str(&json).expect("read");
+        assert_eq!(back.layout(), l);
+        assert!(back.layout().is_chipped(Panel::Actions), "the chip is remembered");
+        // Restored: the panel is back at the chip's place, its earlier size kept.
+        let mut back_layout = back.layout();
+        assert!(back_layout.set_chipped(Panel::Actions, false));
+        assert!(!back_layout.is_chipped(Panel::Actions));
+        let panel = back_layout.floating.iter().find(|f| f.id == id).expect("window");
+        assert_eq!((panel.at, panel.size), (at, size));
+        // Only a panel that always floats keeps a chip.
+        back_layout.set_chipped(Panel::Actions, true);
+        back_layout.tidy();
+        assert!(back_layout.is_chipped(Panel::Actions));
+    }
+
+    #[test]
+    fn a_float_from_before_the_chip_opens_uncollapsed() {
+        let json = r#"{"current":"essentials","live":{"essentials":{"floating":[{"tabs":["actions"],"at":[10,20],"size":[460,520],"id":1}]}}}"#;
+        let w = lenient_workspaces(&mut serde_json::Deserializer::from_str(json)).expect("never fails");
+        let l = w.layout();
+        let f = l.floating.iter().find(|f| f.tabs.contains(&Panel::Actions)).expect("the Actions window");
+        assert!(!f.collapsed, "an older file's window is open, not a chip");
+        assert_eq!((f.at, f.size), (Some([10.0, 20.0]), [460.0, 520.0]));
     }
 
     #[test]
@@ -1126,5 +1361,15 @@ mod tests {
         assert!(w.save_as("essentials", &mine).is_err() && w.save_as("Animator", &mine).is_err() && w.save_as(" ", &mine).is_err());
         assert!(w.switch("nope").is_none());
         assert_eq!(w.keys(), vec!["essentials", "animator", "designer", "Inking"]);
+    }
+
+    #[test]
+    fn tidy_preserves_selected_tab_when_evicting_actions() {
+        let mut l = Layout::default();
+        l.bottom.groups.push(Group { tabs: vec![Panel::Actions, Panel::Timeline, Panel::MotionEditor], active: 1, share: 1.0, folded: false });
+        l.tidy();
+        assert_eq!(l.bottom.groups[0].tabs, vec![Panel::Timeline, Panel::MotionEditor]);
+        assert_eq!(l.bottom.groups[0].active, 0, "Timeline stays selected after Actions moves out");
+        assert!(l.floating.iter().any(|f| f.tabs == vec![Panel::Actions]));
     }
 }

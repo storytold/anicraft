@@ -57,7 +57,7 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 The counts are of the rows below, so they weigh a small feature like a large one. The backlog,
 not this table, says what matters most.
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 17 yes, 0 no (window 0, os 0, engine-gap 0), 0 partial, 331 unknown.**
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 17 yes, 0 no (window 0, os 0, engine-gap 0), 1 partial, 330 unknown.**
 The **Headless** column at the end of each table says whether `anicraft-cli` and its MCP server (`anicraft-cli mcp`) can do the feature without the desktop window. An empty cell is `unknown`, the starting value. A row can be `yes` only when it cites a command id from the registry the CLI and the MCP server load (see the [command reference](guide/reference/commands.md)); the first rows are marked (a few more already cite ids, such as `align.match_width`, and can be checked next), and `yes` is never written without one. A checked row that isn't reachable says `no (<reach>)` or `partial (<reach>)`, where the reach is `window` (needs the desktop window, a dialog or the pointer), `os` (needs an OS or online service the engine doesn't wrap) or `engine-gap` (could be a command, isn't one yet). A `partial` row's notes also say which part a headless client can do. Update the counts here when you mark rows.
 
 ## Workspace and panels
@@ -81,7 +81,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Movie Explorer | **done** | [ADR 0058](adr/0058-find-and-replace-and-movie-explorer.md). Renaming from the tree is missing. |
 | Find and Replace | **done** | Text, fonts, colours, symbols, sounds, bitmaps ([ADR 0058](adr/0058-find-and-replace-and-movie-explorer.md)). Missing: font size and style, colour tolerance. |
 | Output panel | **done** | In Test Movie and Window › Output. |
-| Actions panel | **done** | See Interactivity. |
+| Actions panel | **done** | See Interactivity. It collapses to a chip that the workspace keeps (#744). The panel and its chip need the window; `actions.set`, `actions.clear`, `actions.list`, `script.set`, `script.clear`, `script.list`, `view.actions_collapse` and `view.actions_restore` are headless. | partial (window) |
 | Motion Editor panel | **done** | See Tweens. |
 | Layer Depth panel | **done** | [ADR 0082](adr/0082-camera-depth-attaching-and-colour.md). |
 | Brush Library panel | **done** | [ADR 0068](adr/0068-brush-library-pressure-curves-and-the-paint-brush.md). |

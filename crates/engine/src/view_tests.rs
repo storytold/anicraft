@@ -207,6 +207,21 @@ fn inside_a_symbol_guides_line_up_with_the_stage() {
 }
 
 #[test]
+fn the_actions_panel_chip_is_a_pair_of_commands() {
+    let mut s = Session::new(Document::default());
+    assert!(!s.actions_collapsed);
+    assert_eq!(run(&mut s, "view.actions_collapse", json!({}))["collapsed"], true);
+    assert!(s.actions_collapsed);
+    assert_eq!(run(&mut s, "view.actions_restore", json!({}))["collapsed"], false);
+    assert!(!s.actions_collapsed);
+    // A hostile document never changes a view state into a panic.
+    for p in [Value::Null, json!([]), json!({"on": "yes"})] {
+        let _ = s.execute("view.actions_collapse", &p);
+        let _ = s.execute("view.actions_restore", &p);
+    }
+}
+
+#[test]
 fn plug_ins_may_edit_guides_but_not_the_view() {
     use crate::cmds_plugin::plugin_may_call;
     for id in ["view.aids", "view.guide_add", "view.guide_move", "view.guide_delete", "view.guides_clear"] {

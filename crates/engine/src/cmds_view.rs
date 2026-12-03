@@ -54,7 +54,21 @@ pub fn specs() -> Vec<CommandSpec> {
             |s, p| toggle(s, p, |a| &mut a.select_touching),
         ),
         c("view.aids", "Rulers, Grid and Guides", "", None, "{} whether the rulers, grid and guides show and snap, whether selection edges are hidden, whether the marquee takes objects it only touches (select_touching), the grid's and guides' settings, and this scene's guides [{axis, at}, ..]", false, |s, _| Ok(aids_json(s))),
+        c("view.actions_collapse", "Collapse the Actions Panel to a Chip", "Window", None, "{} collapses the floating Actions panel to a compact chip at its position, keeping its size so view.actions_restore puts it back as it was (#744)", false, actions_collapse),
+        c("view.actions_restore", "Restore the Actions Panel", "Window", None, "{} restores the Actions panel from its chip, at the chip's position and its earlier size (#744)", false, actions_restore),
     ]
+}
+
+/// The Actions panel's chip (#744): the desktop app draws it; the session remembers whether it
+/// is collapsed, so the command reaches the same state headless.
+fn actions_collapse(s: &mut Session, _: &Value) -> Result<Value> {
+    s.actions_collapsed = true;
+    Ok(json!({"panel": "actions", "collapsed": true}))
+}
+
+fn actions_restore(s: &mut Session, _: &Value) -> Result<Value> {
+    s.actions_collapsed = false;
+    Ok(json!({"panel": "actions", "collapsed": false}))
 }
 
 fn toggle(s: &mut Session, p: &Value, field: fn(&mut ViewAids) -> &mut bool) -> Result<Value> {

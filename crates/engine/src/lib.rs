@@ -434,6 +434,9 @@ pub struct Session {
     /// Whether the rulers, grid and guides show and snap (ADR 0076): the editor's, not the
     /// document's.
     pub aids: ViewAids,
+    /// The Actions panel is collapsed to its compact chip (#744): view state, like `aids`. The
+    /// desktop app keeps it with the workspace; the commands reach it headless too.
+    pub actions_collapsed: bool,
     /// The style new text gets (the last one used).
     pub text_style: cmds_text::TextStyle,
     history: History,
@@ -603,6 +606,7 @@ impl Session {
             imported: None,
             style: ToolStyle::default(),
             aids: ViewAids::default(),
+            actions_collapsed: false,
             text_style: cmds_text::TextStyle::default(),
             history: History::default(),
             gesture: None,
