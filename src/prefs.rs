@@ -161,6 +161,9 @@ pub struct Prefs {
     /// Brushes of your own (ADR 0068), for the Brush and the Paint Brush.
     #[serde(deserialize_with = "lenient_brushes")]
     pub brushes: anicraft_engine::brush_library::BrushLibrary,
+    /// Code snippets of your own (#732), for the Code Snippets panel.
+    #[serde(deserialize_with = "lenient_snippets")]
+    pub snippets: anicraft_engine::snippets::SnippetLibrary,
     /// The Brush's and the Paint Brush's settings as they were left (#331): size, tip,
     /// smoothing, pressure and the rest come back with the next start. None until changed.
     #[serde(deserialize_with = "lenient_brush")]
@@ -260,6 +263,7 @@ impl Default for Prefs {
             recent: Default::default(),
             start_screen: true,
             brushes: Default::default(),
+            snippets: Default::default(),
             brush_tool: None,
             paint_brush_tool: None,
             filter_presets: Default::default(),
@@ -304,6 +308,16 @@ fn lenient_brushes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<anicraft_en
         _ => Vec::new(),
     };
     Ok(anicraft_engine::brush_library::BrushLibrary::from_values(list))
+}
+
+/// Your code snippets as written, skipping entries that aren't one (a hand-edited file).
+fn lenient_snippets<'de, D: serde::Deserializer<'de>>(d: D) -> Result<anicraft_engine::snippets::SnippetLibrary, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    let list: Vec<serde_json::Value> = match v {
+        serde_json::Value::Array(a) => a,
+        _ => Vec::new(),
+    };
+    Ok(anicraft_engine::snippets::SnippetLibrary::from_values(list))
 }
 
 /// Your filter presets as written, skipping entries that aren't one (a hand-edited file).
@@ -398,6 +412,7 @@ impl Prefs {
             .collect();
         self.recent = std::mem::take(&mut self.recent).sanitized();
         self.brushes = std::mem::take(&mut self.brushes).sanitized();
+        self.snippets = std::mem::take(&mut self.snippets).sanitized();
         self.filter_presets = std::mem::take(&mut self.filter_presets).sanitized();
         // The library carries which built-in presets are hidden; names that aren't one go.
         self.filter_presets.restore_hidden(&self.filter_presets_hidden);

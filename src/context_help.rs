@@ -68,6 +68,7 @@ pub enum Dialog {
     PublishProgress,
     FindReplace,
     BrushLibrary,
+    CodeSnippets,
     ConvertSymbol,
     NewSymbol,
     ShapeEdges,
@@ -94,7 +95,7 @@ pub enum Dialog {
 }
 
 impl Dialog {
-    pub const ALL: [Dialog; 32] = [
+    pub const ALL: [Dialog; 33] = [
         Dialog::Preferences,
         Dialog::Shortcuts,
         Dialog::Licenses,
@@ -104,6 +105,7 @@ impl Dialog {
         Dialog::PublishProgress,
         Dialog::FindReplace,
         Dialog::BrushLibrary,
+        Dialog::CodeSnippets,
         Dialog::ConvertSymbol,
         Dialog::NewSymbol,
         Dialog::ShapeEdges,
@@ -141,6 +143,7 @@ impl Dialog {
             Dialog::PublishProgress => "publish_progress",
             Dialog::FindReplace => "find_replace",
             Dialog::BrushLibrary => "brush_library",
+            Dialog::CodeSnippets => "code_snippets",
             Dialog::ConvertSymbol => "convert_symbol",
             Dialog::NewSymbol => "new_symbol",
             Dialog::ShapeEdges => "shape_edges",
@@ -174,6 +177,7 @@ impl Dialog {
             Dialog::PublishProgress => "exporting-and-publish.md#publish",
             Dialog::FindReplace => "workspace.md#find-and-replace",
             Dialog::BrushLibrary => "drawing.md#the-brush",
+            Dialog::CodeSnippets => "interactivity.md#code-snippets",
             Dialog::ConvertSymbol | Dialog::NewSymbol => "symbols-and-library.md#making-a-symbol",
             Dialog::ShapeEdges => "drawing.md#lines-to-fills-expanding-and-softening-fills",
             Dialog::TraceBitmap => "images-and-sound.md#trace-bitmap",
@@ -261,6 +265,7 @@ pub const COMMAND_TOPICS: &[(&str, &str)] = &[
     ("raw.", "drawing.md#merge-drawing-and-drawing-objects"),
     ("scene.", "timeline.md#scenes"),
     ("script.", "interactivity.md#frame-scripts-in-actionscript-30"),
+    ("snippets.", "interactivity.md#code-snippets"),
     ("sound.", "images-and-sound.md#sounds-on-keyframes"),
     ("sound.analyse", "images-and-sound.md#convert-audio-to-keyframes"),
     ("sound.lip_sync", "images-and-sound.md#auto-lip-sync"),

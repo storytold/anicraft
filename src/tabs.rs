@@ -73,6 +73,7 @@ doc_view! { app;
     library: crate::library::LibraryView = Default::default(),
     explorer: crate::movie_explorer::ExplorerView = Default::default(),
     actions: crate::actions_panel::State = Default::default(),
+    script_nav: crate::script_navigator::View = Default::default(),
     points: Vec<crate::pathtools::PointRef> = Vec::new(),
     raw_anchors: Vec<anicraft_engine::geom::Vec2> = Vec::new(),
     raw_ends: Vec<anicraft_engine::geom::Vec2> = Vec::new(),

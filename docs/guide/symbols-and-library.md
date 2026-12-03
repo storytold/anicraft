@@ -118,8 +118,8 @@ Select an instance and Properties shows its settings. The title says what it is,
 "Graphic: Ball", with its instance name if it has one.
 
 * **Instance** (movie clips and buttons): the name scripts and actions use to reach it.
-  Use letters, digits and `_`. **Actions…** next to **Events** edits what it does when
-  clicked (see [Interactivity](interactivity.md)).
+  Use letters, digits and `_`. The **Events** section below the selection's settings edits
+  what it does when clicked or pointed at (see [Interactivity](interactivity.md)).
 * **Position**, **Scale** and **Rotation**.
 * **Colour effect**: None, Brightness, Tint, Advanced or Alpha (see
   [Drawing](drawing.md#colour-effects)).

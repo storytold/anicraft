@@ -374,6 +374,8 @@ pub const PATH_PARAMS: &[(&str, &[(&str, Access)])] = &[
     ("macro.delete", &[("folder", Write)]),
     ("macro.move", &[("folder", Write)]),
     ("macro.import", &[("folder", Write), ("path", Read)]),
+    ("snippets.export", &[("path", Write)]),
+    ("snippets.import", &[("path", Read)]),
 ];
 
 /// Commands whose `path`, `dir` or `folder` is not a place on disk (an element, a Library

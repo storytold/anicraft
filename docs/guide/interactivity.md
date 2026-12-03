@@ -34,17 +34,50 @@ without a name. Dynamic and input text fields take an instance name too (see
 Open it with **Window › Actions** (**F9**). It floats beside your work and edits live: every
 change is one undo step. Keyframes with actions or a script show a small "a" on the timeline.
 
-It has two tabs: **Frame**, for what a keyframe does, and the instance tab, for what the
-selected button or movie clip does on events.
+The panel is the **Scripts** tree on the left and the keyframe's code on the right: a short
+location label (layer and frame, as `Actions:1`, with the scene when the movie has several, or
+the symbol you are inside), a toolbar row, the code filling the rest of the panel, and a line and
+column readout under it. What it shows follows the timeline and the tree: click a keyframe on the
+timeline, or a row in the tree. There are no pickers to choose a timeline or a keyframe, and the
+script language isn't set here: it is the document's, changed in **Properties › Document** or
+in **Publish Settings**. In a narrow panel the tree sits above the code.
 
-### Actions on a keyframe
+What a button or movie clip does on events is in **Properties**, not in this panel (see
+[Events on a button or movie clip](#events-on-a-button-or-movie-clip)).
+
+### Code snippets
+
+**Window › Code Snippets** (or the **Code Snippets** button in the Actions panel) opens a small
+floating library of ready-made ActionScript 3.0. It is a tree of **ActionScript 3.0**, then its
+topics: **Timeline Navigation** (`stop();`, `play();`, going to a frame, the next and previous
+frame), **Actions** (a trace message, toggling an instance's visibility), **Events** (a click, a
+key press, code on every frame) and **Animation** (moving, fading and turning an instance on
+every frame). Every built-in is AniCraft's own and compiles in the ActionScript 3.0 subset the player runs.
+
+Pick a snippet and press **Insert**, or double-click it (Enter inserts too). Its code goes into
+the frame script at the caret, on lines of its own, as one undo step. A snippet that acts on an
+instance asks for the instance's name; a single named instance selected on the stage is offered.
+Names use letters, digits, `_` or `$` and don't start with a digit.
+
+The snippets of your own are below the built-ins, under the topic you give them. **Add Snippet…**
+writes one; **Edit…** changes the selected one (write `{{instance}}` in its code where an instance
+name goes); **Delete…** removes it after asking. **Import…** and **Export…** move them as a small
+JSON file, so they work across computers. Built-in snippets are read-only, and a snippet of yours
+keeps the name a built-in has out of use.
+
+### Actions on a keyframe, without code
 
 1. Click the frame on the timeline. It needs a keyframe: press **F7** for a blank keyframe or
    **F6** for a keyframe if there isn't one. Many people keep actions on a layer of their own
-   called "Actions".
-2. Open the **Frame** tab. The **Timeline** menu says whose frames you are editing: the scene's
-   main timeline, or any movie clip in the Library.
-3. Leave **Type** on **Actions** and press **Add action**.
+   called "Actions". Scripts, action lists and plug-in entries on any keyframe of the document
+   are in the tree; to edit frames of a movie clip, enter it (double-click it, or choose its
+   row in the tree).
+2. In **Properties › Frame actions**, set **Runs** to **Action list**. The list editor opens
+   there; the Actions panel shows what the keyframe runs, read-only, where the code would be.
+   (**Plug-in entry** is offered too when a frame-script plug-in is installed; see
+   [Plug-ins](plugins.md).)
+3. Press **Add action**. Set **Runs** back to **Code** to write a script instead: the list is
+   removed. Both switches are one undo step.
 4. Pick the action and fill in its settings. Targets, frames, labels and scenes come from menus
    built from your document, so you rarely type anything.
 
@@ -70,8 +103,8 @@ panel says so.
 ### Events on a button or movie clip
 
 1. Select one button or movie clip instance on the stage. (A graphic can't have events; change
-   its symbol's **Type** in Properties first.)
-2. Open the instance tab in the Actions panel, or press **Actions…** in Properties.
+   its symbol's **Type** in Properties first.) An input text field has one event, **On change**.
+2. In **Properties**, open the **Events** section.
 3. Press **Add event** and choose one:
 
 | Event | When it fires |
@@ -133,9 +166,31 @@ window, it floats inside the editor and says why.
 
 ## Frame scripts in ActionScript 3.0
 
-Animate documents often carry ActionScript on their frames, and you can write your own. In the
-Actions panel's **Frame** tab, set **Type** to **Script**. The script view has line numbers, a
-**Language** menu and edits live; a burst of typing undoes in one step.
+Animate documents often carry ActionScript on their frames, and you can write your own. Select
+a keyframe and type in the Actions panel: an empty keyframe shows the editor, and the first line
+you type keeps the script. The editor has line numbers and colours the code, and edits live; a
+burst of typing undoes in one step. Under it, **Line 3 of 20, Col 7** says where the caret is.
+
+The script language belongs to the whole document, as in Animate: every script in it is
+ActionScript 3.0, ActionScript 1.0 & 2.0, or Other (for older documents that only hold scripts in
+another language, kept as text that does not run). Change it in **Properties › Document** or
+**Publish Settings** (**Script language**). An imported Animate document keeps the language its
+publish settings name, even if it has no scripts yet, and scripts pasted from another document
+take this document's language.
+
+Beside the editor, the **Scripts** tree lists every keyframe in the document that holds a script,
+an action list or a plug-in entry (a row says which when it isn't code):
+each scene in order, then a **Symbols** group with a sub-group for each symbol that has scripts,
+whether or not it is placed on a stage. A row reads layer, frame number and the frame's label if it
+has one; layers run top of the stack first, then frames ascending. Rows appear and go as you type or
+clear scripts and as you rename layers, labels and scenes. Choose a row, by click or with **Enter**,
+to open that scene or enter that symbol, move the playhead, select the frame and show the script
+in the editor. The highlighted row follows the timeline when you move by other means. With the
+keyboard, **Tab** enters the tree on one row; **Up** and **Down** move between rows, **Left** and
+**Right** fold and unfold a group (or go to the group, or into it), **Enter** shows the script and
+moves into the editor, and **Alt+F9** moves the keyboard between the tree and the editor. In a narrow panel the tree
+sits above the editor. The same places are listed by `script.list` and reached by `find.goto`
+from the CLI and MCP.
 
 ```actionscript
 stop();

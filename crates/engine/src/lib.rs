@@ -50,6 +50,8 @@ pub mod cmds_desktop;
 pub mod cmds_template;
 mod cmds_recovery;
 mod cmds_script;
+mod cmds_snippets;
+pub mod snippets;
 pub mod cmds_plugin;
 mod cmds_scene;
 pub mod cmds_frame_ops;
@@ -218,6 +220,7 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_video::specs());
     v.extend(cmds_actions::specs());
     v.extend(cmds_script::specs());
+    v.extend(cmds_snippets::specs());
     v.extend(cmds_macro::specs());
     v
 }
@@ -494,6 +497,9 @@ pub struct Session {
     /// The user's own brush presets (ADR 0068). Like recent files they belong to the session
     /// and survive New and Open; the desktop app keeps them in its preferences.
     pub brushes: brush_library::BrushLibrary,
+    /// The user's own code snippets (#732). Like brushes they belong to the session and survive
+    /// New and Open; the desktop app keeps them in its preferences.
+    pub snippets: snippets::SnippetLibrary,
     /// The user's filter presets (ADR 0091). Like brushes they belong to the session and
     /// survive New and Open; the desktop app keeps them in its preferences.
     pub filter_presets: filter_library::FilterLibrary,
@@ -630,6 +636,7 @@ impl Session {
             published: std::collections::BTreeSet::new(),
             recent: cmds_recent::RecentFiles::default(),
             brushes: brush_library::BrushLibrary::default(),
+            snippets: snippets::SnippetLibrary::default(),
             filter_presets: filter_library::FilterLibrary::default(),
             filter_clipboard: None,
             envelope: None,
@@ -731,11 +738,13 @@ impl Session {
         let plugins = std::mem::take(&mut self.plugins);
         let recent = std::mem::take(&mut self.recent);
         let brushes = std::mem::take(&mut self.brushes);
+        let snippets = std::mem::take(&mut self.snippets);
         let filter_presets = std::mem::take(&mut self.filter_presets);
         let filter_clipboard = self.filter_clipboard.take();
         *self = Session::new(doc);
         self.recent = recent;
         self.brushes = brushes;
+        self.snippets = snippets;
         self.filter_presets = filter_presets;
         // Like copied artwork, copied filters carry across to the next document.
         self.filter_clipboard = filter_clipboard;
@@ -773,6 +782,7 @@ impl Session {
         swap(&mut self.plugins, &mut from.plugins);
         swap(&mut self.recent, &mut from.recent);
         swap(&mut self.brushes, &mut from.brushes);
+        swap(&mut self.snippets, &mut from.snippets);
         swap(&mut self.filter_presets, &mut from.filter_presets);
         self.hit_area = from.hit_area;
         self.history.budget_bytes = from.history.budget_bytes;
@@ -1370,6 +1380,7 @@ impl Session {
         let sounds: Vec<Value> = self.doc.sounds.iter().map(|x| json!({"id": x.id.0, "name": x.name, "format": x.format.label(), "rate": x.rate, "channels": x.channels, "seconds": x.seconds()})).collect();
         cut.noted(json!({
             "stage": {"width": self.doc.stage.width, "height": self.doc.stage.height, "fps": self.doc.stage.fps, "background": self.doc.stage.background.to_hex()},
+            "script_language": self.doc.script_language.key(),
             "frames": self.frame_count(),
             "frame": self.frame,
             "scene": self.scene,
@@ -1539,6 +1550,8 @@ mod brush_tests;
 mod ellipse_tests;
 #[cfg(test)]
 mod brush_library_tests;
+#[cfg(test)]
+mod snippets_tests;
 #[cfg(test)]
 mod web_tests;
 #[cfg(test)]

@@ -64,6 +64,8 @@ pub fn plugin_may_call(id: &str) -> std::result::Result<(), &'static str> {
             // Saved commands are files in your preferences (ADR 0097), and running one from a
             // plug-in would let the two call each other.
             "macro" => Err("plug-ins can't run, save or change saved commands"),
+            // Code snippets are yours, kept in your preferences, and their files are files.
+            "snippets" => Err("plug-ins can't insert, save or change your code snippets or read and write snippet files"),
             "desktop" => Err("plug-ins can't change your applications menu or which app opens your files"),
             "control" => Err("plug-ins can't play the movie"),
             // A scene's guides are the document's (ADR 0076); whether rulers, grid and guides

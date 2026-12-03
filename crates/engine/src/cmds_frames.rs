@@ -144,6 +144,7 @@ fn paste_frames(s: &mut Session, p: &Value) -> Result<Value> {
             let mut k = (**k).clone();
             k.start += frame;
             map.keyframe(&mut k);
+            anicraft_doc::normalize_keyframe_script_language(&mut k, s.doc.script_language);
             for e in &mut k.elements {
                 let old = e.id;
                 let new = *remap.entry(old).or_insert_with(|| ElementId(s.doc.alloc_id()));
