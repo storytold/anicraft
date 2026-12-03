@@ -345,6 +345,10 @@ mod tests {
         assert!(matches!(theme(r##""colors": {"accent": "#24242a"}"##), Err(Refusal::Contrast { first, .. }) if first.pair.starts_with("on_fill on accent") || first.pair.starts_with("accent on")));
         let noted = theme(r##""colors": {"control_edge": "#2a2a30"}"##).expect("applied, with notes");
         assert!(noted.notes.iter().any(|n| n.pair == "control_edge on panel" && !n.required), "{:?}", noted.notes);
+        // The script editor's syntax colours are noted, not refused: a theme made before they
+        // existed keeps the base's, which its own field may not suit.
+        let dim = theme(r##""colors": {"code_comment": "#3a3a46"}"##).expect("applied, with notes");
+        assert!(dim.notes.iter().any(|n| n.pair == "code_comment on field" && !n.required), "{:?}", dim.notes);
         // Light text needs a dark base, and the other way round: said, not guessed at.
         assert_eq!(theme(r##""base": "light", "colors": {"text": "#ffffff", "panel": "#101014"}"##), Err(Refusal::WrongBase { dark: false }));
         assert_eq!(theme(r##""colors": {"text": "#101014", "panel": "#f0f0f3"}"##), Err(Refusal::WrongBase { dark: true }));
@@ -372,12 +376,13 @@ mod tests {
     }
 
     /// The built-in palettes, pinned: adding user themes (ADR 0117) changed none of their colours,
-    /// and nothing may change one by accident. The sums are over every role's four bytes, in order.
+    /// and nothing may change one by accident. The sums are over every role's four bytes, in order,
+    /// leaving out the roles added since (the accent gradient, the icon fill, the `code_` syntax colours).
     #[test]
     fn the_built_in_palettes_are_unchanged_bit_for_bit() {
         fn sum(t: &Tokens) -> u64 {
             let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-            for role in COLOUR_ROLES.iter().filter(|r| !matches!(**r, "icon_accent" | "accent_end")) {
+            for role in COLOUR_ROLES.iter().filter(|r| !matches!(**r, "icon_accent" | "accent_end") && !r.starts_with("code_")) {
                 for byte in t.colour(role).map(|c| c.to_array()).unwrap_or_default() {
                     h = (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
                 }
