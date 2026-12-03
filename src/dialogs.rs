@@ -338,7 +338,7 @@ fn palette(app: &mut App, ctx: &egui::Context) {
 // ----- preferences ------------------------------------------------------------------------------
 
 /// A font picker: the bundled default plus every installed family, filterable.
-fn font_picker(ui: &mut egui::Ui, id: &str, name: &str, current: &FontChoice, families: Option<&[String]>, bundled: &str) -> Option<FontChoice> {
+pub(crate) fn font_picker(ui: &mut egui::Ui, id: &str, name: &str, current: &FontChoice, families: Option<&[String]>, bundled: &str) -> Option<FontChoice> {
     let mut picked = None;
     let filter_id = egui::Id::unique(("font_filter", id));
     let shown = match current {
@@ -634,6 +634,9 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                     });
                     form_note(ui, LW, text(Type::Caption, tr!("The timeline always leaves room before frame 1 for the playhead; this adds more. It stays the same at every zoom.")));
                 });
+
+                // The script editor's font, colours, aids and format options (#731).
+                crate::script_settings_ui::section_ui(ui, &mut p.script_editor, sys.as_deref(), bundled_mono);
 
                 // Sound while you work (ADR 0095): the listener's, never the document's.
                 section(ui, "prefs_sound", Section::Rule, tr!("Sound"), None, |ui| {

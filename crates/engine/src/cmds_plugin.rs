@@ -66,6 +66,10 @@ pub fn plugin_may_call(id: &str) -> std::result::Result<(), &'static str> {
             "macro" => Err("plug-ins can't run, save or change saved commands"),
             "desktop" => Err("plug-ins can't change your applications menu or which app opens your files"),
             "control" => Err("plug-ins can't play the movie"),
+            // How the script editor looks and types is the reader's preference (#731), not the
+            // document's: reading is harmless, changing it is not a plug-in's business.
+            "script" if id == "script.settings_get" => Ok(()),
+            "script" if id == "script.settings_set" => Err("plug-ins can't change how your script editor looks"),
             // A scene's guides are the document's (ADR 0076); whether rulers, grid and guides
             // show and snap is how you work.
             "view" if matches!(id, "view.aids" | "view.guide_add" | "view.guide_move" | "view.guide_delete" | "view.guides_clear") => Ok(()),

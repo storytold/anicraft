@@ -660,6 +660,8 @@ pub struct App {
     /// Window › Movie Explorer, the Library dock's other tab (ADR 0058).
     pub explorer: crate::movie_explorer::ExplorerView,
     pub actions: crate::actions_panel::State,
+    /// The script navigator beside the script editor (#719).
+    pub script_nav: crate::script_navigator::View,
     /// Control › Test Movie: the movie playing in its own window.
     pub test_movie: Option<crate::test_movie::TestMovie>,
     /// Edit Envelope: a keyframe sound's volume per channel, in its own window (ADR 0039).
@@ -868,6 +870,8 @@ impl App {
         session.filter_presets.restore_hidden(&prefs.filter_presets_hidden);
         // Whether rulers, grid and guides show and snap carries over between sessions (ADR 0076).
         session.aids = prefs.aids;
+        // The script editor's font, colours, aids and format options (#731).
+        session.script_editor = prefs.script_editor.clone();
         // The editor draws as Animate does: merge drawing, until Object Drawing (J) is switched on.
         session.style.object_drawing = false;
         let mut app = App {
@@ -1007,6 +1011,7 @@ impl App {
             video_failed: None,
             explorer: Default::default(),
             actions: crate::actions_panel::State::default(),
+            script_nav: Default::default(),
             test_movie: None,
             envelope: None,
             ease: None,
@@ -1219,7 +1224,7 @@ impl App {
         ctx.set_zoom_factor(self.prefs.ui_scale);
         self.apply_theme(ctx);
         self.refresh_keymap();
-        let wants_system = [&self.prefs.ui_font, &self.prefs.data_font].iter().any(|f| matches!(f, prefs::FontChoice::System(_)));
+        let wants_system = [&self.prefs.ui_font, &self.prefs.data_font].iter().any(|f| matches!(f, prefs::FontChoice::System(_))) || self.prefs.script_editor.font.is_some();
         if wants_system && self.system_fonts.is_none() {
             self.scan_system_fonts();
         }
@@ -1232,6 +1237,8 @@ impl App {
         let sys = self.system_fonts.clone();
         let ui_font = load(&self.prefs.ui_font, sys.as_deref());
         let data_font = load(&self.prefs.data_font, sys.as_deref());
+        // The script editor's own family (#731): the reader's choice, or the bundled monospace.
+        let script_font = self.prefs.script_editor.font.as_ref().and_then(|name| sys.as_deref().and_then(|s| s.regular(name).map(|(b, i)| (name.clone(), b, i))));
         if sys.is_some() {
             let missing: Vec<String> = [(&self.prefs.ui_font, ui_font.is_some()), (&self.prefs.data_font, data_font.is_some())]
                 .into_iter()
@@ -1243,8 +1250,11 @@ impl App {
             for name in missing {
                 self.status_err(tr!("Font “{name}” is not installed; using the bundled font", name = name));
             }
+            if let Some(name) = self.prefs.script_editor.font.as_ref().filter(|_| script_font.is_none()) {
+                self.status_err(tr!("Font “{name}” for the script editor is not installed; using the bundled font", name = name));
+            }
         }
-        theme::install_fonts(ctx, ui_font.as_ref(), data_font.as_ref(), &self.font_fallback.faces);
+        theme::install_fonts(ctx, ui_font.as_ref(), data_font.as_ref(), script_font.as_ref(), &self.font_fallback.faces);
         self.glyph_check = true;
     }
 
@@ -1439,6 +1449,8 @@ impl App {
             return;
         }
         self.prefs = p;
+        // The script editor draws with the settings as they are now (#731).
+        self.s.script_editor = self.prefs.script_editor.clone();
         self.apply_prefs(ctx);
         if self.shot.is_none()
             && let Err(e) = self.prefs.save()
@@ -2229,18 +2241,19 @@ impl App {
                 self.open_panel(Some("testmovie"));
             }
             Some(which @ ("actions" | "testmovie")) => {
-                // The interactive sample: its Play button selected with the Actions panel on
-                // its events, or playing in Test Movie with the pointer over the button.
+                // The interactive sample: its Play button selected, its events in Properties
+                // (with the Actions panel open on the keyframe), or playing in Test Movie with
+                // the pointer over the button.
                 self.perform("file.new_sample", json!({"which": "interactive"}));
                 self.run("layer.select", json!({"index": 1}));
                 if which == "actions" {
                     if let Some(id) = self.s.visible_elements().iter().find(|e| e.name == "play_btn").map(|e| e.id.0) {
                         self.run("element.select", json!({"ids": [id]}));
                     }
-                    crate::actions_panel::open(self, crate::actions_panel::Tab::Instance);
+                    crate::actions_panel::open(self);
                 } else {
                     self.run("layer.select", json!({"index": 0}));
-                    crate::actions_panel::open(self, crate::actions_panel::Tab::Frame);
+                    crate::actions_panel::open(self);
                     crate::test_movie::open(self);
                     crate::test_movie::demo_pointer(self);
                 }
@@ -2292,7 +2305,7 @@ impl App {
                 if let Some(button) = self.s.doc.library.iter().find(|s| s.kind == anicraft_engine::doc::SymbolKind::Button).map(|s| s.id.0) {
                     self.run("script.set_class", json!({"symbol": button, "class": "com.example.PlayButton", "base": "flash.display.SimpleButton"}));
                 }
-                crate::actions_panel::open(self, crate::actions_panel::Tab::Frame);
+                crate::actions_panel::open(self);
                 if which == "testscript" {
                     crate::test_movie::open(self);
                     crate::test_movie::demo_pointer(self);
@@ -3858,6 +3871,23 @@ impl App {
                 self.status_ok(if platform::WEB { tr!("Saved {path} to your downloads", path = path) } else { tr!("Saved {path}", path = path) });
             }
             "data.import_table" => crate::data_ui::imported(self, v),
+            "script.set_language" => {
+                let lang = crate::i18n::t(self.s.doc.script_language.label());
+                let n = v["updated_scripts"].as_u64().unwrap_or(0) as usize;
+                let msg = if n == 0 {
+                    tr!("Script language set to {lang}", lang = lang)
+                } else if self.s.doc.script_language == anicraft_engine::doc::actions::Language::ActionScript3 {
+                    trn!("Script language set to {lang} ({n} script updated)", "Script language set to {lang} ({n} scripts updated)", n, lang = lang)
+                } else {
+                    trn!(
+                        "Script language set to {lang} ({n} script kept as text; only ActionScript 3.0 runs)",
+                        "Script language set to {lang} ({n} scripts kept as text; only ActionScript 3.0 runs)",
+                        n,
+                        lang = lang
+                    )
+                };
+                self.status_ok(msg);
+            }
             "data.unbind" => {
                 let n = v["removed"].as_u64().unwrap_or(0);
                 self.status_ok(trn!("Removed {n} data binding. {undo} to undo.", "Removed {n} data bindings. {undo} to undo.", n, undo = self.undo_key()));
@@ -4697,6 +4727,7 @@ impl App {
             crate::warp_tool::consume_keys(self, ctx);
         }
         crate::library::consume_keys(self, ctx);
+        crate::script_navigator::consume_keys(self, ctx);
         crate::ease_editor::consume_keys(self, ctx);
         let mut fire: Vec<&'static str> = Vec::new();
         let mut tool = None;
@@ -5367,6 +5398,8 @@ impl App {
         crate::brush_panel::sync(self);
         crate::panels::sync_filter_presets(self);
         crate::rulers::sync(self);
+        // A script editor setting changed by a command (#731): into the preferences.
+        crate::script_settings_ui::sync(self, &ctx);
         let pointer_down = ctx.input(|i| i.pointer.any_down());
         crate::brushtool::sync(self, pointer_down);
         // A browser asks before leaving a page with unsaved work (its close guard).

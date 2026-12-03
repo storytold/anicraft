@@ -195,6 +195,9 @@ fn every_command_namespace_has_a_plugin_policy() {
             // A reference video (ADR 0116) is a file read by a program AniCraft starts.
             "layer" if c.id == "layer.set_video" => assert!(verdict.is_err(), "{} must be refused", c.id),
             "view" => assert_eq!(verdict.is_ok(), matches!(c.id, "view.aids" | "view.guide_add" | "view.guide_move" | "view.guide_delete" | "view.guides_clear"), "{}", c.id),
+            // Script editor settings (#731): reading is harmless; how the editor looks and types
+            // is the reader's, not a plug-in's.
+            "script" => assert_eq!(verdict.is_ok(), c.id != "script.settings_set", "{}", c.id),
             _ => assert!(verdict.is_ok() || matches!(c.id, "edit.undo" | "edit.redo") || c.id.contains("copy") || c.id.contains("cut") || c.id.contains("paste"), "{} has no plug-in policy (add its namespace to plugin_may_call)", c.id),
         }
     }

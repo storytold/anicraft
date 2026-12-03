@@ -43,6 +43,13 @@ pub struct Tokens {
     pub text: Color32,
     pub text_dim: Color32,
     pub text_faint: Color32,
+    /// Script editor syntax colours (ADR 0013): keywords, built-in names, string literals,
+    /// comments and numbers. Plain names, operators and punctuation use `text`.
+    pub code_keyword: Color32,
+    pub code_builtin: Color32,
+    pub code_string: Color32,
+    pub code_comment: Color32,
+    pub code_number: Color32,
     /// Selection, focus, active tool.
     pub accent: Color32,
     pub accent_dim: Color32,
@@ -153,6 +160,11 @@ pub const GRAPHITE: Tokens = Tokens {
     text_dim: Color32::from_rgb(0xb0, 0xb0, 0xb8),
     // ≥ 4.5:1 on every surface up to `header`, so even hints stay readable.
     text_faint: Color32::from_rgb(0x98, 0x98, 0xa2),
+    code_keyword: Color32::from_rgb(0x9a, 0x72, 0xff),
+    code_builtin: Color32::from_rgb(0x5c, 0xc2, 0xf7),
+    code_string: Color32::from_rgb(0x3a, 0xd2, 0xb4),
+    code_comment: Color32::from_rgb(0x8f, 0x9a, 0xa8),
+    code_number: Color32::from_rgb(0xf2, 0xa1, 0x3b),
     accent: Color32::from_rgb(0x2e, 0x66, 0xf0),
     accent_end: Color32::from_rgb(0x2e, 0x66, 0xf0),
     accent_dim: Color32::from_rgb(0x1f, 0x35, 0x70),
@@ -218,6 +230,11 @@ pub const HIGH_CONTRAST: Tokens = Tokens {
     text: Color32::from_rgb(0xff, 0xff, 0xff),
     text_dim: Color32::from_rgb(0xe8, 0xe8, 0xe8),
     text_faint: Color32::from_rgb(0xc8, 0xc8, 0xc8),
+    code_keyword: Color32::from_rgb(0xc9, 0xa7, 0xff),
+    code_builtin: Color32::from_rgb(0x6f, 0xd3, 0xff),
+    code_string: Color32::from_rgb(0x74, 0xff, 0xb0),
+    code_comment: Color32::from_rgb(0xc8, 0xc8, 0xc8),
+    code_number: Color32::from_rgb(0xff, 0xd8, 0x1a),
     accent: Color32::from_rgb(0xff, 0xd8, 0x1a),
     accent_end: Color32::from_rgb(0xff, 0xd8, 0x1a),
     accent_dim: Color32::from_rgb(0x4d, 0x3d, 0x00),
@@ -290,6 +307,11 @@ pub const LIGHT: Tokens = Tokens {
     text: rgb(0x17171b),
     text_dim: rgb(0x44444d),
     text_faint: rgb(0x5c5c66),
+    code_keyword: rgb(0x5b2fc4),
+    code_builtin: rgb(0x1a6fb5),
+    code_string: rgb(0x0f6b52),
+    code_comment: rgb(0x5c5c66),
+    code_number: rgb(0x8a5300),
     accent: rgb(0x2457e0),
     accent_end: rgb(0x2457e0),
     accent_dim: rgb(0xd3dffb),
@@ -545,6 +567,11 @@ colour_roles!(
     text,
     text_dim,
     text_faint,
+    code_keyword,
+    code_builtin,
+    code_string,
+    code_comment,
+    code_number,
     accent,
     accent_dim,
     accent_end,
@@ -655,6 +682,11 @@ pub fn shortfalls(t: &Tokens, standard: Standard) -> Vec<Shortfall> {
         need(format!("error on {s}"), t.error, bg, 4.5, 4.5, true);
         need(format!("ok on {s}"), t.ok, bg, 4.5, 4.5, true);
     }
+    // The script editor's syntax colours, on its inset field. Reported, not refused: a theme
+    // made before these roles existed keeps the base's colours, which its own `field` may not suit.
+    for (role, c) in [("code_keyword", t.code_keyword), ("code_builtin", t.code_builtin), ("code_string", t.code_string), ("code_comment", t.code_comment), ("code_number", t.code_number)] {
+        need(format!("{role} on field"), c, t.field, 4.5, 4.5, false);
+    }
     need("text on hover".into(), t.text, t.hover, 4.5, 4.5, true);
     // A selected row.
     need("text on accent_dim".into(), t.text, t.accent_dim, 4.5, 4.5, true);
@@ -755,7 +787,7 @@ fn depth(y: i8, blur: u8, alpha: u8) -> Shadow {
 
 /// Fonts and the look, at start-up.
 pub fn apply(ctx: &egui::Context) {
-    install_fonts(ctx, None, None, &[]);
+    install_fonts(ctx, None, None, None, &[]);
     apply_palette(ctx, Palette::Graphite);
 }
 
@@ -955,13 +987,26 @@ pub fn font_summary() -> String {
 /// A user-chosen system font: family name, file bytes, face index.
 pub type UserFont = (String, Vec<u8>, u32);
 
+/// The family the script editor draws in (#731): the bundled monospace, or the reader's chosen
+/// family at the front of it, installed by [`install_fonts`].
+pub const CODE_FONT_FAMILY: &str = "anicraft-script-code";
+
+/// The script editor's font at `size` points, in the reader's chosen family when there is one.
+pub fn code_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(CODE_FONT_FAMILY.into()))
+}
+
 /// Installs the UI typefaces (ADR 0005). Order in each family: the user's system font (from
 /// Preferences), then the craft-fonts pair (when embedded at build time), then egui's bundled
 /// fonts, which stay as fallbacks for glyph coverage, then Noto Sans Georgian / Hebrew (when
 /// embedded) for the scripts none of them has, then `fallbacks`: faces of this computer for
 /// scripts none of the above has (Japanese, Chinese, Korean, Arabic…; `font_fallback`, #482).
 /// Being last, they change nothing that drew before.
-pub fn install_fonts(ctx: &egui::Context, ui_font: Option<&UserFont>, data_font: Option<&UserFont>, fallbacks: &[UserFont]) {
+///
+/// `script_font` is the reader's chosen script-editor family (#731): it goes at the front of the
+/// editor's own family ([`code_font`]), whose rest is the monospace stack, so the editor keeps
+/// every glyph it drew before.
+pub fn install_fonts(ctx: &egui::Context, ui_font: Option<&UserFont>, data_font: Option<&UserFont>, script_font: Option<&UserFont>, fallbacks: &[UserFont]) {
     use egui::{FontData, FontDefinitions, FontFamily};
     use std::sync::Arc;
     let mut defs = FontDefinitions::default();
@@ -997,6 +1042,17 @@ pub fn install_fonts(ctx: &egui::Context, ui_font: Option<&UserFont>, data_font:
             defs.families.entry(family).or_default().insert(0, key);
         }
     }
+    // The script editor's family: the reader's chosen face, then the same monospace stack the
+    // rest of the app draws code with (so a theme, a fallback font and every glyph still apply).
+    let mut code = defs.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();
+    if let Some((name, bytes, index)) = script_font {
+        let key = format!("script:{name}");
+        let mut data = FontData::from_owned(bytes.clone());
+        data.index = *index;
+        defs.font_data.insert(key.clone(), Arc::new(data));
+        code.insert(0, key);
+    }
+    defs.families.insert(FontFamily::Name(CODE_FONT_FAMILY.into()), code);
     ctx.set_fonts(defs);
 }
 
@@ -1060,6 +1116,11 @@ pub fn color(t: Type) -> Color32 {
         Type::Label | Type::DataSmall => T.text_dim,
         Type::Caption | Type::Key => T.text_faint,
     }
+}
+
+/// An sRGB colour as the three bytes a preference keeps (#731).
+pub fn srgb(c: [u8; 3]) -> Color32 {
+    Color32::from_rgb(c[0], c[1], c[2])
 }
 
 /// A menu title with its access key underlined (ADR 0064), as Windows and Linux show it while

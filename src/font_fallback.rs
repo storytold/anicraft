@@ -250,7 +250,7 @@ mod tests {
         assert!(found.len() <= 2, "one face covers kana and kanji: {:?}", found.iter().map(|f| &f.0).collect::<Vec<_>>());
         assert!(found.iter().all(|(_, data, _)| data.len() <= MAX_FACE_BYTES));
         let ctx = egui::Context::default();
-        crate::theme::install_fonts(&ctx, None, None, &[]);
+        crate::theme::install_fonts(&ctx, None, None, None, &[]);
         let body = crate::theme::font(Type::Body);
         let run = |ctx: &egui::Context| {
             let mut texts = Vec::new();
@@ -264,7 +264,7 @@ mod tests {
         let texts = run(&ctx);
         assert!(texts.iter().any(|t| t.contains('あ')), "the painted text is read back: {texts:?}");
         assert!(!ctx.fonts_mut(|f| f.has_glyph(&body, 'あ')), "the bundled fonts have no kana");
-        crate::theme::install_fonts(&ctx, None, None, &found);
+        crate::theme::install_fonts(&ctx, None, None, None, &found);
         run(&ctx);
         assert!(ctx.fonts_mut(|f| f.has_glyph(&body, 'あ') && f.has_glyph(&crate::theme::font(Type::Data), 'あ')), "with the fallback, both families draw it");
         assert!(ctx.fonts_mut(|f| f.has_glyph(&body, 'A')));

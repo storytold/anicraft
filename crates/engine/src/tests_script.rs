@@ -20,11 +20,14 @@ fn a_kept_script_replaces_actions_in_one_undo_step_and_lists_verbatim() {
     assert_eq!((v["language"].as_str(), v["lines"].as_u64(), v["replaced"].as_str()), (Some("actionscript3"), Some(2), Some("actions")));
     assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript3, AS3.to_string())), "byte for byte");
     assert_eq!(s.undo_label(), Some("Set Frame Script"));
-    // The language alone; then the text again keeps that language.
-    s.execute("script.set", &json!({"layer": layer, "frame": 0, "language": "actionscript1or2"})).unwrap();
+    // Changing the document's script language updates kept scripts in one undo step; new scripts
+    // inherit it without a per-frame language parameter.
+    assert!(s.execute("script.set", &json!({"layer": layer, "frame": 0, "language": "actionscript1or2"})).is_err());
+    s.execute("script.set_language", &json!({"language": "actionscript1or2"})).unwrap();
     s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();"})).unwrap();
     assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript1or2, "stop();".into())));
     let list = s.execute("script.list", &json!({})).unwrap();
+    assert_eq!(list["script_language"].as_str(), Some("actionscript1or2"));
     assert_eq!(list["frames"].as_array().map(Vec::len), Some(1));
     assert_eq!((list["frames"][0]["text"].as_str(), list["frames"][0]["scene"].as_u64(), list["frames"][0]["layer_name"].as_str()), (Some("stop();"), Some(0), Some("Actions")));
     assert!(s.execute("script.list", &json!({"text": false})).unwrap()["frames"][0].get("text").is_none());
@@ -42,6 +45,82 @@ fn a_kept_script_replaces_actions_in_one_undo_step_and_lists_verbatim() {
     s.execute("script.set", &json!({"layer": layer, "frame": 5, "text": "trace(1);"})).unwrap();
     assert_eq!(s.execute("script.set", &json!({"layer": layer, "frame": 5, "text": "  \n"})).unwrap()["cleared"], 1);
     assert!(s.doc.timeline(0).layers[0].keyframes[1].script.is_none());
+}
+
+#[test]
+fn document_script_language_updates_all_scripts_normalizes_paste_and_infers_legacy_files() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    let sym = s.doc.library[0].id.0;
+    let sym_layer = s.doc.library[0].timeline.layers[0].id.0;
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();"})).unwrap();
+    s.execute("script.set", &json!({"symbol": sym, "layer": sym_layer, "frame": 0, "text": "play();"})).unwrap();
+
+    // Switching document language re-tags both scene and symbol scripts in one undo step.
+    let res = s.execute("script.set_language", &json!({"language": "actionscript1or2"})).unwrap();
+    assert_eq!((res["language"].as_str(), res["updated_scripts"].as_u64()), (Some("actionscript1or2"), Some(2)));
+    assert_eq!(s.doc.script_language, Language::ActionScript1or2);
+    assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript1or2, "stop();".into())));
+    assert_eq!(
+        s.doc.library[0].timeline.layers[0].keyframes[0].script.as_ref().and_then(FrameScript::source).map(|x| x.language),
+        Some(Language::ActionScript1or2)
+    );
+    // `script.check` defaults to the document's active script language.
+    let chk = s.execute("script.check", &json!({"text": "stop();"})).unwrap();
+    assert_eq!(chk["runs"], false, "AS1/2 script does not run in the AS3-subset player");
+
+    // Legacy `.anicraft` JSON without top-level `script_language` infers `ActionScript1or2` from kept scripts.
+    let mut raw: Value = serde_json::to_value(&s.doc).unwrap();
+    raw.as_object_mut().unwrap().remove("script_language");
+    let loaded: anicraft_doc::Document = serde_json::from_value(raw).unwrap();
+    assert_eq!(loaded.script_language, Language::ActionScript1or2);
+
+    // Pasting frames from an AS1/2 document into an AS3 document normalizes the pasted script's language.
+    s.execute("timeline.copy_frames", &json!({"layer": layer, "from": 0, "to": 0})).unwrap();
+    let mut dest = Session { frame_clipboard: s.frame_clipboard.clone(), ..Default::default() };
+    assert_eq!(dest.doc.script_language, Language::ActionScript3);
+    dest.execute("timeline.paste_frames", &json!({"frame": 0})).unwrap();
+    assert_eq!(kept(&dest, 0, 0), Some((Language::ActionScript3, "stop();".into())));
+
+    // Single undo restores both scripts and document language back to AS3.
+    s.undo().unwrap();
+    assert_eq!(s.doc.script_language, Language::ActionScript3);
+    assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript3, "stop();".into())));
+}
+
+#[test]
+fn group_member_scripts_are_normalized_with_document_language() {
+    use anicraft_doc::{Element, ElementId, Keyframe, Layer, LayerId, Timeline, actions::SourceScript};
+    use std::sync::Arc;
+
+    let mut doc = anicraft_doc::Document::default();
+    let mut member_key = Keyframe::new(0, 1);
+    member_key.script = Some(FrameScript::Source(Arc::new(SourceScript::new(Language::ActionScript1or2, "stop();"))));
+    let mut member_layer = Layer::new(LayerId(doc.alloc_id()), "Inner");
+    member_layer.keyframes = vec![Arc::new(member_key)];
+    let group_id = ElementId(doc.alloc_id());
+    let group = Element {
+        id: group_id,
+        name: String::new(),
+        transform: Default::default(),
+        color: Default::default(),
+        kind: ElementKind::Group { members: Timeline { layers: vec![Arc::new(member_layer)] } },
+    };
+    let layer = Arc::make_mut(&mut doc.timeline_mut(0).layers[0]);
+    Arc::make_mut(&mut layer.keyframes[0]).elements.push(Arc::new(group));
+
+    // Legacy load infers AS1/2 from the nested group script.
+    let mut raw: Value = serde_json::to_value(&doc).unwrap();
+    raw.as_object_mut().unwrap().remove("script_language");
+    let loaded: anicraft_doc::Document = serde_json::from_value(raw).unwrap();
+    assert_eq!(loaded.script_language, Language::ActionScript1or2);
+
+    // Changing the document language updates the nested group script too.
+    let updated = doc.set_script_language(Language::ActionScript3);
+    assert_eq!(updated, 1);
+    let ElementKind::Group { members } = &doc.timeline(0).layers[0].keyframes[0].elements[0].kind else { panic!("expected group") };
+    let lang = members.layers[0].keyframes[0].script.as_ref().and_then(FrameScript::source).map(|s| s.language);
+    assert_eq!(lang, Some(Language::ActionScript3));
 }
 
 #[test]
@@ -392,3 +471,83 @@ fn fields_embed_glyph_outlines_in_the_html_export() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+
+/// Script editor settings (#731): read and changed through the registry, bounded, with colours
+/// that reset to the theme's and a reset to defaults; never in the document or in undo.
+#[test]
+fn script_editor_settings_are_read_and_changed_through_commands() {
+    use crate::script_settings::{BraceStyle, ScriptSettings};
+    let mut s = Session::new(sample::interactive());
+    let before = s.doc.clone();
+    let run = |s: &mut Session, p: Value| s.execute("script.settings_set", &p).unwrap_or_else(|e| panic!("script.settings_set {p}: {e}"));
+    let get = |s: &mut Session| s.execute("script.settings_get", &json!({})).unwrap();
+    // The defaults the issue asks for.
+    let v = get(&mut s);
+    assert_eq!(v["font"], Value::Null);
+    assert_eq!(v["font_size"].as_f64(), Some(12.0));
+    assert_eq!(v["tab_width"].as_u64(), Some(4));
+    assert_eq!(v["colours"], json!({"text": null, "background": null, "keywords": null, "comments": null, "builtins": null, "strings": null}));
+    assert_eq!((v["auto_close"].as_bool(), v["auto_indent"].as_bool(), v["code_hints"].as_bool()), (Some(true), Some(true), Some(true)));
+    assert_eq!((v["brace_style"].as_str(), v["break_chained_calls"].as_bool(), v["keep_array_indentation"].as_bool(), v["space_after_keywords"].as_bool()), (Some("same_line"), Some(false), Some(false), Some(true)));
+    // Each field, as a command sets it; the set returns exactly what get does.
+    let v = run(&mut s, json!({
+        "font": "Menlo", "font_size": 15, "tab_width": 2,
+        "colours": {"text": "#112233", "background": "#0a0b0c", "keywords": "#AA00BB", "comments": "#010203", "builtins": "#040506", "strings": "#070809"},
+        "auto_close": false, "auto_indent": false, "code_hints": false,
+        "brace_style": "new_line", "break_chained_calls": true, "keep_array_indentation": true, "space_after_keywords": false,
+    }));
+    assert_eq!(v, get(&mut s));
+    assert_eq!((v["font"].as_str(), v["font_size"].as_f64(), v["tab_width"].as_u64()), (Some("Menlo"), Some(15.0), Some(2)));
+    assert_eq!(v["colours"]["keywords"], "#aa00bb", "a colour goes out in lower-case hex");
+    assert_eq!((v["auto_close"].as_bool(), v["auto_indent"].as_bool(), v["code_hints"].as_bool()), (Some(false), Some(false), Some(false)));
+    assert_eq!((v["brace_style"].as_str(), v["break_chained_calls"].as_bool(), v["keep_array_indentation"].as_bool(), v["space_after_keywords"].as_bool()), (Some("new_line"), Some(true), Some(true), Some(false)));
+    // `null` and `""` give a colour role back to the theme; the others stay.
+    let v = run(&mut s, json!({"colours": {"keywords": null, "strings": ""}}));
+    assert_eq!((v["colours"]["keywords"].clone(), v["colours"]["strings"].clone()), (Value::Null, Value::Null));
+    assert_eq!(v["colours"]["text"], "#112233");
+    // Out-of-range numbers are clamped into the settings' bounds.
+    let v = run(&mut s, json!({"font_size": 1e6, "tab_width": 0}));
+    assert_eq!((v["font_size"].as_f64(), v["tab_width"].as_u64()), (Some(32.0), Some(1)));
+    let v = run(&mut s, json!({"font_size": -4, "tab_width": 99}));
+    assert_eq!((v["font_size"].as_f64(), v["tab_width"].as_u64()), (Some(8.0), Some(16)));
+    // Values that are not settings are refused whole: nothing of one is taken.
+    let kept = get(&mut s);
+    for bad in [
+        json!({"font_size": "big"}),
+        json!({"font_size": null, "tab_width": "four"}),
+        json!({"font": 7}),
+        json!({"font": "a".repeat(200)}),
+        json!({"font": "bad\nname"}),
+        json!({"tab_width": -1}),
+        json!({"tab_width": 4.5}),
+        json!({"colours": {"text": "red"}}),
+        json!({"colours": {"text": "#12345"}}),
+        json!({"colours": {"numbers": "#123456"}}),
+        json!({"colours": "warm"}),
+        json!({"auto_close": "yes"}),
+        json!({"brace_style": "K&R"}),
+        json!({"brace_style": 7}),
+        json!({"reset": true, "brace_style": "wrong"}),
+        json!([]),
+        json!("x"),
+    ] {
+        assert!(s.execute("script.settings_set", &bad).is_err(), "accepted {bad}");
+        assert_eq!(get(&mut s), kept, "a refused setting changed the others: {bad}");
+    }
+    // Reset: every script editor setting back to its default, in one call.
+    let v = run(&mut s, json!({"reset": true}));
+    assert_eq!(v, ScriptSettings::default().to_json());
+    assert_eq!(v["font"], Value::Null);
+    assert_eq!(v["colours"]["keywords"], Value::Null);
+    // It is a view preference: never in the document, never an undo step.
+    assert!(s.doc == before);
+    assert_eq!(s.undo_label(), None);
+    // Plug-ins may read it; how the editor looks is the reader's, not a plug-in's.
+    assert!(crate::cmds_plugin::plugin_may_call("script.settings_get").is_ok());
+    assert!(crate::cmds_plugin::plugin_may_call("script.settings_set").is_err());
+    // The brace style names both layouts, round-tripping each.
+    for style in BraceStyle::ALL {
+        let v = run(&mut s, json!({"brace_style": style.key()}));
+        assert_eq!(v["brace_style"].as_str(), Some(style.key()));
+    }
+}

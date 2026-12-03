@@ -76,6 +76,12 @@ impl WindowBackend {
     }
 }
 
+/// The script editor section as written, clamped into its bounds; a section that isn't settings
+/// at all (a hand-edited file) is the defaults, never a reset of the other preferences (#731).
+fn lenient_script_editor<'de, D: serde::Deserializer<'de>>(d: D) -> Result<anicraft_engine::script_settings::ScriptSettings, D::Error> {
+    Ok(serde_json::from_value::<anicraft_engine::script_settings::ScriptSettings>(serde_json::Value::deserialize(d)?).unwrap_or_default().sanitized())
+}
+
 fn lenient_palette<'de, D: serde::Deserializer<'de>>(d: D) -> Result<crate::theme::Palette, D::Error> {
     Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
 }
@@ -185,6 +191,10 @@ pub struct Prefs {
     /// Whether the rulers, grid and guides show and snap (ADR 0076), kept from session to
     /// session; where the guides are and how they look is the document's.
     pub aids: anicraft_engine::ViewAids,
+    /// How the script editor looks and types (#731): font, size, tab width, syntax colours,
+    /// typing aids and format options. `#[serde(default)]` keeps an older file's defaults.
+    #[serde(deserialize_with = "lenient_script_editor")]
+    pub script_editor: anicraft_engine::script_settings::ScriptSettings,
     /// The monitor volume for playback, scrubbing, previews and Test Movie (ADR 0095), `0..=1`:
     /// the listener's, never the document's, and never in an export.
     pub sound_volume: f32,
@@ -268,6 +278,7 @@ impl Default for Prefs {
             test_movie_pos: None,
             workspaces: crate::dock::Workspaces::default(),
             aids: Default::default(),
+            script_editor: Default::default(),
             sound_volume: 1.0,
             sound_muted: false,
             audio_scrubbing: true,
@@ -403,6 +414,8 @@ impl Prefs {
         self.filter_presets.restore_hidden(&self.filter_presets_hidden);
         self.filter_presets_hidden = self.filter_presets.hidden().to_vec();
         self.test_movie_pos = self.test_movie_pos.filter(|[x, y]| x.is_finite() && y.is_finite() && x.abs() < 1e5 && y.abs() < 1e5);
+        // A hand-edited script editor section can't put the editor out of its bounds (#731).
+        self.script_editor = std::mem::take(&mut self.script_editor).sanitized();
         self
     }
 
@@ -545,6 +558,39 @@ mod tests {
             assert_eq!((ok.gif.scale, ok.audio.bits), (anicraft_engine::doc::publish::MAX_PUBLISH_SCALE, 16));
         }
         assert_eq!(Prefs::from_json(r#"{"publish_presets": {"": {}, "a": {"gif": {"enabled": true}}}}"#).publish_presets.len(), 1);
+    }
+
+    #[test]
+    fn the_script_editor_settings_round_trip_and_older_files_get_the_defaults() {
+        use anicraft_engine::script_settings::{BraceStyle, FONT_SIZE_DEFAULT, TAB_WIDTH_DEFAULT};
+        // A file from before the code editor section: every setting at its default.
+        let old = Prefs::from_json(r#"{"ui_scale": 1.25}"#);
+        let defaults = anicraft_engine::script_settings::ScriptSettings::default();
+        assert_eq!((old.script_editor.brace_style, old.script_editor.font_size, old.script_editor.tab_width), (BraceStyle::SameLine, FONT_SIZE_DEFAULT, TAB_WIDTH_DEFAULT));
+        assert!(old.script_editor.auto_close && old.script_editor.auto_indent && old.script_editor.space_after_keywords && !old.script_editor.break_chained_calls);
+        let mut p = Prefs::default();
+        p.script_editor.font = Some("Menlo".into());
+        p.script_editor.font_size = 15.0;
+        p.script_editor.tab_width = 2;
+        p.script_editor.colours.keywords = Some([0x12, 0x34, 0x56]);
+        p.script_editor.colours.background = Some([0x0a, 0x0b, 0x0c]);
+        p.script_editor.auto_close = false;
+        p.script_editor.auto_indent = false;
+        p.script_editor.code_hints = false;
+        p.script_editor.brace_style = BraceStyle::NewLine;
+        p.script_editor.break_chained_calls = true;
+        p.script_editor.keep_array_indentation = true;
+        p.script_editor.space_after_keywords = false;
+        let back = Prefs::from_json(&serde_json::to_string(&p).unwrap());
+        assert_eq!(back.script_editor, p.script_editor, "every setting survives saving and loading");
+        // A hand-edited section is brought within bounds, and the other preferences stay.
+        let p = Prefs::from_json(r#"{"script_editor": {"font": "", "font_size": 1e9, "tab_width": 0}, "ui_scale": 1.5}"#);
+        assert_eq!((p.script_editor.font, p.script_editor.font_size, p.script_editor.tab_width), (None, *anicraft_engine::script_settings::FONT_SIZE_RANGE.end(), 1));
+        assert_eq!(p.ui_scale, 1.5, "the rest of the file stays");
+        // A section that isn't settings at all falls back to the defaults, not to no preferences.
+        let p = Prefs::from_json(r#"{"script_editor": {"colours": {"keywords": "red"}}, "ui_scale": 1.5}"#);
+        assert_eq!(p.script_editor, defaults);
+        assert_eq!(p.ui_scale, 1.5);
     }
 
     #[test]
