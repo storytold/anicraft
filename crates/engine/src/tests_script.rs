@@ -20,11 +20,14 @@ fn a_kept_script_replaces_actions_in_one_undo_step_and_lists_verbatim() {
     assert_eq!((v["language"].as_str(), v["lines"].as_u64(), v["replaced"].as_str()), (Some("actionscript3"), Some(2), Some("actions")));
     assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript3, AS3.to_string())), "byte for byte");
     assert_eq!(s.undo_label(), Some("Set Frame Script"));
-    // The language alone; then the text again keeps that language.
-    s.execute("script.set", &json!({"layer": layer, "frame": 0, "language": "actionscript1or2"})).unwrap();
+    // Changing the document's script language updates kept scripts in one undo step; new scripts
+    // inherit it without a per-frame language parameter.
+    assert!(s.execute("script.set", &json!({"layer": layer, "frame": 0, "language": "actionscript1or2"})).is_err());
+    s.execute("script.set_language", &json!({"language": "actionscript1or2"})).unwrap();
     s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();"})).unwrap();
     assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript1or2, "stop();".into())));
     let list = s.execute("script.list", &json!({})).unwrap();
+    assert_eq!(list["script_language"].as_str(), Some("actionscript1or2"));
     assert_eq!(list["frames"].as_array().map(Vec::len), Some(1));
     assert_eq!((list["frames"][0]["text"].as_str(), list["frames"][0]["scene"].as_u64(), list["frames"][0]["layer_name"].as_str()), (Some("stop();"), Some(0), Some("Actions")));
     assert!(s.execute("script.list", &json!({"text": false})).unwrap()["frames"][0].get("text").is_none());
@@ -42,6 +45,82 @@ fn a_kept_script_replaces_actions_in_one_undo_step_and_lists_verbatim() {
     s.execute("script.set", &json!({"layer": layer, "frame": 5, "text": "trace(1);"})).unwrap();
     assert_eq!(s.execute("script.set", &json!({"layer": layer, "frame": 5, "text": "  \n"})).unwrap()["cleared"], 1);
     assert!(s.doc.timeline(0).layers[0].keyframes[1].script.is_none());
+}
+
+#[test]
+fn document_script_language_updates_all_scripts_normalizes_paste_and_infers_legacy_files() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    let sym = s.doc.library[0].id.0;
+    let sym_layer = s.doc.library[0].timeline.layers[0].id.0;
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();"})).unwrap();
+    s.execute("script.set", &json!({"symbol": sym, "layer": sym_layer, "frame": 0, "text": "play();"})).unwrap();
+
+    // Switching document language re-tags both scene and symbol scripts in one undo step.
+    let res = s.execute("script.set_language", &json!({"language": "actionscript1or2"})).unwrap();
+    assert_eq!((res["language"].as_str(), res["updated_scripts"].as_u64()), (Some("actionscript1or2"), Some(2)));
+    assert_eq!(s.doc.script_language, Language::ActionScript1or2);
+    assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript1or2, "stop();".into())));
+    assert_eq!(
+        s.doc.library[0].timeline.layers[0].keyframes[0].script.as_ref().and_then(FrameScript::source).map(|x| x.language),
+        Some(Language::ActionScript1or2)
+    );
+    // `script.check` defaults to the document's active script language.
+    let chk = s.execute("script.check", &json!({"text": "stop();"})).unwrap();
+    assert_eq!(chk["runs"], false, "AS1/2 script does not run in the AS3-subset player");
+
+    // Legacy `.anicraft` JSON without top-level `script_language` infers `ActionScript1or2` from kept scripts.
+    let mut raw: Value = serde_json::to_value(&s.doc).unwrap();
+    raw.as_object_mut().unwrap().remove("script_language");
+    let loaded: anicraft_doc::Document = serde_json::from_value(raw).unwrap();
+    assert_eq!(loaded.script_language, Language::ActionScript1or2);
+
+    // Pasting frames from an AS1/2 document into an AS3 document normalizes the pasted script's language.
+    s.execute("timeline.copy_frames", &json!({"layer": layer, "from": 0, "to": 0})).unwrap();
+    let mut dest = Session { frame_clipboard: s.frame_clipboard.clone(), ..Default::default() };
+    assert_eq!(dest.doc.script_language, Language::ActionScript3);
+    dest.execute("timeline.paste_frames", &json!({"frame": 0})).unwrap();
+    assert_eq!(kept(&dest, 0, 0), Some((Language::ActionScript3, "stop();".into())));
+
+    // Single undo restores both scripts and document language back to AS3.
+    s.undo().unwrap();
+    assert_eq!(s.doc.script_language, Language::ActionScript3);
+    assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript3, "stop();".into())));
+}
+
+#[test]
+fn group_member_scripts_are_normalized_with_document_language() {
+    use anicraft_doc::{Element, ElementId, Keyframe, Layer, LayerId, Timeline, actions::SourceScript};
+    use std::sync::Arc;
+
+    let mut doc = anicraft_doc::Document::default();
+    let mut member_key = Keyframe::new(0, 1);
+    member_key.script = Some(FrameScript::Source(Arc::new(SourceScript::new(Language::ActionScript1or2, "stop();"))));
+    let mut member_layer = Layer::new(LayerId(doc.alloc_id()), "Inner");
+    member_layer.keyframes = vec![Arc::new(member_key)];
+    let group_id = ElementId(doc.alloc_id());
+    let group = Element {
+        id: group_id,
+        name: String::new(),
+        transform: Default::default(),
+        color: Default::default(),
+        kind: ElementKind::Group { members: Timeline { layers: vec![Arc::new(member_layer)] } },
+    };
+    let layer = Arc::make_mut(&mut doc.timeline_mut(0).layers[0]);
+    Arc::make_mut(&mut layer.keyframes[0]).elements.push(Arc::new(group));
+
+    // Legacy load infers AS1/2 from the nested group script.
+    let mut raw: Value = serde_json::to_value(&doc).unwrap();
+    raw.as_object_mut().unwrap().remove("script_language");
+    let loaded: anicraft_doc::Document = serde_json::from_value(raw).unwrap();
+    assert_eq!(loaded.script_language, Language::ActionScript1or2);
+
+    // Changing the document language updates the nested group script too.
+    let updated = doc.set_script_language(Language::ActionScript3);
+    assert_eq!(updated, 1);
+    let ElementKind::Group { members } = &doc.timeline(0).layers[0].keyframes[0].elements[0].kind else { panic!("expected group") };
+    let lang = members.layers[0].keyframes[0].script.as_ref().and_then(FrameScript::source).map(|s| s.language);
+    assert_eq!(lang, Some(Language::ActionScript3));
 }
 
 #[test]
@@ -392,3 +471,55 @@ fn fields_embed_glyph_outlines_in_the_html_export() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+
+#[test]
+fn code_hints_offer_types_members_and_the_timelines_named_instances() {
+    let mut s = Session::new(sample::interactive());
+    let hints = |s: &mut Session, p: Value| s.execute("script.code_hints", &p).unwrap_or_else(|e| panic!("script.code_hints {p}: {e}"));
+    // A type after `:` has its package, and the range is the caret with nothing to replace yet.
+    let v = hints(&mut s, json!({"text": "var x:", "at": 6}));
+    assert_eq!((v["kind"].as_str(), v["replace_from"].as_u64(), v["replace_to"].as_u64()), (Some("type"), Some(6), Some(6)));
+    let items = v["items"].as_array().unwrap();
+    assert!(items.iter().any(|h| h["label"] == "MovieClip" && h["kind"] == "class" && h["detail"] == "flash.display"), "{v}");
+    assert!(items.iter().any(|h| h["label"] == "int" && h["detail"] == "top level"), "{v}");
+    // A named button and movie clip on the timeline are known by their type, and their members follow.
+    let v = hints(&mut s, json!({"text": "play_btn.", "at": 9}));
+    assert_eq!(v["kind"].as_str(), Some("member"));
+    let items = v["items"].as_array().unwrap();
+    assert!(items.iter().any(|h| h["label"] == "enabled" && h["kind"] == "property"), "{v}");
+    assert!(items.iter().any(|h| h["label"] == "upState" && h["detail"] == "DisplayObject"), "{v}");
+    let v = hints(&mut s, json!({"text": "spinner.", "at": 8}));
+    let items = v["items"].as_array().unwrap();
+    assert!(items.iter().any(|h| h["label"] == "currentFrame" && h["detail"] == "int"), "{v}");
+    assert!(items.iter().any(|h| h["label"] == "gotoAndPlay" && h["kind"] == "method"), "{v}");
+    // Without `text` it reads the current keyframe, and sees what the script declares.
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "var score:int = 0;\nstage."})).unwrap();
+    let v = hints(&mut s, json!({"layer": layer, "frame": 0, "at": 30}));
+    assert_eq!(v["kind"].as_str(), Some("member"), "{v}");
+    assert!(v["items"].as_array().unwrap().iter().any(|h| h["label"] == "mouseX"), "{v}");
+    let v = hints(&mut s, json!({"layer": layer, "frame": 0, "at": 18}));
+    assert_eq!(v["kind"].as_str(), Some("identifier"), "{v}");
+    assert!(v["items"].as_array().unwrap().iter().any(|h| h["label"] == "score" && h["kind"] == "variable"), "{v}");
+}
+
+#[test]
+fn code_hints_are_read_only_and_refuse_bad_params() {
+    let mut s = Session::new(sample::interactive());
+    let before = s.doc.clone();
+    let v = s.execute("script.code_hints", &json!({"text": "stage.", "at": 6})).unwrap();
+    assert_eq!(v["kind"].as_str(), Some("member"));
+    assert!(s.doc == before, "a read-only command changes nothing");
+    assert!(crate::cmds_plugin::plugin_may_call("script.code_hints").is_ok());
+    assert!(!crate::find_command("script.code_hints").expect("script.code_hints is registered").mutates);
+    for bad in [
+        json!({}),
+        json!({"text": "stage.", "at": "six"}),
+        json!({"text": 3, "at": 1}),
+        json!({"text": "x".repeat(anicraft_doc::actions::MAX_SOURCE_BYTES + 1), "at": 0}),
+        json!({"text": "x", "at": 0, "symbol": u64::MAX}),
+    ] {
+        assert!(s.execute("script.code_hints", &bad).is_err(), "accepted {bad}");
+    }
+    assert!(s.doc == before);
+}

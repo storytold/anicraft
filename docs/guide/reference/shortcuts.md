@@ -90,6 +90,7 @@ This page is generated from the editor's shortcut map, so it always matches the 
 | Guides › Lock Guides | Ctrl+Alt+; | ⌥⌘; |
 | Guides › Snap to Guides | Ctrl+Shift+; | ⇧⌘; |
 | Guides › Edit Guides… | Ctrl+Alt+Shift+G | ⌥⇧⌘G |
+| Code Hints | Ctrl+Space | ⌘Space |
 | Fit Stage in Window | Ctrl+2 | ⌘2 |
 | Onion Skin On / Off | Alt+Shift+O | ⌥⇧O |
 | Select All Frames | Ctrl+Alt+A | ⌥⌘A |

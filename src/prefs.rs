@@ -132,6 +132,9 @@ pub struct Prefs {
     /// Extra space before frame 1 on the timeline, in points, on top of the room the playhead
     /// needs (the playhead can't go there). Fixed on screen, whatever the zoom.
     pub timeline_start_gap: f32,
+    /// Show code hints while typing in the Actions panel: the completion popup opens by itself
+    /// after `:` and `.` (Ctrl+Space still asks for it by hand). On as AniCraft starts.
+    pub code_hints: bool,
     /// Frame view › Short (ADR 0061): timeline rows at their short height.
     pub timeline_short_rows: bool,
     /// How wide the timeline's layer column is, in points: the line between the layers and
@@ -248,6 +251,7 @@ impl Default for Prefs {
             window_backend: WindowBackend::Auto,
             native_dialogs: true,
             timeline_start_gap: 0.0,
+            code_hints: true,
             timeline_short_rows: false,
             timeline_layer_w: LAYER_W_DEFAULT,
             timeline_parenting: false,

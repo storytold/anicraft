@@ -559,6 +559,19 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                     });
                 });
 
+                section(ui, "prefs_scripts", Section::Rule, tr!("Scripts"), None, |ui| {
+                    form_row(ui, LW, tr!("Code hints"), |ui| {
+                        ui.vertical(|ui| {
+                            crate::theme::checkbox(ui, &mut p.code_hints, text(Type::Body, tr!("Show code hints while typing")));
+                            form_note(
+                                ui,
+                                toggle_indent,
+                                text(Type::Caption, tr!("After `:` hints list types; after `.` they list the members of what is before it. Ctrl+Space asks for hints anywhere. Up and Down choose one; Return or Tab inserts it; Escape closes them without changing the script.")),
+                            );
+                        });
+                    });
+                });
+
                 section(ui, "prefs_stage", Section::Rule, tr!("Stage"), None, |ui| {
                     form_row(ui, LW, tr!("Rendering"), |ui| {
                         ui.vertical(|ui| {
