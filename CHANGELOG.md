@@ -86,6 +86,13 @@
 * **Lottie export includes placed bitmaps** (#755, reported by henok-ts): imported images and
   other placed bitmaps become image layers with embedded PNG assets, keeping their tweens,
   opacity and masks. Bitmap fills are still named in the export report.
+* **Moving artwork leaves a faint ghost and hides the selection box** (#592, #586, backlog P-057):
+  dragging a selection with the Selection tool, Free Transform (by its body), Subselection or Edit
+  Multiple Frames now keeps a faint picture of the artwork at its press position underneath the
+  live artwork until you let go, and hides the selection box, raw
+  selection stipple and Free Transform handles while the button is held. Symbol instances and
+  groups show a small unfilled circle at their transformation point while moving; scale, rotate
+  and skew handle drags keep their box.
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:
