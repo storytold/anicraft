@@ -55,6 +55,7 @@ pub const PAGES: &[Page] = &[
     page!("interactivity.md"),
     page!("data-driven-animation.md"),
     page!("exporting-and-publish.md"),
+    page!("exporting-swf.md"),
     page!("opening-animate-files.md"),
     page!("preferences-shortcuts-accessibility.md"),
     page!("plugins.md"),

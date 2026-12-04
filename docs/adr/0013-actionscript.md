@@ -78,6 +78,10 @@ blocking anything else.
    revisit only if users ask for it. If we ever do, SWF export first: its specification is
    public (see compliance §4), and the tier-2 IR compiles down to it.
 
+   *Revisited 2026-11-28:* users asked. SWF v10+ export (Stage 1) and the two AS3 compilation
+   stages (native AVM2, then an external compiler) are now planned and tracked in
+   [ADR 0135](0135-swf-and-actionscript-3-export.md).
+
 ## Why this fits the constraints
 
 * **Rust only, no unsafe, no new licences.** Tiers 1 and 2 are our own code; tier 1 needs no

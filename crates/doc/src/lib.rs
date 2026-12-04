@@ -2039,6 +2039,10 @@ pub struct Document {
     /// Data tables and what they drive (ADR 0118). Left out of a file that has none.
     #[serde(default, skip_serializing_if = "data_is_empty")]
     pub data: Arc<DataSet>,
+    /// Legacy AS1/AS2 scripts attached to symbol instances (`on(...)` / `onClipEvent(...)`),
+    /// keyed by `ElementId.0` (ADR 0013 tier 1; compiled on AVM1 SWF export).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub instance_scripts: std::collections::BTreeMap<u64, String>,
     /// Next free id for layers, elements and symbols.
     pub next_id: u64,
 }
@@ -2080,6 +2084,8 @@ struct DocumentFile {
     eases: Arc<Vec<SavedEase>>,
     #[serde(default)]
     data: Arc<DataSet>,
+    #[serde(default)]
+    instance_scripts: std::collections::BTreeMap<u64, String>,
     #[serde(default = "first_id")]
     next_id: u64,
 }
@@ -2090,7 +2096,7 @@ impl From<DocumentFile> for Document {
         if let Some(tl) = f.timeline {
             scenes.insert(0, Arc::new(Scene { name: "Scene 1".into(), timeline: tl, guides: Vec::new() }));
         }
-        Document { stage: f.stage, scenes, library: f.library, bitmaps: f.bitmaps, sounds: f.sounds, library_tree: f.library_tree, document_class: f.document_class, publish: f.publish, aids: f.aids, swatches: f.swatches, eases: f.eases, data: f.data, next_id: f.next_id }
+        Document { stage: f.stage, scenes, library: f.library, bitmaps: f.bitmaps, sounds: f.sounds, library_tree: f.library_tree, document_class: f.document_class, publish: f.publish, aids: f.aids, swatches: f.swatches, eases: f.eases, data: f.data, instance_scripts: f.instance_scripts, next_id: f.next_id }
     }
 }
 
@@ -2124,14 +2130,14 @@ static NO_TIMELINE: Timeline = Timeline { layers: Vec::new() };
 impl PartialEq for Document {
     fn eq(&self, o: &Document) -> bool {
         // Every field is named, so a new one cannot be left out (as in `Shape::eq`).
-        let Document { stage, scenes, library, bitmaps, sounds, library_tree, document_class, publish, swatches, aids, eases, data, next_id } = self;
-        *stage == o.stage && *next_id == o.next_id && *document_class == o.document_class && arcs_eq(scenes, &o.scenes) && arcs_eq(library, &o.library) && arcs_eq(bitmaps, &o.bitmaps) && arcs_eq(sounds, &o.sounds) && arc_eq(library_tree, &o.library_tree) && arc_eq(publish, &o.publish) && arc_eq(aids, &o.aids) && arc_eq(swatches, &o.swatches) && arc_eq(eases, &o.eases) && arc_eq(data, &o.data)
+        let Document { stage, scenes, library, bitmaps, sounds, library_tree, document_class, publish, swatches, aids, eases, data, instance_scripts, next_id } = self;
+        *stage == o.stage && *next_id == o.next_id && *document_class == o.document_class && *instance_scripts == o.instance_scripts && arcs_eq(scenes, &o.scenes) && arcs_eq(library, &o.library) && arcs_eq(bitmaps, &o.bitmaps) && arcs_eq(sounds, &o.sounds) && arc_eq(library_tree, &o.library_tree) && arc_eq(publish, &o.publish) && arc_eq(aids, &o.aids) && arc_eq(swatches, &o.swatches) && arc_eq(eases, &o.eases) && arc_eq(data, &o.data)
     }
 }
 
 impl Default for Document {
     fn default() -> Self {
-        let mut d = Document { stage: Stage::default(), scenes: vec![Arc::new(Scene::new("Scene 1"))], library: Vec::new(), bitmaps: Vec::new(), sounds: Vec::new(), library_tree: Arc::default(), document_class: String::new(), publish: Arc::default(), aids: Arc::default(), swatches: default_swatches(), eases: Arc::default(), data: Arc::default(), next_id: 1 };
+        let mut d = Document { stage: Stage::default(), scenes: vec![Arc::new(Scene::new("Scene 1"))], library: Vec::new(), bitmaps: Vec::new(), sounds: Vec::new(), library_tree: Arc::default(), document_class: String::new(), publish: Arc::default(), aids: Arc::default(), swatches: default_swatches(), eases: Arc::default(), data: Arc::default(), instance_scripts: std::collections::BTreeMap::new(), next_id: 1 };
         let id = LayerId(d.alloc_id());
         d.timeline_mut(0).layers.push(Arc::new(Layer::new(id, "Layer 1")));
         d
@@ -2139,6 +2145,18 @@ impl Default for Document {
 }
 
 impl Document {
+    /// Legacy AS1/AS2 instance script (`on(...)` / `onClipEvent(...)`) attached to `id`, if any.
+    pub fn instance_script(&self, id: ElementId) -> Option<&str> {
+        self.instance_scripts.get(&id.0).map(String::as_str)
+    }
+    /// Attach a legacy AS1/AS2 instance script to `id`.
+    pub fn set_instance_script(&mut self, id: ElementId, script: String) {
+        if script.trim().is_empty() {
+            self.instance_scripts.remove(&id.0);
+        } else {
+            self.instance_scripts.insert(id.0, script);
+        }
+    }
     /// A fresh id, unique within this document.
     pub fn alloc_id(&mut self) -> u64 {
         let id = self.next_id.max(1);

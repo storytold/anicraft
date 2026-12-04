@@ -1,0 +1,19 @@
+[package]
+name = "anicraft-swf-as3c"
+description = "External ActionScript compiler support for AniCraft"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+anicraft-doc.workspace = true
+craft-xml.workspace = true
+craft-zip = { git = "https://github.com/storytold/craft-libs", rev = "dd63284c27a3d4592c2f6f7ad2c5c841a018004f" }
+miniz_oxide = "0.8"
+tempfile = "3"
+thiserror.workspace = true
+
+[lints]
+workspace = true

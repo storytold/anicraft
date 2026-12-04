@@ -1,0 +1,25 @@
+[package]
+name = "anicraft-swf"
+description = "AniCraft SWF v10+ (FWS/CWS) writer and document-to-SWF export (ADR 0135)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+
+[dependencies]
+anicraft-geom.workspace = true
+anicraft-doc.workspace = true
+anicraft-text.workspace = true
+anicraft-audio.workspace = true
+anicraft-actions.workspace = true
+anicraft-avm1.workspace = true
+anicraft-avm2.workspace = true
+# zlib for the CWS body; the same reviewed miniz_oxide already used by engine, xfl and flamedia.
+miniz_oxide = "0.8"
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

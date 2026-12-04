@@ -3963,6 +3963,12 @@ impl App {
                 let done = trn!("Exported {path} ({n} frame, {kb} KB): open it in a web browser.", "Exported {path} ({n} frames, {kb} KB): open it in a web browser.", v["frames"].as_u64().unwrap_or(0), path = v["written"].as_str().unwrap_or(""), kb = kb);
                 self.status_ok(format!("{done}{report}"));
             }
+            "file.export_swf" => {
+                let report = v["report"].as_str().filter(|r| !r.is_empty()).map(|r| format!(" {r}")).unwrap_or_default();
+                let kb = v["bytes"].as_u64().unwrap_or(0).div_ceil(1024);
+                let done = trn!("Exported {path} ({n} frame, {kb} KB).", "Exported {path} ({n} frames, {kb} KB).", v["frames"].as_u64().unwrap_or(0), path = v["written"].as_str().unwrap_or(""), kb = kb);
+                self.status_ok(format!("{done}{report}"));
+            }
             "file.export_apng" | "file.export_webp" => {
                 // Frames identical to the one before are kept once, with a longer delay.
                 let kb = v["bytes"].as_u64().unwrap_or(0).div_ceil(1024);
@@ -4313,6 +4319,7 @@ impl App {
             "file.export_video" => Some((tr_noop!("Export video (.webm or .mp4, made with your ffmpeg)"), "path", "animation.webm".to_string())),
             "file.export_lottie" => Some((tr_noop!("Export Lottie animation (JSON, for web and apps)"), "path", "animation.json".to_string())),
             "file.export_html" => Some((tr_noop!("Export HTML canvas (one web page)"), "path", "movie.html".to_string())),
+            "file.export_swf" => Some((tr_noop!("Export SWF movie (ActionScript 3.0)"), "path", "movie.swf".to_string())),
             "file.export_audio" => Some((tr_noop!("Export audio (the movie's soundtrack as a WAV)"), "path", "soundtrack.wav".to_string())),
             "file.import_to_library" => Some((tr_noop!("Import to library (WAV, OGG or MP3 sound; PNG or JPEG image)"), "path", "sound.wav".to_string())),
             "file.import" => Some((tr_noop!("Import to stage (SVG, PNG, JPEG or PSD; WAV, OGG or MP3 onto a new layer)"), "path", "drawing.svg".to_string())),

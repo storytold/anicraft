@@ -29,7 +29,8 @@ the panels, tools and shortcuts you know to AniCraft's, and lists what works dif
 ## Sharing your work
 
 12. [Exporting and Publish](exporting-and-publish.md): pictures, GIFs, animated PNG and WebP, video, HTML and Publish Settings.
-13. [Opening Animate files](opening-animate-files.md): what comes across from `.fla` and XFL, and what AniCraft tells you about the rest.
+13. [Exporting SWF movies](exporting-swf.md): SWF v10+ export, native ActionScript 3.0 and external compiler options.
+14. [Opening Animate files](opening-animate-files.md): what comes across from `.fla` and XFL, and what AniCraft tells you about the rest.
 
 ## Making AniCraft yours
 

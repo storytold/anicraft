@@ -54,6 +54,9 @@ pub struct Sound {
     pub rate: u32,
     pub channels: u16,
     pub frames: u64,
+    /// Optional ActionScript linkage identifier (for `attachSound` in AVM1 / `ExportAssets`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linkage: Option<String>,
     /// The file as imported.
     #[serde(with = "crate::bitmap::base64_bytes")]
     pub data: Arc<Vec<u8>>,
@@ -64,8 +67,8 @@ pub struct Sound {
 impl PartialEq for Sound {
     fn eq(&self, o: &Sound) -> bool {
         // Every field is named, so a new one cannot be left out (`decoded` is a cache of `data`).
-        let Sound { id, name, format, rate, channels, frames, data, decoded: _ } = self;
-        *id == o.id && *name == o.name && *format == o.format && *rate == o.rate && *channels == o.channels && *frames == o.frames && (Arc::ptr_eq(data, &o.data) || *data == o.data)
+        let Sound { id, name, format, rate, channels, frames, linkage, data, decoded: _ } = self;
+        *id == o.id && *name == o.name && *format == o.format && *rate == o.rate && *channels == o.channels && *frames == o.frames && *linkage == o.linkage && (Arc::ptr_eq(data, &o.data) || *data == o.data)
     }
 }
 
@@ -82,7 +85,7 @@ impl Sound {
         let (rate, channels, frames) = (pcm.rate, pcm.channels, pcm.frames() as u64);
         let decoded = OnceLock::new();
         let _ = decoded.set(Some(Arc::new(Decoded { peaks: Peaks::of(&pcm), pcm: Arc::new(pcm) })));
-        Ok(Sound { id, name: name.into(), format, rate, channels, frames, data: Arc::new(data), decoded: Arc::new(decoded) })
+        Ok(Sound { id, name: name.into(), format, rate, channels, frames, linkage: None, data: Arc::new(data), decoded: Arc::new(decoded) })
     }
 
     /// The decoded sound, decoding it on first use (shared by every clone). `None` when the data

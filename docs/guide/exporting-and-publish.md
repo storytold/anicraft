@@ -217,6 +217,9 @@ scripts. See [Working headless](working-headless.md).
 
 ## Not yet
 
+* [SWF movie export](exporting-swf.md) is planned; its compiler modes and compatibility report
+  are described in that page.
+
 * Lossy WebP.
 * Reading Animate's own publish settings from an Animate file.
 * Placeholders other than `{name}`, and outputs outside the document's folder.

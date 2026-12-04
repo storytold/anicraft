@@ -279,6 +279,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "anicraft-avm1"
+version = "0.3.0"
+
+[[package]]
+name = "anicraft-avm2"
+version = "0.3.0"
+dependencies = [
+ "anicraft-actions",
+]
+
+[[package]]
 name = "anicraft-cli"
 version = "0.3.0"
 dependencies = [
@@ -323,6 +334,8 @@ dependencies = [
  "anicraft-plugins",
  "anicraft-render",
  "anicraft-svg",
+ "anicraft-swf",
+ "anicraft-swf-as3c",
  "anicraft-text",
  "anicraft-xfl",
  "anicraft-xml",
@@ -437,6 +450,33 @@ dependencies = [
  "anicraft-text",
  "anicraft-xml",
  "craft-svg",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "anicraft-swf"
+version = "0.3.0"
+dependencies = [
+ "anicraft-actions",
+ "anicraft-audio",
+ "anicraft-avm1",
+ "anicraft-avm2",
+ "anicraft-doc",
+ "anicraft-geom",
+ "anicraft-text",
+ "miniz_oxide 0.8.9",
+ "serde_json",
+]
+
+[[package]]
+name = "anicraft-swf-as3c"
+version = "0.3.0"
+dependencies = [
+ "anicraft-doc",
+ "craft-xml",
+ "craft-zip",
+ "miniz_oxide 0.8.9",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

@@ -198,6 +198,18 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
                 p.insert("fit".into(), json!(h.fit));
                 ("file.export_html", 0, vec![out])
             }
+            PublishFormat::Swf => {
+                let s = &prof.swf;
+                p.insert("compress".into(), json!(s.compress));
+                p.insert("version".into(), json!(s.version.clamp(8, 255)));
+                p.insert("use_network".into(), json!(s.use_network));
+                p.insert("external_as3".into(), json!(s.external_as3));
+                p.insert("script_target".into(), json!(s.script_target));
+                if s.external_as3 && crate::vfs::in_memory() {
+                    skip = Some("external AS3 compilation requires a local compiler and cannot run in a web browser".to_string());
+                }
+                ("file.export_swf", 0, vec![out])
+            }
             PublishFormat::Gif => {
                 let g = &prof.gif;
                 let n = range_params(&mut p, g.range, last);
@@ -561,6 +573,7 @@ pub fn settings_json(doc: &Document, path: Option<&Path>) -> Value {
 fn option_keys(f: PublishFormat) -> &'static [&'static str] {
     match f {
         PublishFormat::Html => &["title", "sound", "fit"],
+        PublishFormat::Swf => &["compress", "version", "use_network", "external_as3", "script_target"],
         PublishFormat::Gif => &["from", "to", "scale", "loop"],
         PublishFormat::Apng | PublishFormat::Webp => &["from", "to", "scale", "loop", "background"],
         PublishFormat::Video => &["from", "to", "scale", "audio"],
@@ -640,6 +653,26 @@ fn apply(prof: &mut PublishProfile, f: PublishFormat, p: &Value) -> Result<()> {
             }
             set_bool(&mut h.sound, p, "sound")?;
             set_bool(&mut h.fit, p, "fit")?;
+        }
+        PublishFormat::Swf => {
+            let s = &mut prof.swf;
+            set_bool(&mut s.compress, p, "compress")?;
+            if let Some(v) = opt_u32(p, "version")? {
+                if !(8..=255).contains(&v) {
+                    return Err(EngineError::Param("param 'version' must be between 8 and 255".into()));
+                }
+                s.version = v;
+            }
+            set_bool(&mut s.use_network, p, "use_network")?;
+            set_bool(&mut s.external_as3, p, "external_as3")?;
+            if let Some(t) = opt_str(p, "script_target")? {
+                s.script_target = match t {
+                    "auto" => anicraft_doc::publish::SwfScriptTarget::Auto,
+                    "action_script3" | "as3" => anicraft_doc::publish::SwfScriptTarget::ActionScript3,
+                    "action_script2" | "as2" => anicraft_doc::publish::SwfScriptTarget::ActionScript2,
+                    other => return Err(EngineError::Param(format!("unknown script_target '{other}'"))),
+                };
+            }
         }
         PublishFormat::Gif => {
             let g = &mut prof.gif;

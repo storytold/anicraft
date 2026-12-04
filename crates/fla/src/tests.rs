@@ -1583,7 +1583,8 @@ fn texts_bitmaps_buttons_sounds_scripts_and_hints_come_in_on_their_keyframes() {
     assert_eq!((bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y), (0.0, 0.0, 2.0, 1.0));
     assert!(matches!(k.elements[2].kind, ElementKind::Symbol { .. }));
     assert_eq!(k.elements[2].name, "CC", "a button's name comes from its own settings");
-    assert_eq!(report.skipped.get("scripts on instances (left out; frame scripts are kept)"), Some(&1), "{:?}", report.skipped);
+    assert_eq!(report.kept.get("scripts on instances"), Some(&1), "{:?}", report.kept);
+    assert_eq!(doc.instance_scripts.len(), 1);
     assert!(!report.skipped.keys().any(|k| k.starts_with("button settings")), "{:?}", report.skipped);
     // The sound frame: its sound, sync, repeats and envelope; its script, kept as written.
     let k = &tl.layers[1].keyframes[0];
@@ -1605,7 +1606,7 @@ fn texts_bitmaps_buttons_sounds_scripts_and_hints_come_in_on_their_keyframes() {
     for kind in ["bitmaps", "sounds", "texts", "bitmap instances", "library folders"] {
         assert!(report.kept.contains_key(kind), "{kind}: {:?}", report.kept);
     }
-    let left_out: Vec<&String> = report.skipped.keys().filter(|k| k.as_str() != "scripts on instances (left out; frame scripts are kept)").collect();
+    let left_out: Vec<&String> = report.skipped.keys().collect();
     assert!(left_out.is_empty(), "{left_out:?}");
 }
 

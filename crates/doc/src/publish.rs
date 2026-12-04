@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "snake_case")]
 pub enum PublishFormat {
     Html,
+    Swf,
     Gif,
     Apng,
     Webp,
@@ -27,8 +28,9 @@ pub enum PublishFormat {
 
 impl PublishFormat {
     /// Every format, in the order Publish runs them.
-    pub const ALL: [PublishFormat; 11] = [
+    pub const ALL: [PublishFormat; 12] = [
         PublishFormat::Html,
+        PublishFormat::Swf,
         PublishFormat::Gif,
         PublishFormat::Apng,
         PublishFormat::Webp,
@@ -45,6 +47,7 @@ impl PublishFormat {
     pub fn key(self) -> &'static str {
         match self {
             PublishFormat::Html => "html",
+            PublishFormat::Swf => "swf",
             PublishFormat::Gif => "gif",
             PublishFormat::Apng => "apng",
             PublishFormat::Webp => "webp",
@@ -66,6 +69,7 @@ impl PublishFormat {
     pub fn label(self) -> &'static str {
         match self {
             PublishFormat::Html => "HTML canvas",
+            PublishFormat::Swf => "SWF movie",
             PublishFormat::Gif => "Animated GIF",
             PublishFormat::Apng => "Animated PNG",
             PublishFormat::Webp => "Animated WebP",
@@ -83,6 +87,7 @@ impl PublishFormat {
     pub fn default_output(self) -> &'static str {
         match self {
             PublishFormat::Html => "{name}.html",
+            PublishFormat::Swf => "{name}.swf",
             PublishFormat::Gif => "{name}.gif",
             // Not {name}.png: the PNG image has that.
             PublishFormat::Apng => "{name}_animated.png",
@@ -101,6 +106,7 @@ impl PublishFormat {
     pub fn extensions(self) -> &'static [&'static str] {
         match self {
             PublishFormat::Html => &["html", "htm"],
+            PublishFormat::Swf => &["swf"],
             PublishFormat::Gif => &["gif"],
             PublishFormat::Apng => &["png", "apng"],
             PublishFormat::Webp => &["webp"],
@@ -257,11 +263,41 @@ format_settings!(
     }
 );
 
+/// Which ActionScript VM a published SWF targets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwfScriptTarget {
+    /// Pick AVM1 (SWF 8 / AS2) if the document uses AS1/AS2 scripts, else AVM2 (SWF 10+ / AS3).
+    #[default]
+    Auto,
+    /// ActionScript 3.0 (AVM2, SWF v10+).
+    ActionScript3,
+    /// ActionScript 1.0 & 2.0 (AVM1, SWF v8).
+    ActionScript2,
+}
+
+format_settings!(
+    /// The movie as a SWF file (`file.export_swf`, ADR 0135).
+    SwfSettings, PublishFormat::Swf, false, {
+        /// Zlib-compressed CWS (true) or uncompressed FWS (false).
+        compress: bool = true,
+        /// Target SWF version (8+ for AVM1, 10+ for AVM2).
+        version: u32 = 10,
+        /// Allow network access in FileAttributes (false: local playback).
+        use_network: bool = false,
+        /// Compile full AS3 via an external compiler (`ANICRAFT_AS3C` / `mxmlc`).
+        external_as3: bool = false,
+        /// Script VM target (`auto`, `action_script3`, `action_script2`).
+        script_target: SwfScriptTarget = SwfScriptTarget::Auto,
+    }
+);
+
 /// What File › Publish writes: every format with its options (ADR 0060).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PublishProfile {
     pub html: HtmlSettings,
+    pub swf: SwfSettings,
     pub gif: GifSettings,
     pub apng: ApngSettings,
     pub webp: WebpSettings,
@@ -293,6 +329,7 @@ impl PublishProfile {
     pub fn target(&self, f: PublishFormat) -> (bool, &str) {
         match f {
             PublishFormat::Html => (self.html.enabled, &self.html.output),
+            PublishFormat::Swf => (self.swf.enabled, &self.swf.output),
             PublishFormat::Gif => (self.gif.enabled, &self.gif.output),
             PublishFormat::Apng => (self.apng.enabled, &self.apng.output),
             PublishFormat::Webp => (self.webp.enabled, &self.webp.output),
@@ -310,6 +347,7 @@ impl PublishProfile {
     pub fn target_mut(&mut self, f: PublishFormat) -> (&mut bool, &mut String) {
         match f {
             PublishFormat::Html => (&mut self.html.enabled, &mut self.html.output),
+            PublishFormat::Swf => (&mut self.swf.enabled, &mut self.swf.output),
             PublishFormat::Gif => (&mut self.gif.enabled, &mut self.gif.output),
             PublishFormat::Apng => (&mut self.apng.enabled, &mut self.apng.output),
             PublishFormat::Webp => (&mut self.webp.enabled, &mut self.webp.output),

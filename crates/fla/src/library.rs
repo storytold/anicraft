@@ -65,6 +65,8 @@ pub struct MediaItem {
     pub parent: ItemId,
     /// A sound's format byte and sample count (frames), when its tail decoded.
     pub sound: Option<(u8, u32)>,
+    /// Optional ActionScript linkage identifier (when exported for ActionScript).
+    pub linkage: Option<String>,
 }
 
 /// Bounded little-endian reads.
@@ -189,13 +191,37 @@ pub fn folder_paths(folders: &[Folder]) -> HashMap<ItemId, String> {
     out
 }
 
-/// A library symbol's parent folder: its entry continues, after the label, item id and type
-/// byte at `after` (the type byte's offset + 1), with a string, `u32 1` and the identity block.
-pub fn symbol_parent(contents: &[u8], after: usize) -> Option<ItemId> {
+/// A library symbol's parent folder and optional ActionScript linkage identifier: its entry
+/// continues, after the label, item id and type byte at `after` (the type byte's offset + 1),
+/// with a string, `u32 1`, the identity block, and the common settings (`u32 0`, `u32 7`, `u8`,
+/// followed by the linkage identifier, class and URL strings).
+pub fn symbol_meta(contents: &[u8], after: usize) -> Option<(ItemId, Option<String>)> {
     let mut r = Reader { d: contents, at: after };
     r.skip_string()?;
     r.expect(1)?;
-    r.identity().map(|(parent, _)| parent)
+    let (parent, _) = r.identity()?;
+    let linkage = (|| {
+        let _flags = r.u32()?;
+        let _ver = r.u32()?;
+        r.u8()?;
+        let id_str = r.string()?;
+        let class_str = r.string()?;
+        let _url_str = r.string()?;
+        let chosen = if !id_str.trim().is_empty() {
+            id_str.trim().to_string()
+        } else if !class_str.trim().is_empty() {
+            class_str.trim().to_string()
+        } else {
+            return None;
+        };
+        Some(chosen)
+    })();
+    Some((parent, linkage))
+}
+
+/// A library symbol's parent folder.
+pub fn symbol_parent(contents: &[u8], after: usize) -> Option<ItemId> {
+    symbol_meta(contents, after).map(|(p, _)| p)
 }
 
 /// The bitmap and sound items, each found at its class tag (a `CMediaBits` / `CMediaSound`
@@ -220,7 +246,9 @@ pub fn media_items(contents: &[u8], has_stream: impl Fn(&str) -> bool) -> (Vec<M
         } else {
             None
         };
-        let referenced = contents.get(i - 1) == Some(&0x80);
+        // An MFC class reference has bit 15 set (0x8000 | index); in large libraries the index
+        // exceeds 255, so the high byte at `i - 1` is 0x81, 0x82, ... (any byte with bit 7 set).
+        let referenced = contents.get(i - 1).is_some_and(|&b| b & 0x80 != 0);
         if declared.is_none() && !referenced {
             i += 1;
             continue;
@@ -254,16 +282,23 @@ fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(
     r.u32()?; // its import time
     let (parent, _) = r.identity()?;
     let name = Reader { d: contents, at: name_at }.string()?;
-    let mut item = MediaItem { kind: declared, stream, name: name.chars().take(256).collect(), id, parent, sound: None };
+    let mut item = MediaItem { kind: declared, stream, name: name.chars().take(256).collect(), id, parent, sound: None, linkage: None };
     let identity_end = r.at;
     // The common settings, then the class's own.
     let tail = (|| {
-        r.expect(0)?;
-        r.expect(7)?;
+        r.u32()?;
+        let _flags = r.u32()?; // 7 (or 0x107 when exported for ActionScript)
         r.u8()?;
-        for _ in 0..3 {
-            r.skip_string()?;
-        }
+        let id_str = r.string()?;
+        let class_str = r.string()?;
+        r.skip_string()?; // URL
+        let linkage = if !id_str.trim().is_empty() {
+            Some(id_str.trim().to_string())
+        } else if !class_str.trim().is_empty() {
+            Some(class_str.trim().to_string())
+        } else {
+            None
+        };
         r.u8()?;
         r.expect(2)?;
         for _ in 0..2 {
@@ -276,21 +311,22 @@ fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(
         r.u8()?;
         r.skip_string()?;
         r.u8()?;
-        r.expect(1)?;
+        let _marker = r.u32()?; // 0 in Flash 8, 1 in later versions
         match r.u8()? {
-            0x03 => Some((MediaKind::Bitmap, None)),
+            0x03 => Some((MediaKind::Bitmap, None, linkage)),
             0x0A => {
                 let format = r.u8()?;
                 r.u8()?;
-                Some((MediaKind::Sound, Some((format, r.u32()?))))
+                Some((MediaKind::Sound, Some((format, r.u32()?)), linkage))
             }
             _ => None,
         }
     })();
     match tail {
-        Some((kind, sound)) if declared.is_none_or(|d| d == kind) => {
+        Some((kind, sound, linkage)) if declared.is_none_or(|d| d == kind) => {
             item.kind = Some(kind);
             item.sound = sound;
+            item.linkage = linkage;
             Some((item, r.at))
         }
         _ => Some((item, identity_end)),

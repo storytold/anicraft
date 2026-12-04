@@ -120,6 +120,15 @@ pub fn specs() -> Vec<CommandSpec> {
             mutates: false,
             run: export_html,
         },
+        CommandSpec {
+            id: "file.export_swf",
+            label: "Export Movie (SWF)…",
+            menu: "File/Export",
+            shortcut: None,
+            params: "{path (.swf), compress? (default true: zlib CWS; false: FWS), version? (default 10), use_network? (default false: local playback), external_as3? (default false: compile via user-installed mxmlc / ANICRAFT_AS3C), as3_compiler? (path; blocked over serve/mcp)} → a SWF v10+ movie (shapes, symbols, tweens, masks, filters, text, bitmaps, sound, and native AVM2 or external AS3; ADR 0135)",
+            mutates: false,
+            run: export_swf,
+        },
         CommandSpec { id: "edit.undo", label: "Undo", menu: "Edit", shortcut: Some("Ctrl+Z"), params: "{}", mutates: false, run: |s, _| s.undo() },
         CommandSpec { id: "edit.redo", label: "Redo", menu: "Edit", shortcut: Some("Ctrl+Y"), params: "{}", mutates: false, run: |s, _| s.redo() },
         CommandSpec {
@@ -1071,6 +1080,121 @@ fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// The movie as a SWF v10+ file (ADR 0135): shapes, symbols, tweens, masks, filters, text,
+/// bitmaps, sound, and native AVM2 or optional external AS3 compilation, written through `vfs`.
+/// Every downgraded or skipped feature is named in the result (AGENTS.md rule 15).
+fn export_swf(s: &mut Session, p: &Value) -> Result<Value> {
+    let path = PathBuf::from(str_req(p, "path")?);
+    let version = opt_u32(p, "version")?.unwrap_or(10).clamp(8, 255) as u8;
+    let use_network = opt_bool(p, "use_network")?.unwrap_or(false);
+    let external_as3 = opt_bool(p, "external_as3")?.unwrap_or(false);
+    let as3_compiler = opt_str(p, "as3_compiler")?;
+    let script_target = match opt_str(p, "script_target")? {
+        None | Some("auto") => anicraft_doc::publish::SwfScriptTarget::Auto,
+        Some("action_script3") | Some("as3") => anicraft_doc::publish::SwfScriptTarget::ActionScript3,
+        Some("action_script2") | Some("as2") => anicraft_doc::publish::SwfScriptTarget::ActionScript2,
+        Some(other) => return Err(EngineError::Param(format!("unknown script_target '{other}' (expected auto, action_script3 or action_script2)"))),
+    };
+    if external_as3 || as3_compiler.is_some() {
+        let origin = if crate::access::active() { anicraft_swf_as3c::Origin::Automation } else { anicraft_swf_as3c::Origin::Local };
+        let req = as3_compiler.map(std::ffi::OsStr::new);
+        // Enforce trust boundary upfront before building assets or touching temp dirs.
+        let _ = anicraft_swf_as3c::compiler_program(origin, req).map_err(|e| EngineError::Param(e.to_string()))?;
+        if crate::vfs::in_memory() {
+            return Err(EngineError::State("external AS3 compilation requires a local compiler and cannot run in a web browser".into()));
+        }
+        let asset_opts = anicraft_swf::ExportOptions {
+            compress: false,
+            version: version.max(10),
+            use_network,
+            script_target: anicraft_doc::publish::SwfScriptTarget::ActionScript3,
+            as2_files: Vec::new(),
+        };
+        let assets = anicraft_swf::export(&s.doc, &asset_opts).map_err(EngineError::Format)?;
+        let extracted = anicraft_swf_as3c::extract_document_as3(&s.doc).map_err(|e| EngineError::Format(e.to_string()))?;
+        let linkage = extracted.linkage_entries();
+        let symbol_classes: Vec<anicraft_swf_as3c::SymbolClassEntry> = assets
+            .symbol_classes
+            .iter()
+            .map(|(id, class)| anicraft_swf_as3c::SymbolClassEntry::new(*id, class.clone()))
+            .collect();
+        let swc = anicraft_swf_as3c::package_swc_with_linkage(&assets.swf, &linkage, &symbol_classes).map_err(|e| EngineError::Format(e.to_string()))?;
+        let sources = extracted.source_files().map_err(|e| EngineError::Format(e.to_string()))?;
+        let main_path = sources.first().map(|(p, _)| p.clone()).unwrap_or_else(|| PathBuf::from("MainTimeline.as"));
+        let compiled = anicraft_swf_as3c::compile(origin, req, &swc, &sources, &main_path, &[], version).map_err(|e| EngineError::Format(e.to_string()))?;
+        let diag_strings: Vec<String> = compiled
+            .diagnostics
+            .iter()
+            .map(|d| match (&d.file, d.line) {
+                (Some(f), Some(l)) => format!("{f}:{l}: {}", d.message),
+                _ => d.message.clone(),
+            })
+            .collect();
+        let Some(swf_bytes) = compiled.swf else {
+            return Err(EngineError::Format(format!("external AS3 compiler failed: {}", diag_strings.join("; "))));
+        };
+        crate::vfs::write(&path, &swf_bytes)?;
+        return Ok(json!({
+            "written": path.display().to_string(),
+            "bytes": swf_bytes.len(),
+            "frames": assets.report.frames,
+            "characters": assets.report.characters,
+            "mode": "external_as3",
+            "diagnostics": diag_strings,
+            "notes": assets.report.notes,
+        }));
+    }
+    let doc_path = s.path.as_deref().or_else(|| s.imported.as_ref().map(|i| i.source.as_path()));
+    let as2_files = collect_sibling_as2_files(doc_path);
+    let opts = anicraft_swf::ExportOptions { compress: opt_bool(p, "compress")?.unwrap_or(true), version, use_network, script_target, as2_files };
+    let out = anicraft_swf::export(&s.doc, &opts).map_err(EngineError::Format)?;
+    crate::vfs::write(&path, &out.swf)?;
+    Ok(json!({
+        "written": path.display().to_string(),
+        "bytes": out.report.bytes,
+        "frames": out.report.frames,
+        "characters": out.report.characters,
+        "scripts_compiled": out.report.scripts_compiled,
+        "scripts_unsupported": out.report.scripts_unsupported,
+        "report": out.report.notes.join(" "),
+        "notes": out.report.notes,
+    }))
+}
+
+/// Read up to 64 sibling `.as` files next to the document (honoring automation read roots).
+fn collect_sibling_as2_files(doc_path: Option<&std::path::Path>) -> Vec<(String, String)> {
+    const MAX_AS_FILES: usize = 64;
+    const MAX_AS_BYTES: usize = 256 * 1024;
+    if crate::vfs::in_memory() {
+        return Vec::new();
+    }
+    let Some(dir) = doc_path.and_then(std::path::Path::parent) else { return Vec::new() };
+    if crate::access::check(dir, crate::access::Access::Read).is_err() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let mut paths: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("as")))
+        .collect();
+    paths.sort();
+    let mut out = Vec::new();
+    for p in paths.into_iter().take(MAX_AS_FILES) {
+        if crate::access::check(&p, crate::access::Access::Read).is_err() {
+            continue;
+        }
+        if let Ok(bytes) = crate::vfs::read(&p)
+            && bytes.len() <= MAX_AS_BYTES
+            && let Ok(text) = String::from_utf8(bytes)
+            && let Some(name) = p.file_name().and_then(|n| n.to_str())
+        {
+            out.push((name.to_string(), text));
+        }
+    }
+    out
+}
+
 fn export_gif(s: &mut Session, p: &Value) -> Result<Value> {
     let path = PathBuf::from(str_req(p, "path")?);
     // The whole movie: every scene in order.
@@ -1133,6 +1257,50 @@ fn set_stage(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `file.export_swf` writes a valid CWS (or FWS) file and changes nothing (ADR 0135).
+    #[test]
+    fn export_swf_writes_a_valid_file() {
+        std::thread::spawn(|| {
+            crate::vfs::use_memory();
+            let mut s = Session::new(anicraft_doc::sample::demo());
+            let info = s.info();
+            let v = s.execute("file.export_swf", &json!({"path": "movie.swf"})).unwrap();
+            assert_eq!(v["written"], "movie.swf");
+            assert!(v["bytes"].as_u64().unwrap() > 8);
+            assert!(v["characters"].as_u64().unwrap() > 0);
+            let data = crate::vfs::read(std::path::Path::new("movie.swf")).unwrap();
+            assert_eq!(&data[0..3], b"CWS");
+            assert_eq!(s.info(), info, "exporting changes nothing");
+            // Uncompressed.
+            s.execute("file.export_swf", &json!({"path": "movie2.swf", "compress": false})).unwrap();
+            let data = crate::vfs::read(std::path::Path::new("movie2.swf")).unwrap();
+            assert_eq!(&data[0..3], b"FWS");
+            // Native AS3 compilation via file.export_swf.
+            s.execute("script.set", &json!({"text": "stop(); trace(\"ok\");"})).unwrap();
+            let v = s.execute("file.export_swf", &json!({"path": "movie3.swf"})).unwrap();
+            assert_eq!(v["scripts_compiled"], 1);
+            assert_eq!(v["scripts_unsupported"], 0);
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// Under automation confinement (`serve`/`mcp`), a caller-chosen `as3_compiler` path is refused.
+    #[test]
+    fn export_swf_refuses_caller_compiler_under_automation() {
+        let dir = std::env::temp_dir().join(format!("anicraft-swf-auto-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let roots = std::sync::Arc::new(crate::access::Roots::new(std::slice::from_ref(&dir), Some(&dir)).unwrap());
+        let out_path = dir.join("movie.swf");
+        let err = {
+            let _guard = crate::access::confine(roots);
+            let mut s = Session::new(anicraft_doc::sample::demo());
+            s.execute("file.export_swf", &json!({"path": out_path.to_string_lossy(), "external_as3": true, "as3_compiler": "/bin/sh"}))
+        };
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(err.is_err(), "automation must refuse caller-chosen as3_compiler");
+    }
 
     /// #504: one SVG per movie frame, each the same as Export Frame as SVG gives.
     #[test]

@@ -101,6 +101,8 @@ pub struct LibraryItem {
     pub kind: u8,
     /// The folder it sits in, when its entry says (`library::ROOT`: the library's root).
     pub parent: Option<ItemId>,
+    /// Optional ActionScript linkage identifier (`Export for ActionScript`).
+    pub linkage: Option<String>,
 }
 
 /// What the mapping needs while it builds timelines.
@@ -218,7 +220,11 @@ pub(crate) fn import_limited(data: &[u8], max_converted: usize, max_edges: usize
             1 => SymbolKind::Button,
             _ => SymbolKind::MovieClip,
         };
-        doc.library.push(Arc::new(Symbol { id, name: item.label.clone(), kind, linkage: None, scale_grid: None, scale_grid_kept: None, timeline }));
+        let linkage = item.linkage.as_ref().map(|class| anicraft_doc::Linkage {
+            class: class.clone(),
+            base: String::new(),
+        });
+        doc.library.push(Arc::new(Symbol { id, name: item.label.clone(), kind, linkage, scale_grid: None, scale_grid_kept: None, timeline }));
         place_in_folder(&mut doc, &folders, item.parent, DocItem::Symbol(id));
         report.keep("library symbols");
     }
@@ -353,6 +359,7 @@ fn media(file: &Compound, contents: &[u8], folders: &HashMap<ItemId, String>, do
                 match sound {
                     Ok(mut s) => {
                         s.id = SoundId(doc.alloc_id());
+                        s.linkage.clone_from(&item.linkage);
                         sounds.insert(item.id, s.id);
                         place_in_folder(doc, folders, Some(item.parent), DocItem::Sound(s.id));
                         doc.sounds.push(Arc::new(s));
@@ -824,11 +831,6 @@ fn instance(inst: &archive::InstanceRec, ctx: &mut Ctx) -> Option<Element> {
     } else if inst.track_as_menu {
         ctx.report.skip("button track-as-menu settings (left out)");
     }
-    // Older documents put handlers (`on (release) { … }`) on instances; only frame scripts
-    // have a place yet (as in the XFL importer).
-    if !inst.script.trim().is_empty() {
-        ctx.report.skip("scripts on instances (left out; frame scripts are kept)");
-    }
     let m = inst.matrix;
     // The stored point is the transformation point placed by the matrix: back into the
     // instance's own space. Kept only when the artist moved it off the registration point.
@@ -841,6 +843,10 @@ fn instance(inst: &archive::InstanceRec, ctx: &mut Ctx) -> Option<Element> {
         color: color_effect(&inst.color),
         kind: ElementKind::Symbol { symbol, loop_mode, first_frame: u32::from(inst.first_frame).min(MAX_FRAME), blend, filters: Vec::new(), events: Vec::new(), pivot },
     };
+    if !inst.script.trim().is_empty() {
+        ctx.doc.set_instance_script(e.id, inst.script.clone());
+        ctx.report.keep("scripts on instances");
+    }
     let name = inst.name.trim();
     if !name.is_empty() {
         if anicraft_doc::actions::valid_instance_name(name) {
@@ -1002,6 +1008,29 @@ fn pages(contents: &[u8]) -> Result<Vec<Page>, ImportError> {
         // On from where the label ends as stored (its UTF-16 units, not its UTF-8 length).
         from = name_end + after_name + end;
     }
+    // Subsequent scenes in a multi-scene legacy .fla reference the CDocumentPage class by its
+    // MFC class tag (`01 80 17` + stream name `"Page <n>"` / `"P <n> …"` + `ff fe ff` label).
+    if !out.is_empty() {
+        let mut seen: std::collections::HashSet<String> = out.iter().map(|p| p.stream.clone()).collect();
+        let mut i = from;
+        while i + STREAM_NAME_PREFIX.len() + 2 <= contents.len() {
+            if contents.get(i..i + 2) == Some(&STREAM_NAME_PREFIX[..])
+                && contents.get(i + 2) == Some(&0x17)
+                && let Some((stream, after)) = marked_string(contents, i + 2, 0x17)
+                && (stream.starts_with("Page ") || stream.starts_with("P "))
+                && !seen.contains(&stream)
+            {
+                let to = (after + 64).min(contents.len());
+                if let Some((label, end)) = (after..to).find_map(|j| after_marker(contents, j)) {
+                    seen.insert(stream.clone());
+                    out.push(Page { stream, label });
+                    i = end;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
     Ok(out)
 }
 
@@ -1037,8 +1066,11 @@ pub fn library_items(contents: &[u8]) -> Vec<LibraryItem> {
                         if let (Some(id), Some(kind)) = (id, kind)
                             && (name.starts_with("S ") || name.starts_with("Symbol "))
                         {
-                            let parent = library::symbol_parent(contents, end + 5);
-                            out.push(LibraryItem { stream: name, label, id, kind, parent });
+                            let (parent, linkage) = match library::symbol_meta(contents, end + 5) {
+                                Some((p, l)) => (Some(p), l),
+                                None => (None, None),
+                            };
+                            out.push(LibraryItem { stream: name, label, id, kind, parent, linkage });
                         }
                         break;
                     }
