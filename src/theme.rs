@@ -783,7 +783,14 @@ fn restyle(ctx: &egui::Context, t: Tokens) {
     v.faint_bg_color = t.panel_alt;
     v.override_text_color = Some(t.text);
     v.selection.bg_fill = t.accent_dim;
-    v.selection.stroke = Stroke::new(2.0, t.accent);
+    // Selected text (and, on Windows, IME preedit composition text) is drawn in
+    // `selection.stroke.color` over `selection.bg_fill`, and a focused `TextEdit` uses the same
+    // stroke for its outline (#765): `t.text` meets >= 4.5:1 on both `t.accent_dim` and `t.field`
+    // in every built-in and user palette.
+    v.selection.stroke = Stroke::new(2.0, t.text);
+    v.text_cursor.stroke = Stroke::new(2.0, t.text);
+    v.ime_composition.active_underline_stroke = Stroke::new(2.0, t.text);
+    v.ime_composition.inactive_underline_stroke = Stroke::new(1.0, t.text_dim);
     v.hyperlink_color = t.accent_text;
     v.window_stroke = Stroke::new(1.0, t.border);
     v.window_shadow = depth(10, 28, t.window_shadow);
