@@ -290,6 +290,9 @@ fn settings_window(app: &mut App, ctx: &egui::Context) {
 
 fn settings(app: &mut App, ui: &mut egui::Ui) {
     presets_row(app, ui);
+    form_row(ui, FORM_LABEL_DIALOG, tr!("Script language"), |ui| {
+        crate::actions_panel::language_picker(app, ui, "pub_doclang", tr!("Script language"));
+    });
     ui.separator();
     ui.horizontal_top(|ui| {
         // The formats, each with its switch; clicking a name shows its options.

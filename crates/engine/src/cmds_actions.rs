@@ -18,8 +18,8 @@ pub fn specs() -> Vec<CommandSpec> {
     let c = |id, label, menu, shortcut, params, mutates, run| CommandSpec { id, label, menu, shortcut, params, mutates, run };
     vec![
         c("control.test_movie", "Test Movie", "Control", Some("Ctrl+Enter"), "{frames?: steps to play (default 10 s of frames, at most 10,000), events?: [{tick, type: move|down|up|click|leave, x, y} or {tick, type: key_down|key_up|key, key: code|letter|LEFT…}], seed?: Math.random()'s seed (default 0)} plays the movie with its actions and frame scripts from the first frame; returns the output, the sounds it started ({tick, sound, name, sync, gain}; buttons' as the pointer changes their state) and where it ended (the app opens the Test Movie window)", false, test_movie as crate::RunFn),
-        c("actions.set", "Set Actions", "", None, "{actions: [{op: stop|play|goto_and_play|goto_and_stop|next_frame|prev_frame|next_scene|prev_scene|trace|set_property, target?, frame?, scene?, message?, property?, value?}] | plugin: id, entry?, symbol?: id (a movie clip's timeline), layer?, frame?} sets what the keyframe at the frame runs; or {element, event: click|press|release|over|out, actions} (or event: change on an input text field: what it does when the viewer changes its text, ADR 0107) sets an instance's event handler. An empty list clears it", true, set),
-        c("actions.clear", "Clear Actions", "", None, "{symbol?, layer?, frame?} clears the keyframe's actions; {element, event?} clears an instance's handlers (one event, or all)", true, clear),
+        c("actions.set", "Set Actions", "", None, "{actions: [{op: stop|play|goto_and_play|goto_and_stop|next_frame|prev_frame|next_scene|prev_scene|trace|set_property, target?, frame?, scene?, message?, property?, value?}] | plugin: id, entry?, symbol?: id (a movie clip's timeline), scene?, layer?, frame?} sets what the keyframe at the frame runs; or {element, event: click|press|release|over|out, actions} (or event: change on an input text field: what it does when the viewer changes its text, ADR 0107) sets an instance's event handler. An empty list clears it", true, set),
+        c("actions.clear", "Clear Actions", "", None, "{symbol?, scene?, layer?, frame?} clears the keyframe's actions; {element, event?} clears an instance's handlers (one event, or all)", true, clear),
         c("actions.list", "List Actions", "", None, "{} every keyframe with actions or a frame script and every instance with event handlers, in every scene and symbol", false, list),
         c("instance.set_name", "Instance Name", "", None, "{element?: id (default: the selected instance), name: letters, digits, _ or $, not starting with a digit; \"\" clears} names a movie clip or button instance, or a dynamic or input text field, for actions and scripts", true, set_name),
     ]
@@ -34,10 +34,14 @@ pub(crate) enum Scope {
     Keeps,
 }
 
-/// A timeline commands address: a scene's (the one being edited) or a library symbol's.
-fn timeline_mut(s: &mut Session, symbol: Option<SymbolId>, scope: Scope) -> Result<&mut Timeline> {
+/// A timeline commands address: a scene's (the one being edited, or another named with
+/// `scene` for a pinned script) or a library symbol's.
+fn timeline_mut(s: &mut Session, symbol: Option<SymbolId>, scene: Option<usize>, scope: Scope) -> Result<&mut Timeline> {
     match symbol {
-        None => crate::editing::edited_mut(&mut s.doc, s.scene, &s.editing),
+        None => match scene {
+            Some(i) => Ok(s.doc.timeline_mut(i)),
+            None => crate::editing::edited_mut(&mut s.doc, s.scene, &s.editing),
+        },
         Some(id) => {
             let sym = s.doc.library.iter_mut().find(|x| x.id == id).ok_or_else(|| EngineError::State(format!("no symbol with id {}", id.0)))?;
             if scope == Scope::Runs && sym.kind != SymbolKind::MovieClip {
@@ -53,21 +57,26 @@ fn keyframe_at<'a>(s: &'a mut Session, p: &Value) -> Result<(LayerId, &'a mut Ke
     keyframe_in(s, p, Scope::Runs)
 }
 
-/// The keyframe covering `{symbol?, layer?, frame?}`: on the active layer at the playhead by
-/// default, or a symbol's first layer at its first frame.
+/// The keyframe covering `{scene?, symbol?, layer?, frame?}`: on the active layer at the
+/// playhead by default, or a symbol's (or another scene's) first layer at its first frame.
+/// `scene` names a scene's main timeline even while a symbol is open (a pinned script there).
 pub(crate) fn keyframe_in<'a>(s: &'a mut Session, p: &Value, scope: Scope) -> Result<(LayerId, &'a mut Keyframe)> {
     let symbol = opt_u64(p, "symbol")?.map(SymbolId);
-    let frame = opt_u32(p, "frame")?.unwrap_or(if symbol.is_some() { 0 } else { s.frame });
+    let scene = match opt_u64(p, "scene")? {
+        Some(i) => Some(usize::try_from(i).ok().filter(|i| *i < s.doc.scenes.len()).ok_or_else(|| EngineError::State(format!("there is no scene {i}")))?),
+        None => None,
+    };
+    let frame = opt_u32(p, "frame")?.unwrap_or(if symbol.is_some() || scene.is_some() { 0 } else { s.frame });
     if frame > crate::MAX_FRAME {
         return Err(EngineError::Param(format!("param 'frame' must be at most {}", crate::MAX_FRAME)));
     }
     let active = s.layer;
     let layer_param = opt_u64(p, "layer")?.map(LayerId);
-    let tl = timeline_mut(s, symbol, scope)?;
-    let lid = match (layer_param, symbol) {
-        (Some(l), _) => l,
-        (None, None) => active,
-        (None, Some(_)) => tl.layers.iter().find(|l| l.kind != LayerKind::Folder).map(|l| l.id).ok_or_else(|| EngineError::State("the symbol has no layers".into()))?,
+    let tl = timeline_mut(s, symbol, scene, scope)?;
+    let lid = match (layer_param, symbol, scene) {
+        (Some(l), ..) => l,
+        (None, None, None) => active,
+        (None, ..) => tl.layers.iter().find(|l| l.kind != LayerKind::Folder).map(|l| l.id).ok_or_else(|| EngineError::State("the timeline has no layers".into()))?,
     };
     let layer = tl.layer_mut(lid).ok_or_else(|| EngineError::State(format!("no layer with id {}", lid.0)))?;
     if layer.kind == LayerKind::Folder || (scope == Scope::Runs && layer.kind == LayerKind::Guide) {

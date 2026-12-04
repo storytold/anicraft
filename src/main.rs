@@ -31,6 +31,7 @@ mod brush_panel;
 mod brushtool;
 #[cfg(not(target_arch = "wasm32"))]
 mod build_flavor;
+mod code_editor;
 mod colour;
 mod colour_panel;
 mod envelope;
@@ -60,6 +61,8 @@ mod gpu_stage;
 mod gpu_watch;
 mod gradient_tool;
 mod icons;
+mod frame_actions;
+mod instance_events;
 mod keymap;
 #[cfg(not(target_arch = "wasm32"))]
 mod launch_profile;
@@ -101,6 +104,7 @@ mod agents;
 mod rich_edit;
 mod rulers;
 mod scale_grid;
+mod script_navigator;
 mod shape_envelope;
 mod shape_distort;
 mod primitives;
@@ -774,6 +778,10 @@ mod layer_ui_tests;
 mod video_import_tests;
 #[cfg(test)]
 mod parenting_ui_tests;
+#[cfg(test)]
+mod script_navigator_tests;
+#[cfg(test)]
+mod actions_panel_tests;
 #[cfg(test)]
 mod tilt_ui_tests;
 #[cfg(test)]

@@ -95,6 +95,10 @@ A theme only needs the colours it changes. This one is complete:
   clear. Leave it out for plain outline icons.
 * **`accent_end`** turns the thin accent bars (beside panel titles, under the active tab) into a
   gradient from `accent` to this colour. Leave it out for a flat bar.
+* **`code_keyword`, `code_builtin`, `code_string`, `code_comment` and `code_number`** colour the
+  script editor's ActionScript: reserved words, built-in names, strings, comments and numbers.
+  Everything else in a script stays in `text`. Leave them out to keep your base theme's colours;
+  if one is hard to read on `field`, the theme still applies and the check reports it.
 
 **A theme that would be hard to read is not used.** AniCraft measures the contrast of each pair
 of colours it draws together. Text needs 4.5:1 against what it sits on, and icons and the focus

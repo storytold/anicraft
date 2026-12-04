@@ -1628,6 +1628,17 @@ fn media_that_does_not_decode_is_reported_by_name_and_its_uses_are_counted() {
 }
 
 #[test]
+fn the_documents_script_language_is_kept_when_no_keyframe_has_a_script() {
+    // #714: the language was only stamped on frame scripts, so a file without any came in as
+    // ActionScript 3.0 and the next script typed into it was in the wrong language.
+    let bytes = write(&[("Contents", media_contents()), ("P 1 1", one_frame_stream(&rectangle_body())), ("Symbol 9", one_frame_stream(&rectangle_body()))]);
+    let (doc, _) = super::doc::import(&bytes).expect("opens");
+    let scripts = doc.timelines().flat_map(|tl| tl.layers.iter()).flat_map(|l| l.keyframes.iter()).filter(|k| k.script.as_ref().is_some_and(|s| s.source().is_some())).count();
+    assert_eq!(scripts, 0, "the file holds no frame script");
+    assert_eq!(doc.script_language, anicraft_doc::Language::ActionScript1or2, "its publish setting says ActionScript 2");
+}
+
+#[test]
 fn a_document_with_media_cut_short_or_damaged_anywhere_never_panics() {
     let page = media_page();
     let contents = media_contents();
