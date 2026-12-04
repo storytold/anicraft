@@ -958,6 +958,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Tool::Select | Tool::Transform if !panning && hint_at(p).is_none() => {
                     app.bone_sel = None;
                     app.run("element.pick", json!({"x": sp.x, "y": sp.y, "add": shift}));
+                    if app.tool == Tool::Select && !shift {
+                        pieces_hint(app);
+                    }
                 }
                 // Nothing (freehand), a polygon's corner, or the Magic Wand (ADR 0142).
                 Tool::Lasso if !panning => crate::lasso::click(app, to_v(sp), xf, shift, multi),
@@ -1870,6 +1873,27 @@ fn select_press(app: &mut App, sp: Pos2, shift: bool, corner: bool, copy: bool, 
             Drag::SnapMove { start: sp, applied: egui::Vec2::ZERO }
         }
         None => Drag::Marquee { start: sp, cur: sp },
+    }
+}
+
+/// The first time a click with the Selection tool takes one piece of raw artwork that has others
+/// joined to it (a fill and its outline, or one side of a rectangle's outline), the status bar
+/// says they are separate pieces and that a double-click takes them all (#343, P-017). Once: a
+/// preference remembers that it was said.
+fn pieces_hint(app: &mut App) {
+    if app.prefs.pieces_hint_shown {
+        return;
+    }
+    let picked = app.s.selected_elements();
+    let [(layer, el)] = picked.as_slice() else { return };
+    if app.s.connected_pieces(*layer, el.id).len() < 2 {
+        return;
+    }
+    app.status_ok(tr!("Selected one piece: a fill and its outline, and lines that meet, are separate pieces. Double-click to select the pieces joined to it"));
+    app.prefs.pieces_hint_shown = true;
+    // A failed save shows its error in place of the hint: a later click may say it again.
+    if !app.save_prefs() {
+        app.prefs.pieces_hint_shown = false;
     }
 }
 
@@ -6079,6 +6103,41 @@ mod pointer_tests {
         let origin = app.stage_cache.canvas.center() + app.view.pan - size * app.view.zoom * 0.5;
         let zoom = app.view.zoom;
         (app, ctx, move |x, y| origin + vec2(x, y) * zoom)
+    }
+
+    /// #343 (P-017): the first click that takes one piece of raw artwork with others joined to it
+    /// says in the status bar that a double-click takes them all; later clicks don't say it again,
+    /// and a click on artwork that is one piece never says it.
+    #[test]
+    fn the_first_click_on_one_raw_piece_says_a_double_click_takes_the_rest() {
+        let (mut app, ctx, at) = scene();
+        let mut t = 1.0;
+        // A click, well apart from the one before so it is never a double-click.
+        let mut click = |app: &mut App, p: Pos2| {
+            t += 2.0;
+            run_frame(&ctx, app, t, vec![Event::PointerMoved(p)]);
+            run_frame(&ctx, app, t + 0.05, vec![button(p, true)]);
+            run_frame(&ctx, app, t + 0.1, vec![button(p, false)]);
+            run_frame(&ctx, app, t + 0.15, Vec::new());
+        };
+        let said = |app: &App| app.status.as_ref().is_some_and(|s| s.text.contains("Double-click"));
+        assert!(!app.prefs.pieces_hint_shown);
+        // A drawing object is one piece: no hint.
+        app.run("draw.rect", json!({"x": 400, "y": 300, "w": 60, "h": 40, "fill": "#00ff00", "stroke": "#000000", "stroke_width": 3, "object": true}));
+        app.run("edit.deselect", json!({}));
+        app.status = None;
+        click(&mut app, at(430.0, 320.0));
+        assert_eq!(app.s.selection.len(), 1, "the object is selected");
+        assert!(!said(&app) && !app.prefs.pieces_hint_shown, "one piece: nothing to say");
+        // The raw rectangle's fill alone: the hint, once.
+        click(&mut app, at(200.0, 160.0));
+        assert_eq!(app.s.selection.len(), 1, "a click takes the fill alone");
+        assert!(said(&app), "the hint: {:?}", app.status.as_ref().map(|s| &s.text));
+        assert!(app.prefs.pieces_hint_shown);
+        app.status = None;
+        app.run("edit.deselect", json!({}));
+        click(&mut app, at(200.0, 160.0));
+        assert!(!said(&app), "said once only");
     }
 
     /// #194: with Free Transform, just outside a corner of the box the pointer is the app's own

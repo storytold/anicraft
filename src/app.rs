@@ -1428,12 +1428,15 @@ impl App {
         keys
     }
 
-    pub fn save_prefs(&mut self) {
+    /// Saves the preferences; false when that failed (the status bar then says why).
+    pub fn save_prefs(&mut self) -> bool {
         if self.shot.is_none()
             && let Err(e) = self.prefs.save()
         {
             self.status_err(tr!("Could not save preferences: {e}", e = e));
+            return false;
         }
+        true
     }
 
     pub fn set_prefs(&mut self, ctx: &egui::Context, p: prefs::Prefs) {

@@ -96,7 +96,8 @@ With the **Selection** tool (**V**) on merged drawing:
 * **Click** a fill or one stretch of line to select just that. Selected parts show a dot
   pattern rather than a box.
 * **Double-click** a line to select every line joined to it, or a fill to select the fill and
-  its outline.
+  its outline. The first time a click takes one piece that has others joined to it,
+  the status bar says so.
 * **Drag a marquee** to select the parts of fills and lines under it, cut at the marquee's
   edges, plus any objects it touches (symbol instances, groups, drawing objects, text and
   bitmaps are taken whole). **Shift** adds more. If you click away without
