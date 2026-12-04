@@ -208,7 +208,7 @@ To export a **video**:
 3. Pick a name ending in `.webm` (the default, royalty-free) or `.mp4`. The video includes
    your movie's sound.
 
-For full-colour animation with real transparency, which GIF can't do, use **Export Animated
+For full-colour animation with soft transparency, which GIF can't do, use **Export Animated
 PNG…** or **Export Animated WebP…** in the same menu. To set up several formats at once and
 write them all with one key, use **File › Publish Settings…** and **File › Publish**
 (**Shift+F12**). See [Exporting and publishing](exporting-and-publish.md).

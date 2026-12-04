@@ -80,7 +80,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Animated GIF…",
             menu: "File/Export",
             shortcut: None,
-            params: "{path, from?, to? (movie frames: every scene in order), scale?, loop?, confirm?}",
+            params: "{path, from?, to? (movie frames: every scene in order), scale?, loop?, background? (default true: the stage colour; false: transparent, with hard edges), confirm?}",
             mutates: false,
             run: export_gif,
         },
@@ -1071,6 +1071,19 @@ fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// A GIF pixel is clear or opaque (#536): a pixel at least half covered keeps its colour and
+/// becomes opaque, the rest becomes clear, so a soft edge is cut at its middle instead of
+/// growing a rim of faint pixels drawn at full strength.
+fn gif_alpha_cut(rgba: &mut [u8]) {
+    for px in rgba.as_chunks_mut::<4>().0 {
+        if px[3] < 128 {
+            *px = [0, 0, 0, 0];
+        } else {
+            px[3] = 255;
+        }
+    }
+}
+
 fn export_gif(s: &mut Session, p: &Value) -> Result<Value> {
     let path = PathBuf::from(str_req(p, "path")?);
     // The whole movie: every scene in order.
@@ -1082,7 +1095,11 @@ fn export_gif(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let scale = scale_param(p)?;
     let looping = opt_bool(p, "loop")?.unwrap_or(true);
-    let view = View::stage(&s.doc, scale);
+    let background = opt_bool(p, "background")?.unwrap_or(true);
+    let mut view = View::stage(&s.doc, scale);
+    if !background {
+        view.background = None;
+    }
     let (w, h) = (u16::try_from(view.width), u16::try_from(view.height));
     let (Ok(w), Ok(h)) = (w, h) else { return Err(EngineError::Param("GIF frames are limited to 65535 px per side".into())) };
     let n = (to - from + 1) as u64;
@@ -1099,7 +1116,10 @@ fn export_gif(s: &mut Session, p: &Value) -> Result<Value> {
         .zip(delays.into_par_iter())
         .map(|(f, delay)| {
             let (pm, _) = render(&cut.evaluate(doc, f), &view)?;
-            let rgba = pm.to_rgba8();
+            let mut rgba = pm.to_rgba8();
+            if !background {
+                gif_alpha_cut(&mut rgba);
+            }
             let frame = craft_gif::write::prepare_frame(u32::from(w), u32::from(h), rgba, 10)
                 .map_err(|e| EngineError::Format(e.to_string()))?;
             crate::publish::tick(job, 1)?;
@@ -1108,7 +1128,9 @@ fn export_gif(s: &mut Session, p: &Value) -> Result<Value> {
         .collect::<Result<Vec<_>>>()?;
     let mut bytes = Vec::new();
     {
-        let opts = craft_gif::write::Options { loop_forever: looping, ..Default::default() };
+        // A transparent frame clears the one before it, which would otherwise show through.
+        let disposal = if background { craft_gif::write::Disposal::Keep } else { craft_gif::write::Disposal::Background };
+        let opts = craft_gif::write::Options { loop_forever: looping, disposal, ..Default::default() };
         let mut enc = craft_gif::write::AnimationWriter::new(&mut bytes, u32::from(w), u32::from(h), opts)
             .map_err(|e| EngineError::Format(e.to_string()))?;
         for (fr, delay) in frames {
