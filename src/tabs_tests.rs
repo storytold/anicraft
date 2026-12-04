@@ -570,3 +570,233 @@ fn switching_cost() {
     times.sort_by(f64::total_cmp);
     eprintln!("switch: median {:.1} µs, p95 {:.1} µs, max {:.1} µs", times[150], times[285], times[299]);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+struct IsolatedProfile {
+    root: PathBuf,
+    config: PathBuf,
+    docs: PathBuf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl IsolatedProfile {
+    fn new(label: &str) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("anicraft-session-{label}-{}-{id}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let config = root.join("config");
+        let docs = root.join("docs");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::create_dir_all(&docs).unwrap();
+        crate::platform::set_config_dir_for_tests(Some(config.clone()));
+        Self { root, config, docs }
+    }
+
+    fn save_doc(&self, name: &str, width: u32) -> PathBuf {
+        let path = self.docs.join(name);
+        let mut doc = Document::default();
+        doc.stage.width = width;
+        anicraft_engine::format::save(&doc, &path).unwrap();
+        path
+    }
+
+    fn launch_app(&self, session: Session, shot: Option<PathBuf>) -> (egui::Context, App) {
+        let ctx = egui::Context::default();
+        let app = App::with_context(&ctx, session, shot);
+        (ctx, app)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Drop for IsolatedProfile {
+    fn drop(&mut self) {
+        crate::platform::set_config_dir_for_tests(None);
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn remembered_session_skips_untitled_tabs_and_follows_open_save_switch_and_close() {
+    let profile = IsolatedProfile::new("track");
+    let doc_c = profile.save_doc("c.anicraft", 900);
+    let (ctx, mut app) = profile.launch_app(Session::new(anicraft_engine::doc::sample::demo()), None);
+
+    // Untitled tabs are never recorded.
+    app.request("file.new", json!({"width": 640, "height": 480}));
+    assert!(app.prefs.last_session.is_empty());
+
+    // Saving an untitled tab adds it; a second untitled tab stays skipped.
+    let doc_a = profile.docs.join("a.anicraft");
+    app.request("file.save_as", json!({"path": doc_a.display().to_string()}));
+    assert_eq!(app.prefs.last_session.paths, vec![doc_a.clone()]);
+    assert_eq!(app.prefs.last_session.active, Some(0));
+
+    app.request("file.new", json!({"width": 700, "height": 500}));
+    assert_eq!(app.prefs.last_session.paths, vec![doc_a.clone()], "untitled tab skipped");
+    assert_eq!(app.prefs.last_session.active, None, "active tab is untitled");
+
+    // Opening a saved file and saving another adds both in tab order.
+    app.request("file.new", json!({"width": 800, "height": 600}));
+    let doc_b = profile.docs.join("b.anicraft");
+    app.request("file.save_as", json!({"path": doc_b.display().to_string()}));
+    app.request("file.open", json!({"path": doc_c.display().to_string()}));
+    assert_eq!(app.prefs.last_session.paths, vec![doc_a.clone(), doc_b.clone(), doc_c.clone()]);
+    assert_eq!(app.prefs.last_session.active, Some(2));
+
+    // Switching tabs updates the remembered active index and persists to the isolated profile.
+    assert!(activate(&mut app, 0));
+    assert_eq!(app.prefs.last_session.active, Some(0));
+    let on_disk = crate::prefs::Prefs::load();
+    assert_eq!(on_disk.last_session, app.prefs.last_session);
+
+    // Ordinary frames do not rewrite prefs.json when the remembered session did not change.
+    settle(&ctx, &mut app);
+    let prefs_file = profile.config.join("prefs.json");
+    assert!(prefs_file.exists());
+    std::fs::remove_file(&prefs_file).unwrap();
+    settle(&ctx, &mut app);
+    assert!(!prefs_file.exists(), "prefs must not be rewritten per frame when unchanged");
+
+    // Closing a saved tab removes it from the remembered list and writes prefs.json.
+    let b_id = infos(&app).into_iter().find(|t| t.path.as_deref() == Some(doc_b.as_path())).unwrap().id;
+    close(&mut app, vec![b_id]);
+    settle(&ctx, &mut app);
+    assert_eq!(app.prefs.last_session.paths, vec![doc_a.clone(), doc_c.clone()]);
+    assert_eq!(app.prefs.last_session.active, Some(0));
+    assert!(prefs_file.exists());
+    assert_eq!(crate::prefs::Prefs::load().last_session, app.prefs.last_session);
+
+    // Reordering tabs updates the remembered order.
+    let last = app.tabs.len() - 1;
+    move_tab(&mut app, 0, last);
+    assert_eq!(app.prefs.last_session.paths, vec![doc_c, doc_a]);
+    assert_eq!(app.prefs.last_session.active, Some(1));
+
+    // Cleanly finish autosave threads before the temp profile drops.
+    finish_all(&mut app, true);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn reopen_on_launch_opens_remembered_documents_in_order_and_activates_right_one() {
+    let profile = IsolatedProfile::new("reopen");
+    let doc_a = profile.save_doc("first.anicraft", 640);
+    let doc_b = profile.save_doc("second.anicraft", 800);
+    let doc_c = profile.save_doc("third.anicraft", 1024);
+
+    let prefs = crate::prefs::Prefs {
+        reopen_last_session: true,
+        last_session: crate::prefs::SessionDocs { paths: vec![doc_a.clone(), doc_b.clone(), doc_c.clone()], active: Some(1) },
+        ..Default::default()
+    };
+    prefs.save().unwrap();
+
+    let (_ctx, mut app) = profile.launch_app(Session::new(anicraft_engine::doc::sample::demo()), None);
+    let report = reopen_on_launch(&mut app, false, false);
+    assert_eq!(report.opened, 3);
+    assert!(report.skipped.is_empty());
+    let opened_paths: Vec<Option<PathBuf>> = infos(&app).into_iter().map(|t| t.path).collect();
+    assert_eq!(opened_paths, vec![Some(doc_a.clone()), Some(doc_b.clone()), Some(doc_c.clone())]);
+    assert_eq!(app.tabs.active(), 1, "the previously active document is shown");
+    assert_eq!(app.s.doc.stage.width, 800);
+
+    // Calling reopen again skips already-open paths so nothing opens twice.
+    assert!(activate(&mut app, 0));
+    let mut prefs_again = app.prefs.clone();
+    prefs_again.last_session = crate::prefs::SessionDocs { paths: vec![doc_a, doc_b, doc_c], active: Some(2) };
+    app.prefs = prefs_again;
+    let again = reopen_on_launch(&mut app, false, false);
+    assert_eq!(again.opened, 3);
+    assert_eq!(app.tabs.len(), 3, "already-open paths are never opened twice");
+    assert_eq!(app.tabs.active(), 2);
+
+    finish_all(&mut app, true);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn reopen_on_launch_skips_missing_and_unreadable_files_with_non_blocking_notice() {
+    let profile = IsolatedProfile::new("missing");
+    let doc_a = profile.save_doc("good-a.anicraft", 640);
+    let doc_c = profile.save_doc("good-c.anicraft", 960);
+    let missing = profile.docs.join("gone.anicraft");
+    let corrupt = profile.docs.join("corrupt.anicraft");
+    std::fs::write(&corrupt, b"not valid json or anicraft data").unwrap();
+
+    let prefs = crate::prefs::Prefs {
+        reopen_last_session: true,
+        last_session: crate::prefs::SessionDocs { paths: vec![doc_a.clone(), missing, corrupt, doc_c.clone()], active: Some(3) },
+        ..Default::default()
+    };
+    prefs.save().unwrap();
+
+    let (_ctx, mut app) = profile.launch_app(Session::new(anicraft_engine::doc::sample::demo()), None);
+    let report = reopen_on_launch(&mut app, false, false);
+    assert_eq!(report.opened, 2);
+    assert_eq!(report.skipped.len(), 2);
+    let opened_paths: Vec<Option<PathBuf>> = infos(&app).into_iter().map(|t| t.path).collect();
+    assert_eq!(opened_paths, vec![Some(doc_a.clone()), Some(doc_c.clone())]);
+    assert_eq!(app.tabs.active(), 1, "active tab still lands on the remembered saved document");
+    assert!(!app.modal_open(), "skipped files report through the non-blocking status bar");
+    assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("gone.anicraft") && s.text.contains("corrupt.anicraft")));
+    assert_eq!(app.prefs.last_session.paths, vec![doc_a, doc_c]);
+    assert_eq!(app.prefs.last_session.active, Some(1));
+
+    finish_all(&mut app, true);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn reopen_on_launch_is_skipped_when_disabled_or_cli_file_or_automation_or_screenshot() {
+    let profile = IsolatedProfile::new("guards");
+    let doc_a = profile.save_doc("saved-a.anicraft", 640);
+    let doc_b = profile.save_doc("saved-b.anicraft", 800);
+    let cli_doc = profile.save_doc("cli.anicraft", 1200);
+
+    // Preference OFF (default): nothing reopens.
+    let off = crate::prefs::Prefs {
+        reopen_last_session: false,
+        last_session: crate::prefs::SessionDocs { paths: vec![doc_a.clone(), doc_b.clone()], active: Some(0) },
+        ..Default::default()
+    };
+    off.save().unwrap();
+    let (_ctx, mut app) = profile.launch_app(Session::new(anicraft_engine::doc::sample::demo()), None);
+    let r = reopen_on_launch(&mut app, false, false);
+    assert_eq!(r.opened, 0);
+    assert_eq!(app.tabs.len(), 1);
+    assert!(app.s.path.is_none());
+    finish_all(&mut app, true);
+
+    // Preference ON, but a file was passed on the command line: session is not reopened.
+    let on = crate::prefs::Prefs { reopen_last_session: true, ..off };
+    on.save().unwrap();
+    let mut cli_session = Session::default();
+    cli_session.execute("file.open", &json!({"path": cli_doc.display().to_string()})).unwrap();
+    let (_ctx, mut app) = profile.launch_app(cli_session, None);
+    app.tabs.keep_first();
+    let r = reopen_on_launch(&mut app, true, false);
+    assert_eq!(r.opened, 0);
+    assert_eq!(app.tabs.len(), 1);
+    assert_eq!(app.s.path.as_deref(), Some(cli_doc.as_path()));
+    finish_all(&mut app, true);
+
+    // Preference ON, automation mode (--control): session is not reopened.
+    let (_ctx, mut app) = profile.launch_app(Session::new(anicraft_engine::doc::sample::demo()), None);
+    let r = reopen_on_launch(&mut app, false, true);
+    assert_eq!(r.opened, 0);
+    assert_eq!(app.tabs.len(), 1);
+    assert!(app.s.path.is_none());
+    finish_all(&mut app, true);
+
+    // Preference ON, screenshot mode: session is not reopened.
+    let (_ctx, mut app) = profile.launch_app(Session::new(anicraft_engine::doc::sample::demo()), Some(PathBuf::from("unused.png")));
+    app.prefs.reopen_last_session = true;
+    app.prefs.last_session = crate::prefs::SessionDocs { paths: vec![doc_a, doc_b], active: Some(0) };
+    let r = reopen_on_launch(&mut app, false, false);
+    assert_eq!(r.opened, 0);
+    assert_eq!(app.tabs.len(), 1);
+    assert!(app.s.path.is_none());
+    finish_all(&mut app, true);
+}

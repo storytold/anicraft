@@ -158,6 +158,11 @@ pub struct Prefs {
     pub recent: anicraft_engine::cmds_recent::RecentFiles,
     /// Show the start screen when AniCraft starts without a document to open (ADR 0059).
     pub start_screen: bool,
+    /// Reopen the saved documents that were open when AniCraft last closed (P-050). Off by default.
+    pub reopen_last_session: bool,
+    /// The saved documents open in the last session, and which one was active (P-050).
+    #[serde(deserialize_with = "lenient_last_session", skip_serializing_if = "SessionDocs::is_empty")]
+    pub last_session: SessionDocs,
     /// Brushes of your own (ADR 0068), for the Brush and the Paint Brush.
     #[serde(deserialize_with = "lenient_brushes")]
     pub brushes: anicraft_engine::brush_library::BrushLibrary,
@@ -196,6 +201,51 @@ pub struct Prefs {
     /// The offer to add an AppImage to the applications menu was answered (ADR 0094): it is
     /// made once; Preferences › About adds or removes the entry any time.
     pub desktop_offered: bool,
+}
+
+/// Longest remembered session path kept (anything longer is not a path a user picked).
+const MAX_SESSION_PATH_BYTES: usize = 4096;
+
+/// The saved documents open in the last session, and which one was active (P-050).
+/// Untitled documents are never recorded.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SessionDocs {
+    pub paths: Vec<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<usize>,
+}
+
+impl SessionDocs {
+    pub fn is_empty(&self) -> bool {
+        self.paths.is_empty()
+    }
+
+    /// Drops empty, overlong and duplicate paths, caps at `tabs::MAX_TABS`, and remaps `active`
+    /// so a hand-edited preferences file never keeps invalid indices.
+    pub fn sanitized(self) -> SessionDocs {
+        let mut paths: Vec<std::path::PathBuf> = Vec::new();
+        let mut active = None;
+        for (i, path) in self.paths.into_iter().enumerate() {
+            if path.as_os_str().is_empty() || path.as_os_str().len() > MAX_SESSION_PATH_BYTES {
+                continue;
+            }
+            if let Some(existing) = paths.iter().position(|p| anicraft_engine::cmds_recent::same_file(p, &path)) {
+                if self.active == Some(i) {
+                    active = Some(existing);
+                }
+                continue;
+            }
+            if paths.len() >= crate::tabs::MAX_TABS {
+                break;
+            }
+            if self.active == Some(i) {
+                active = Some(paths.len());
+            }
+            paths.push(path);
+        }
+        SessionDocs { paths, active }
+    }
 }
 
 /// Most publish presets kept, and the longest name one has.
@@ -259,6 +309,8 @@ impl Default for Prefs {
             publish_presets: Default::default(),
             recent: Default::default(),
             start_screen: true,
+            reopen_last_session: false,
+            last_session: SessionDocs::default(),
             brushes: Default::default(),
             brush_tool: None,
             paint_brush_tool: None,
@@ -287,6 +339,28 @@ fn lenient_recent<'de, D: serde::Deserializer<'de>>(d: D) -> Result<anicraft_eng
     };
     let good: Vec<RecentFile> = list.into_iter().filter_map(|x| serde_json::from_value::<RecentFile>(x).ok()).collect();
     Ok(serde_json::from_value::<RecentFiles>(serde_json::to_value(good).unwrap_or_default()).unwrap_or_default())
+}
+
+/// The last session's documents as written, skipping entries that aren't strings (a hand-edited
+/// file): one bad entry must not reset every preference.
+fn lenient_last_session<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SessionDocs, D::Error> {
+    let v = serde_json::Value::deserialize(d)?;
+    let Some(obj) = v.as_object() else { return Ok(SessionDocs::default()) };
+    let raw_paths = match obj.get("paths") {
+        Some(serde_json::Value::Array(a)) => a.iter().take(1000).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let raw_active = obj.get("active").and_then(serde_json::Value::as_u64).and_then(|n| usize::try_from(n).ok());
+    let mut paths = Vec::new();
+    let mut active = None;
+    for (i, entry) in raw_paths.into_iter().enumerate() {
+        let Some(s) = entry.as_str() else { continue };
+        if raw_active == Some(i) {
+            active = Some(paths.len());
+        }
+        paths.push(std::path::PathBuf::from(s));
+    }
+    Ok(SessionDocs { paths, active }.sanitized())
 }
 
 /// A tool's brush settings as written, values clamped; anything that isn't settings is none
@@ -397,6 +471,7 @@ impl Prefs {
             })
             .collect();
         self.recent = std::mem::take(&mut self.recent).sanitized();
+        self.last_session = std::mem::take(&mut self.last_session).sanitized();
         self.brushes = std::mem::take(&mut self.brushes).sanitized();
         self.filter_presets = std::mem::take(&mut self.filter_presets).sanitized();
         // The library carries which built-in presets are hidden; names that aren't one go.
@@ -625,5 +700,46 @@ mod tests {
         let p = Prefs::from_json(r#"{"recent": [{"path": "b.anicraft"}, {"path": "a.anicraft", "pinned": true}, {"path": "b.anicraft"}]}"#);
         let paths: Vec<_> = p.recent.entries().iter().map(|e| (e.path.display().to_string(), e.pinned)).collect();
         assert_eq!(paths, [("a.anicraft".to_string(), true), ("b.anicraft".to_string(), false)]);
+    }
+
+    #[test]
+    fn last_session_defaults_off_round_trips_and_drops_hostile_entries() {
+        // Off by default and omitted until saved documents are recorded.
+        let def = Prefs::default();
+        assert!(!def.reopen_last_session && def.last_session.is_empty());
+        assert!(serde_json::to_value(&def).unwrap().get("last_session").is_none());
+        let older = Prefs::from_json(r#"{"ui_scale": 1.25}"#);
+        assert!(!older.reopen_last_session && older.last_session.is_empty());
+
+        // Round trip keeps order and active index.
+        let saved = Prefs {
+            reopen_last_session: true,
+            last_session: SessionDocs { paths: vec!["one.anicraft".into(), "two.anicraft".into()], active: Some(1) },
+            ..Prefs::default()
+        };
+        let back = Prefs::from_json(&serde_json::to_string(&saved).unwrap());
+        assert!(back.reopen_last_session);
+        assert_eq!(back.last_session, saved.last_session);
+
+        // Hand-edited or hostile entries never reset other prefs; active remaps cleanly.
+        let edited = Prefs::from_json(r#"{"ui_scale": 1.5, "reopen_last_session": true, "last_session": {"paths": [7, "", "a.anicraft", "a.anicraft", "b.anicraft"], "active": 4}}"#);
+        assert_eq!(edited.ui_scale, 1.5);
+        assert!(edited.reopen_last_session);
+        assert_eq!(edited.last_session.paths, vec![std::path::PathBuf::from("a.anicraft"), std::path::PathBuf::from("b.anicraft")]);
+        assert_eq!(edited.last_session.active, Some(1));
+
+        // Out-of-bounds active and wrong-typed last_session degrade safely.
+        let bad_type = Prefs::from_json(r#"{"ui_scale": 1.25, "last_session": 99}"#);
+        assert_eq!(bad_type.ui_scale, 1.25);
+        assert!(bad_type.last_session.is_empty());
+        let bad_active = Prefs::from_json(r#"{"last_session": {"paths": ["a.anicraft"], "active": 9}}"#);
+        assert_eq!(bad_active.last_session.paths.len(), 1);
+        assert_eq!(bad_active.last_session.active, None);
+
+        // Capped at MAX_TABS.
+        let many: Vec<std::path::PathBuf> = (0..crate::tabs::MAX_TABS + 10).map(|i| std::path::PathBuf::from(format!("doc-{i}.anicraft"))).collect();
+        let capped = SessionDocs { paths: many, active: Some(crate::tabs::MAX_TABS + 5) }.sanitized();
+        assert_eq!(capped.paths.len(), crate::tabs::MAX_TABS);
+        assert_eq!(capped.active, None);
     }
 }

@@ -705,6 +705,17 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                         });
                         form_note(ui, LW, text(Type::Caption, tr!("Whichever comes first. 0 changes: by time only. Copies are written in the background, so drawing never waits.")));
                     });
+                    ui.add_space(4.0);
+                    form_row(ui, LW, tr!("Session"), |ui| {
+                        ui.vertical(|ui| {
+                            crate::theme::checkbox(ui, &mut p.reopen_last_session, text(Type::Body, tr!("Reopen the last session's documents at launch")));
+                            form_note(
+                                ui,
+                                toggle_indent,
+                                text(Type::Caption, tr!("When AniCraft starts without a file, reopens the saved documents that were open last time and returns to the active tab. Untitled documents are skipped.")),
+                            );
+                        });
+                    });
                 });
 
                 section(ui, "prefs_safety", Section::Rule, tr!("Safety"), None, |ui| {

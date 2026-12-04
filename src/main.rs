@@ -228,19 +228,34 @@ fn run(attempt: startup::Attempt, file: Option<&Path>, shot: Option<PathBuf>, op
             startup::log_adapter(cc.wgpu_render_state.as_ref());
             let starting_fresh = file_given.is_none() && shot.is_none();
             let mut a = app::App::new(cc, session, shot);
+            // A file named on the command line keeps its tab, even an imported one (ADR 0112).
+            if file_given.is_some() {
+                a.tabs.keep_first();
+            }
+            // Reopen the last session's saved documents when enabled and nothing else chose the start (P-050).
+            let reopened = tabs::reopen_on_launch(&mut a, file_given.is_some(), control.is_some());
+            // No document to open: the start screen, unless it was switched off (ADR 0059).
+            if starting_fresh && reopened.opened == 0 && a.prefs.start_screen {
+                start::open(&mut a);
+            }
             // The previous Nightly session did not finish, or this window cannot record its own:
             // said once, in the status bar, as the recovery notes are.
             if nightly.previous_unclean {
                 a.status_err(tr!("The previous AniCraft Nightly session did not finish normally. The start-up log in Preferences › About says what it did last; no report has been sent."));
                 // The status bar holds one line, and a document's own report below replaces this one
                 // before the first frame: only a start with nothing to add counts as having said it.
-                if matches!(report, Opened::Quiet) {
+                if matches!(report, Opened::Quiet) && reopened.skipped.is_empty() {
                     nightly.notice_shown.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             } else if nightly.health_warning {
                 a.status_err(tr!(
                     "AniCraft Nightly could not record its session health in its profile. You can still edit, but an abnormal exit is not noticed."
                 ));
+            }
+            // Which remembered file did not reopen is said now; a Nightly notice it replaces was
+            // not counted as shown above, so it comes back at the next start.
+            if !reopened.skipped.is_empty() {
+                reopened.apply_status(&mut a);
             }
             // macOS has no code path after `run_native`: a clean quit finishes here.
             #[cfg(target_os = "macos")]
@@ -249,19 +264,11 @@ fn run(attempt: startup::Attempt, file: Option<&Path>, shot: Option<PathBuf>, op
                 let shown = nightly.notice_shown.clone();
                 a.at_exit = Some(Box::new(move || nightly_session::finish_once(&shared, shown.load(std::sync::atomic::Ordering::Relaxed))));
             }
-            // A file named on the command line keeps its tab, even an imported one (ADR 0112).
-            if file_given.is_some() {
-                a.tabs.keep_first();
-            }
             if let Some(s) = a.shot.as_mut() {
                 s.width = look.shot_width;
             }
             if a.shot.is_none() && platform::stable_services_allowed() {
                 a.show_update_outcome_on_start();
-            }
-            // No document to open: the start screen, unless it was switched off (ADR 0059).
-            if starting_fresh && a.prefs.start_screen {
-                start::open(&mut a);
             }
             a.preview_look(&cc.egui_ctx, look.theme, look.theme_file.as_deref(), look.scale);
             // `--control`: an assistant can edit this window live (ADR 0104).

@@ -187,7 +187,10 @@ When you close a tab that has unsaved changes, AniCraft asks whether to save the
 quit, it asks once and lists every document with unsaved changes. Closing the last document
 leaves an empty one and shows the start screen.
 
-You can have up to 32 documents open.
+You can have up to 32 documents open. To reopen your saved documents the next time AniCraft
+starts, turn on **Reopen the last session's documents at launch** in
+[Preferences](preferences-shortcuts-accessibility.md#timeline-test-movie-files-and-safety)
+(**Files › Session**).
 
 ## The command palette
 

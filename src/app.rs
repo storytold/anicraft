@@ -1178,6 +1178,9 @@ impl App {
                 if id == "view.hide_edges" {
                     self.status_ok(if self.s.aids.hide_edges { tr!("Selection edges hidden") } else { tr!("Selection edges shown") });
                 }
+                if matches!(id, "file.save" | "file.save_as") {
+                    crate::tabs::remember_session(self);
+                }
                 Some(v)
             }
             Err(e) => {
@@ -3834,6 +3837,7 @@ impl App {
                         None => self.status_ok(if id == "file.open" || id == "file.open_recent" { tr!("Opened") } else { tr!("New document") }),
                     },
                 }
+                crate::tabs::remember_session(self);
             }
             "file.recover" => {
                 self.view.fit = true;
@@ -3846,6 +3850,7 @@ impl App {
                 } else {
                     tr!("Restored “{name}”. It isn't saved yet: Save to keep it.", name = name)
                 });
+                crate::tabs::remember_session(self);
             }
             "file.discard_recovery" => {
                 self.recovery.discarded(v["discarded"].as_str().unwrap_or(""));
@@ -3859,6 +3864,7 @@ impl App {
                 // In a browser the file goes to the downloads (ADR 0036).
                 let path = v["saved"].as_str().unwrap_or("");
                 self.status_ok(if platform::WEB { tr!("Saved {path} to your downloads", path = path) } else { tr!("Saved {path}", path = path) });
+                crate::tabs::remember_session(self);
             }
             "data.import_table" => crate::data_ui::imported(self, v),
             "data.unbind" => {
@@ -5128,6 +5134,8 @@ impl eframe::App for App {
         crate::test_movie::remember_place(self);
         // And the floating panels' windows (ADR 0075).
         crate::dock_ui::remember(self);
+        // Remember which saved documents were open, for next launch (P-050).
+        crate::tabs::remember_session(self);
         // Every open document (ADR 0112): unsaved work nobody decided about is kept for the
         // next start.
         let clean = self.allow_close || self.shot.is_some();

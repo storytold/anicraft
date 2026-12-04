@@ -65,6 +65,12 @@
     reported.
   * On the HTML page a Stream sound that doesn't loop now stops after its repeats, as it does
     everywhere else, instead of looping to the end of its span.
+* **Reopen the last session's documents at launch** (backlog P-050). A new preference under
+  **Preferences › Files › Session** (off by default) remembers open saved documents and the active
+  tab across launches, skipping untitled tabs. When enabled and AniCraft starts without a file on
+  the command line (and outside screenshot, headless or remote-control modes), those documents
+  reopen in order with the previously active tab focused; missing or unreadable files are skipped
+  with a non-blocking status notice, and already-open paths are never opened twice.
 * **Layer effects and the Frame Picker** (M7, ADR 0141; backlog P-026 and P-027; #464, #60,
   #452, #656). Both follow first versions by DadStay in outside PR #619, rebuilt.
   * **A colour effect, a blend mode and filters on a layer or on a keyframe.** Properties ›
