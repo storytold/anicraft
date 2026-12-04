@@ -261,7 +261,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Split Audio on the timeline | **done** | [ADR 0140](adr/0140-timeline-and-symbol-commands-and-a-sound-s-in-and-out-points.md) ([#502](https://github.com/storytold/anicraft/issues/502)). In the frames' menu, Modify › Timeline and Properties; Stream sounds, as in the reference app. | yes (`sound.split`) |
 | Paste and Overwrite Frames; Paste Motion | **missing** | P-041. |
 | Undo and redo buttons on the timeline | **missing** | P-050 ([#369](https://github.com/storytold/anicraft/issues/369)). Edit › Undo and the History panel do it. |
-| Auto-keyframe while editing in a tween | **done** | |
+| Auto-keyframe while editing in a tween or on regular layers | **done** | Always on inside tweens; **Auto Keyframe** toggle in the timeline bottom bar and **Insert › Timeline › Auto Keyframe** for regular layers ([#766](https://github.com/storytold/anicraft/issues/766)), `timeline.toggle_auto_keyframe`. |
 | Keyframe navigation (previous and next keyframe) | **done** | Control › Previous Keyframe and Next Keyframe (Alt+, and Alt+.), on the active layer; `all_layers` for any layer's. | yes (`timeline.prev_keyframe`, `timeline.next_keyframe`) |
 | Layer parenting view | **done** | [ADR 0113](adr/0113-layer-parenting.md). |
 | Camera and depth controls in the timeline header | **done** | |

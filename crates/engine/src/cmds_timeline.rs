@@ -14,6 +14,7 @@ pub fn specs() -> Vec<CommandSpec> {
         c("timeline.insert_keyframe", "Keyframe", "Insert/Timeline", Some("F6"), "{layer? | layers?: [..], frame?, count? (every frame of the range becomes a keyframe), advance?: true (on a keyframe the new key goes on the next frame, and the playhead moves onto it, as the key does in the editor)}", true, insert_keyframe),
         c("timeline.insert_blank_keyframe", "Blank Keyframe", "Insert/Timeline", Some("F7"), "{layer? | layers?: [..], frame?, count? (every frame of the range becomes a blank keyframe; keyframes already there are kept), advance?: true (on a keyframe the blank key goes on the next frame instead of clearing it, and the playhead moves onto it)}", true, insert_blank_keyframe),
         c("timeline.clear_keyframe", "Clear Keyframe", "Insert/Timeline", Some("Shift+F6"), "{layer? | layers?: [..] | all_layers?: true (every layer with a keyframe there, as Shift+F6 with no frame selection), frame?, count?}", true, clear_keyframe),
+        c("timeline.toggle_auto_keyframe", "Auto Keyframe", "Insert/Timeline", None, "{on?: bool} (default: toggle) when on, editing artwork on a non-keyframe frame of a regular layer first inserts a keyframe there (like F6), leaving earlier frames unchanged → {auto_keyframe}", false, toggle_auto_keyframe),
         c("timeline.move_keyframes", "Move Keyframes", "", None, "{layer? | layers?: [..], from, to?, by, layer_by? (rows down; negative = up)}", true, move_keyframes),
         c("timeline.move_spans", "Move Spans", "", None, "{layer? | layers?: [..], from, to?, by, layer_by? (rows down; negative = up), copy?: true (Alt-drag: the frames stay where they were too)}: the spans starting in from..=to move whole, keeping their lengths and tweens (as dragging a tween span in Animate), replacing what they land on; the frames they leave are empty", true, move_spans),
         c("timeline.create_motion_tween", "Create Motion Tween", "Insert", None, "{layer?, frame?, kind?: graphic|movie_clip|button (default: graphic)} (raw artwork or bitmaps or groups or several objects on the key become one symbol and report it; a one-frame span grows to a second)", true, crate::cmds_motion::create),
@@ -570,6 +571,13 @@ fn advanced(s: &mut Session, p: &Value, frame: u32) -> Result<Value> {
         out["playhead"] = json!(frame);
     }
     Ok(out)
+}
+
+/// Auto Keyframe toggle: switches whether artwork edits on a non-keyframe frame of a regular
+/// layer insert a keyframe first. Editor state, no undo step.
+fn toggle_auto_keyframe(s: &mut Session, p: &Value) -> Result<Value> {
+    s.auto_keyframe = opt_bool(p, "on")?.unwrap_or(!s.auto_keyframe);
+    Ok(json!({"auto_keyframe": s.auto_keyframe}))
 }
 
 /// Shift+F6 over a range: clears every keyframe starting in `frame..frame + count` on each

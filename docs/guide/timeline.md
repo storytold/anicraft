@@ -26,7 +26,8 @@ The timeline sits under the stage. From left to right, its header holds:
 
 Under the header, the layer list is on the left and the frame grid on the right, with the frame
 ruler along the top. The bar at the bottom has buttons for new layers and folders, deleting and
-moving layers, and, at its right end, the frame zoom and the **Frame View** menu.
+moving layers, the **Auto Keyframe** toggle under the frames, and, at its right end, the frame zoom
+and the **Frame View** menu.
 
 If the header doesn't fit in a small window, scroll it sideways with **Shift** and the mouse
 wheel.
@@ -252,9 +253,29 @@ with nothing on it, so the layer is empty from there on.
 | Insert a keyframe (copy of the artwork) | **F6** | **Insert › Timeline › Keyframe** |
 | Insert a blank keyframe | **F7** | **Insert › Timeline › Blank Keyframe** |
 | Turn a keyframe back into a plain frame | **Shift+F6** | **Insert › Timeline › Clear Keyframe** |
+| Toggle Auto Keyframe on regular layers | — | **Insert › Timeline › Auto Keyframe** |
 
 The **Insert frame**, **Insert keyframe** and **Insert blank keyframe** buttons in the timeline
-header do the same, and so does the right-click menu on the frames.
+header do the same, the **Auto Keyframe** toggle sits in the timeline's bottom bar under the
+frames, and the right-click menu on the frames handles insertion and clearing.
+
+### Auto Keyframe
+
+Inside a tween span, AniCraft always records a key when you edit artwork. On a regular
+(non-tweened) layer, editing a held frame normally edits the earlier keyframe that spans it. Turn
+**Auto Keyframe** on in the timeline's bottom bar (or **Insert › Timeline › Auto Keyframe**,
+`timeline.toggle_auto_keyframe`) to change that:
+
+* Moving, transforming, drawing, recolouring or deleting artwork on a frame that is not yet a
+  keyframe inserts a keyframe there first (a copy of what that frame shows, like **F6**) and puts
+  the edit into it, leaving earlier frames unchanged. The keyframe and the edit are one undo step.
+* On a frame that is already a keyframe, edits happen in place as usual. Moving the playhead or
+  selecting artwork never creates a keyframe.
+* On an empty frame past the layer's last keyframe, Auto Keyframe follows **F6** (extending the
+  previous span and copying its artwork into the new keyframe). Locked and hidden layers are never
+  auto-keyed, and tween spans keep their own tween auto-keying.
+* **Auto Keyframe** is off by default, keeping the manual **F6** / **F7** workflow until you turn
+  it on. It is editor state, shared across open documents and not saved in the file.
 
 As in Animate, the keys keep you moving along the timeline:
 

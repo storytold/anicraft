@@ -519,6 +519,7 @@ fn checked(app: &App, id: &str) -> Option<bool> {
         "view.guides_lock" => Some(app.s.aids.lock_guides),
         "view.guides_snap" => Some(app.s.aids.snap_guides),
         "view.snap_pixels" => Some(app.s.aids.snap_pixels),
+        "timeline.toggle_auto_keyframe" => Some(app.s.auto_keyframe),
         _ => None,
     }
 }
