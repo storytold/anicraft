@@ -86,6 +86,14 @@
 * **Lottie export includes placed bitmaps** (#755, reported by henok-ts): imported images and
   other placed bitmaps become image layers with embedded PNG assets, keeping their tweens,
   opacity and masks. Bitmap fills are still named in the export report.
+* **Graphic symbols on an armature layer: Looping, First frame and Swap Symbol** (#696). Selecting
+  a symbol instance that is part of an armature now shows **Symbol** (**Swap…**) in Properties and,
+  for graphic symbols, **Looping** and **First frame** (`element.set_loop` — on every pose
+  keyframe, or from the playhead with `keyframe: true` — and `element.swap_symbol` now edit the
+  member in place in one undo step, keeping poses and bone bindings intact). Graphic-symbol members
+  also play continuously across pose keyframes that share their looping instead of resetting their
+  frame offset at each pose.
+
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:
