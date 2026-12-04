@@ -86,6 +86,11 @@
 * **Lottie export includes placed bitmaps** (#755, reported by henok-ts): imported images and
   other placed bitmaps become image layers with embedded PNG assets, keeping their tweens,
   opacity and masks. Bitmap fills are still named in the export report.
+* **Guide layers inside a symbol stay inside the symbol** (#761, reported by T3rragon): plain
+  and motion-guide layers on a symbol's timeline no longer show or answer clicks on a parent
+  timeline's stage; they appear only while editing that symbol (including edit-in-place, on the
+  edited instance alone) and still steer guided tweens inside it.
+
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:
