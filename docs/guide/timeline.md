@@ -26,7 +26,8 @@ The timeline sits under the stage. From left to right, its header holds:
 
 Under the header, the layer list is on the left and the frame grid on the right, with the frame
 ruler along the top. The bar at the bottom has buttons for new layers and folders, deleting and
-moving layers, and, at its right end, the frame zoom and the **Frame View** menu.
+moving layers under the layer list; under the frames it has **Undo** and **Redo** buttons at the
+left of the scrollbar, and the frame zoom and the **Frame View** menu at the right.
 
 If the header doesn't fit in a small window, scroll it sideways with **Shift** and the mouse
 wheel.
