@@ -44,7 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Video…",
             menu: "File/Export",
             shortcut: None,
-            params: "{path (.mp4 or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, Opus in WebM, AAC in MP4), ffmpeg? (path; else ANICRAFT_FFMPEG, else ffmpeg on the PATH), confirm?}",
+            params: "{path (.mp4 or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, Opus in WebM, AAC in MP4), background? (default true: the stage colour; false: transparent, .webm only), ffmpeg? (path; else ANICRAFT_FFMPEG, else ffmpeg on the PATH), confirm?}",
             mutates: false,
             run: export_video,
         },
@@ -807,10 +807,85 @@ pub(crate) fn ffmpeg_program(p: &Value) -> Result<std::ffi::OsString> {
     Ok(crate::video::program(opt_str(p, "ffmpeg")?))
 }
 
+/// Container and codec family for `file.export_video`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VideoFormat {
+    Webm,
+    Mp4,
+}
+
+impl VideoFormat {
+    /// Picks the video format for `path`, refusing `background: false` on containers that do not
+    /// carry alpha here (only `.webm` with VP9 keeps an alpha channel, #753).
+    pub(crate) fn for_path(path: &std::path::Path, background: bool) -> Result<(VideoFormat, &'static str)> {
+        let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        match ext.as_deref() {
+            Some("webm") => Ok((VideoFormat::Webm, "webm")),
+            Some("mp4" | "m4v" | "mov") if !background => {
+                Err(EngineError::Param("transparent video (background: false) needs .webm; MP4 and MOV do not keep alpha".into()))
+            }
+            Some("mp4") => Ok((VideoFormat::Mp4, "mp4")),
+            Some("m4v") => Ok((VideoFormat::Mp4, "m4v")),
+            Some("mov") => Ok((VideoFormat::Mp4, "mov")),
+            _ => Err(EngineError::Param("video goes to .mp4 or .webm".into())),
+        }
+    }
+}
+
+/// Builds the `ffmpeg` argument list for encoding raw straight-alpha RGBA frames piped on stdin.
+///
+/// With `background` false (`.webm` only), odd edges pad with transparent pixels and VP9 encodes
+/// `yuva420p` with `-auto-alt-ref 0` (older libvpx builds drop or refuse alpha when alt-ref frames
+/// are enabled); ffmpeg's WebM/Matroska muxer writes `alpha_mode=1` for `yuva420p`.
+pub(crate) fn video_export_args(
+    format: VideoFormat,
+    width: u32,
+    height: u32,
+    fps: f32,
+    background: bool,
+    audio_track: Option<&std::path::Path>,
+    output: &std::path::Path,
+) -> Vec<std::ffi::OsString> {
+    let size = format!("{width}x{height}");
+    let rate = format!("{fps}");
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    for a in ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "-"] {
+        args.push(a.into());
+    }
+    match audio_track {
+        Some(t) => {
+            args.push("-i".into());
+            args.push(t.as_os_str().to_os_string());
+            for a in ["-map", "0:v", "-map", "1:a"] {
+                args.push(a.into());
+            }
+        }
+        None => args.push("-an".into()),
+    }
+    let alpha = !background && format == VideoFormat::Webm;
+    let pad = if alpha { "pad=ceil(iw/2)*2:ceil(ih/2)*2:color=0x00000000" } else { "pad=ceil(iw/2)*2:ceil(ih/2)*2" };
+    let pix_fmt = if alpha { "yuva420p" } else { "yuv420p" };
+    for a in ["-vf", pad, "-pix_fmt", pix_fmt] {
+        args.push(a.into());
+    }
+    // Sound is encoded by the same ffmpeg: Opus in WebM (royalty-free), AAC in MP4.
+    let (codec, audio_codec): (&[&str], &[&str]) = match format {
+        VideoFormat::Webm if alpha => (&["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "30", "-row-mt", "1", "-auto-alt-ref", "0"], &["-c:a", "libopus", "-b:a", "160k"]),
+        VideoFormat::Webm => (&["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "30", "-row-mt", "1"], &["-c:a", "libopus", "-b:a", "160k"]),
+        VideoFormat::Mp4 => (&["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-movflags", "+faststart"], &["-c:a", "aac", "-b:a", "192k"]),
+    };
+    args.extend(codec.iter().map(std::ffi::OsString::from));
+    if audio_track.is_some() {
+        args.extend(audio_codec.iter().map(std::ffi::OsString::from));
+    }
+    args.push(output.as_os_str().to_os_string());
+    args
+}
+
 /// Export Video: movie frames streamed in order to the user's own ffmpeg (AniCraft bundles no
-/// video encoder; see docs/legal/compliance.md). `.webm` is VP9 (royalty-free); `.mp4` is H.264
-/// from whatever encoder that ffmpeg has. Frames render in parallel batches; odd sizes are
-/// padded to even, as 4:2:0 video needs.
+/// video encoder; see docs/legal/compliance.md). `.webm` is VP9 (royalty-free, with optional
+/// alpha via `background: false`); `.mp4` is H.264 from whatever encoder that ffmpeg has. Frames
+/// render in parallel batches; odd sizes are padded to even, as 4:2:0 video needs.
 fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     use std::io::Write;
     let path = PathBuf::from(str_req(p, "path")?);
@@ -820,45 +895,29 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // ffmpeg writes the file, not `vfs`: the automation roots are asked here (ADR 0124).
     let path = crate::access::for_program(&path, crate::access::Access::Write)?;
-    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    // Sound is encoded by the same ffmpeg: Opus in WebM (royalty-free), AAC in MP4.
-    let (codec, audio_codec): (&[&str], &[&str]) = match ext.as_deref() {
-        Some("webm") => (&["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "30", "-row-mt", "1"], &["-c:a", "libopus", "-b:a", "160k"]),
-        Some("mp4" | "m4v" | "mov") => (&["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-movflags", "+faststart"], &["-c:a", "aac", "-b:a", "192k"]),
-        _ => return Err(EngineError::Param("video goes to .mp4 or .webm".into())),
-    };
+    let background = opt_bool(p, "background")?.unwrap_or(true);
+    let (format, ext) = VideoFormat::for_path(&path, background)?;
     let last = s.doc.frame_count().saturating_sub(1);
     let from = opt_u32(p, "from")?.unwrap_or(0).min(last);
     let to = opt_u32(p, "to")?.unwrap_or(last).min(last);
     if to < from {
         return Err(EngineError::Param("'to' must not be before 'from'".into()));
     }
-    let view = View::stage(&s.doc, scale_param(p)?);
+    let mut view = View::stage(&s.doc, scale_param(p)?);
+    if !background {
+        view.background = None;
+    }
     let (w, h, fps) = (view.width, view.height, s.doc.stage.fps);
+    let want_audio = opt_bool(p, "audio")?.unwrap_or(true);
     let program = ffmpeg_program(p)?;
-    let size = format!("{w}x{h}");
-    let rate = format!("{fps}");
+    // Write to a sibling temporary file with the same extension, then rename into place on
+    // success, so a failure or cancel never destroys an existing output file.
+    let tmp_name = format!(".anicraft-video-{}-{}.{ext}", std::process::id(), crate::vfs::random_suffix());
+    let tmp = path.parent().map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
+    let tmp = crate::access::for_program(&tmp, crate::access::Access::Write)?;
     // The soundtrack (when the movie has sounds) goes to ffmpeg as a WAV beside the frames.
-    let track = if opt_bool(p, "audio")?.unwrap_or(true) && anicraft_doc::sound::has_sounds(&s.doc) { Some(crate::cmds_sound::temp_track(s, from, to)?) } else { None };
-    let mut args: Vec<&std::ffi::OsStr> = Vec::new();
-    for a in ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "-"] {
-        args.push(a.as_ref());
-    }
-    match &track {
-        Some(t) => {
-            args.extend(["-i".as_ref(), t.0.as_os_str()]);
-            args.extend(["-map", "0:v", "-map", "1:a"].map(std::ffi::OsStr::new));
-        }
-        None => args.push("-an".as_ref()),
-    }
-    for a in ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p"] {
-        args.push(a.as_ref());
-    }
-    args.extend(codec.iter().map(std::ffi::OsStr::new));
-    if track.is_some() {
-        args.extend(audio_codec.iter().map(std::ffi::OsStr::new));
-    }
-    args.push(path.as_os_str());
+    let track = if want_audio && anicraft_doc::sound::has_sounds(&s.doc) { Some(crate::cmds_sound::temp_track(s, from, to)?) } else { None };
+    let args = video_export_args(format, w, h, fps, background, track.as_ref().map(|t| t.0.as_path()), &tmp);
     let mut child = std::process::Command::new(&program)
         .args(&args)
         .stdin(std::process::Stdio::piped())
@@ -907,20 +966,23 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     if matches!(failure, Some(EngineError::Cancelled)) {
-        // Cancelled while publishing: ffmpeg stops, and its unfinished file goes.
+        // Cancelled while publishing: ffmpeg stops, and its unfinished temp file goes.
         let _ = child.kill();
     }
     let status = child.wait()?;
     let log = messages.join().unwrap_or_default();
     if let Some(e) = failure {
-        if matches!(e, EngineError::Cancelled) {
-            let _ = crate::vfs::remove_file(&path);
-        }
+        let _ = crate::vfs::remove_file(&tmp);
         return Err(e);
     }
     if !status.success() || written != to - from + 1 {
+        let _ = crate::vfs::remove_file(&tmp);
         let tail: Vec<&str> = log.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
         return Err(EngineError::Format(format!("ffmpeg could not make the video ({status}): {}", if tail.is_empty() { "no message".to_string() } else { tail.join(" | ") })));
+    }
+    if let Err(e) = crate::vfs::rename(&tmp, &path) {
+        let _ = crate::vfs::remove_file(&tmp);
+        return Err(e.into());
     }
     let bytes = crate::vfs::len(&path).unwrap_or(0);
     Ok(cut.noted(json!({"written": path.display().to_string(), "frames": written, "bytes": bytes, "width": w, "height": h, "fps": fps, "audio": track.is_some()})))

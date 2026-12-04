@@ -86,6 +86,12 @@
 * **Lottie export includes placed bitmaps** (#755, reported by henok-ts): imported images and
   other placed bitmaps become image layers with embedded PNG assets, keeping their tweens,
   opacity and masks. Bitmap fills are still named in the export report.
+* **WebM video can be exported with a clear stage** (#753, reported by henok-ts):
+  `file.export_video` takes `background: false` (default `true`), which renders without the
+  stage colour and encodes VP9 `.webm` with an alpha channel (`yuva420p`, `alpha_mode=1`). MP4
+  and MOV refuse it before any work, and Publish Settings > Video has a **Stage colour as
+  background** check box. A failed or cancelled export now leaves an existing file in place.
+
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:

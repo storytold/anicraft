@@ -2562,6 +2562,102 @@ fn video_export_streams_frames_to_ffmpeg_or_explains_how_to_get_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #753: WebM video export supports transparent background (`background: false` → VP9 `yuva420p`),
+/// defaults to opaque (`yuv420p`), refuses `background: false` on formats without alpha before any
+/// work, and never destroys an existing output file when export fails.
+#[test]
+fn video_export_alpha_args_and_refusal() {
+    use crate::cmds_file::{VideoFormat, video_export_args};
+    let as_strs = |v: Vec<std::ffi::OsString>| -> Vec<String> { v.into_iter().map(|s| s.to_string_lossy().into_owned()).collect() };
+    let pair = |args: &[String], flag: &str| -> Vec<String> { args.windows(2).filter(|w| w[0] == flag).map(|w| w[1].clone()).collect() };
+
+    // WebM with background: false pipes raw RGBA and encodes VP9 with yuva420p and transparent pad.
+    let alpha_webm = as_strs(video_export_args(VideoFormat::Webm, 129, 73, 24.0, false, None, std::path::Path::new("out.webm")));
+    assert_eq!(pair(&alpha_webm, "-pix_fmt"), vec!["rgba", "yuva420p"], "{alpha_webm:?}");
+    assert_eq!(pair(&alpha_webm, "-c:v"), vec!["libvpx-vp9"]);
+    assert_eq!(pair(&alpha_webm, "-auto-alt-ref"), vec!["0"]);
+    assert!(pair(&alpha_webm, "-vf").iter().any(|f| f.contains("0x00000000")), "odd-edge padding stays transparent: {alpha_webm:?}");
+
+    // Default (background: true) stays opaque yuv420p for WebM and MP4 alike.
+    let opaque_webm = as_strs(video_export_args(VideoFormat::Webm, 128, 72, 24.0, true, None, std::path::Path::new("out.webm")));
+    assert_eq!(pair(&opaque_webm, "-pix_fmt"), vec!["rgba", "yuv420p"], "{opaque_webm:?}");
+    assert!(pair(&opaque_webm, "-auto-alt-ref").is_empty(), "{opaque_webm:?}");
+    let opaque_mp4 = as_strs(video_export_args(VideoFormat::Mp4, 128, 72, 24.0, true, None, std::path::Path::new("out.mp4")));
+    assert_eq!(pair(&opaque_mp4, "-pix_fmt"), vec!["rgba", "yuv420p"], "{opaque_mp4:?}");
+    assert_eq!(pair(&opaque_mp4, "-c:v"), vec!["libx264"]);
+
+    // Containers without alpha refuse background: false before starting ffmpeg or touching an
+    // existing file.
+    let dir = std::env::temp_dir().join(format!("anicraft-video-alpha-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let ghost = dir.join("no-such-ffmpeg").display().to_string();
+    let mut s = Session::default();
+    // Stage is 1280×720 by default; draw a solid rect covering the centre so scale 0.1 → 128×72.
+    run(&mut s, "draw.rect", json!({"x": 440, "y": 210, "w": 400, "h": 300, "fill": "#ff0000", "stroke": null}));
+    run(&mut s, "timeline.insert_frame", json!({}));
+
+    for name in ["clip.mp4", "clip.m4v", "clip.mov"] {
+        let existing = dir.join(name);
+        let sentinel = b"existing-video-content";
+        std::fs::write(&existing, sentinel).unwrap();
+        let err = s
+            .execute(
+                "file.export_video",
+                &json!({"path": existing.display().to_string(), "background": false, "confirm": true, "ffmpeg": ghost}),
+            )
+            .unwrap_err();
+        assert!(matches!(err, EngineError::Param(_)), "{name}: expected Param refusal before spawning ffmpeg, got {err:?}");
+        assert!(err.to_string().contains(".webm"), "{name}: error should name .webm: {err}");
+        assert_eq!(std::fs::read(&existing).unwrap(), sentinel, "{name}: existing file must not be touched");
+    }
+
+    // Invalid background type is a parameter error.
+    assert!(matches!(
+        s.execute("file.export_video", &json!({"path": dir.join("bad.webm").display().to_string(), "background": "no", "ffmpeg": ghost})),
+        Err(EngineError::Param(_))
+    ));
+
+    // A failed export over an existing .webm (confirm: true) must leave the existing file intact.
+    let kept = dir.join("kept.webm");
+    let sentinel = b"keep-me-intact";
+    std::fs::write(&kept, sentinel).unwrap();
+    assert!(s.execute("file.export_video", &json!({"path": kept.display().to_string(), "background": false, "confirm": true, "ffmpeg": ghost})).is_err());
+    assert_eq!(std::fs::read(&kept).unwrap(), sentinel);
+
+    // If ffmpeg is available here, verify an actual WebM round-trip preserves real transparency
+    // outside the artwork when background is false and stays opaque by default.
+    let program = std::env::var("ANICRAFT_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    let have = std::process::Command::new(&program).arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|st| st.success());
+    if have {
+        let decode_corner_and_art = |path: &std::path::Path, w: u32, h: u32| -> (u8, u8) {
+            let out = std::process::Command::new(&program)
+                .args(["-hide_banner", "-loglevel", "error", "-c:v", "libvpx-vp9", "-i"])
+                .arg(path)
+                .args(["-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgba", "-"])
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "libvpx-vp9 decode failed: {}", String::from_utf8_lossy(&out.stderr));
+            let px = out.stdout;
+            assert_eq!(px.len(), (w * h * 4) as usize);
+            let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
+            (alpha(2, 2), alpha(w / 2, h / 2))
+        };
+        let transparent = dir.join("alpha.webm");
+        let v = run(&mut s, "file.export_video", json!({"path": transparent.display().to_string(), "to": 1, "scale": 0.1, "background": false}));
+        assert_eq!(v["frames"], 2);
+        let (corner, art) = decode_corner_and_art(&transparent, 128, 72);
+        assert!(corner < 16, "empty stage corner should be transparent, got alpha={corner}");
+        assert!(art > 240, "artwork should stay opaque, got alpha={art}");
+
+        let opaque = dir.join("opaque.webm");
+        run(&mut s, "file.export_video", json!({"path": opaque.display().to_string(), "to": 1, "scale": 0.1}));
+        let (corner, art) = decode_corner_and_art(&opaque, 128, 72);
+        assert!(corner > 240 && art > 240, "default export stays opaque: corner={corner}, art={art}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An 8×8 solid red JPEG (made with ffmpeg for this test).
 const TINY_JPEG_HEX: &str = "ffd8ffe000104a46494600010200000100010000fffe000f4c61766336332e322e31303000ffdb0043000804040404040505050505050606060606060606060606060607070708080807070706060707080808080909090808080809090a0a0a0c0c0b0b0e0e0e111114ffc4004c0001010000000000000000000000000000000601010100000000000000000000000000000607100100000000000000000000000000000000110100000000000000000000000000000000ffc00011080008000803012200021100031100ffda000c03010002110311003f008b004d7f7fffd9";
 
