@@ -135,22 +135,37 @@ impl Fonts {
         out
     }
 
-    /// Any installed face with a glyph for `c`: regular faces in family order (so the answer is
-    /// the same from run to run), found once and remembered. `None` when no face has it.
-    pub(crate) fn any_face_with(&self, c: char) -> Option<fontdb::ID> {
+    /// Any installed face with a glyph for `c`, matching `bold` and `italic` within the family
+    /// that has it: regular upright faces are searched in family order (so the chosen family is
+    /// the same from run to run), then that family's face closest to the requested weight and
+    /// slant is used (falling back to the regular face when the family lacks it or that face
+    /// doesn't map `c`). Found once per `(c, bold, italic)` and remembered; `None` when no face
+    /// has `c`.
+    pub(crate) fn any_face_with(&self, c: char, bold: bool, italic: bool) -> Option<fontdb::ID> {
         if let Ok(known) = self.wide.lock()
-            && let Some(found) = known.get(&c)
+            && let Some(found) = known.get(&(c, bold, italic))
         {
             return *found;
         }
         let regular = |f: &&fontdb::FaceInfo| f.style == fontdb::Style::Normal && (300..=500).contains(&f.weight.0);
         let mut faces: Vec<(&str, fontdb::ID)> = self.db.faces().filter(regular).filter_map(|f| f.families.first().map(|(n, _)| (n.as_str(), f.id))).filter(|(n, _)| !n.starts_with('.')).collect();
         faces.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        let found = faces.into_iter().take(crate::MAX_FALLBACK_SEARCH).map(|(_, id)| id).find(|id| self.db.with_face_data(*id, |data, index| skrifa::FontRef::from_index(data, index).is_ok_and(|f| f.charmap().map(c).is_some() && f.outline_glyphs().format().is_some())).unwrap_or(false));
+        let has_outline = |id: fontdb::ID| {
+            self.db.with_face_data(id, |data, index| skrifa::FontRef::from_index(data, index).is_ok_and(|f| f.charmap().map(c).is_some() && f.outline_glyphs().format().is_some())).unwrap_or(false)
+        };
+        let found = faces.into_iter().take(crate::MAX_FALLBACK_SEARCH).find(|(_, id)| has_outline(*id)).map(|(family, id)| {
+            let q = fontdb::Query {
+                families: &[fontdb::Family::Name(family)],
+                weight: if bold { fontdb::Weight::BOLD } else { fontdb::Weight::NORMAL },
+                stretch: fontdb::Stretch::Normal,
+                style: if italic { fontdb::Style::Italic } else { fontdb::Style::Normal },
+            };
+            self.db.query(&q).filter(|styled| *styled == id || has_outline(*styled)).unwrap_or(id)
+        });
         if let Ok(mut known) = self.wide.lock()
             && known.len() < MAX_REMEMBERED
         {
-            known.insert(c, found);
+            known.insert((c, bold, italic), found);
         }
         found
     }
