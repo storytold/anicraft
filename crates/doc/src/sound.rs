@@ -634,10 +634,11 @@ impl<'a> Layout<'a> {
             }
             (SymbolKind::Graphic, LoopMode::SingleFrame) => self.timeline(tl, child(first.min(len - 1), n, false, enters, g), depth + 1),
             (SymbolKind::MovieClip, _) => {
-                // Carried on across keyframes that hold the same instance: entered only where it
-                // appeared (or where this stretch jumps in).
+                // Carried on across keyframes that hold the same instance: it plays on from where
+                // it appeared, and each frame it reaches is entered (unless this stretch joins
+                // mid-way).
                 let s0 = u64::from(instance_start(layer, frame32(pa), el.id, *symbol)).min(pa);
-                let enters = pa == s0 || (pa == st.l0 && st.enters);
+                let enters = enters || pa == s0;
                 self.looped(tl, g, (pa - s0) % len, n, len, enters, gain, depth);
             }
             // Buttons sound only under the pointer, in the interactive player (ADR 0057).

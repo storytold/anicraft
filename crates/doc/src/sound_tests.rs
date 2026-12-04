@@ -264,6 +264,9 @@ fn a_movie_clip_plays_its_sounds_on_a_loop_from_when_it_appeared() {
     // A 3-frame clip held by two keyframes in a row (same instance): it carries on across them.
     let d = nested(SymbolKind::MovieClip, 3, &[(0, 1, ev.clone())], &[(1, 4, LoopMode::Loop, 0, 90), (5, 3, LoopMode::Loop, 0, 90)], 100);
     assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![1000, 4000, 7000]);
+    // The clip frame it reaches at the second keyframe is entered, so its sound starts (#711).
+    let d = nested(SymbolKind::MovieClip, 6, &[(0, 3, None), (3, 1, ev.clone())], &[(0, 3, LoopMode::Loop, 0, 90), (3, 3, LoopMode::Loop, 0, 90)], 100);
+    assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![3000]);
     // A different instance on the second keyframe starts again.
     let d = nested(SymbolKind::MovieClip, 3, &[(0, 1, ev)], &[(1, 4, LoopMode::Loop, 0, 90), (5, 3, LoopMode::Loop, 0, 91)], 100);
     assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![1000, 4000, 5000]);
