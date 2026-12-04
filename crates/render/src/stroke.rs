@@ -15,6 +15,7 @@
 use anicraft_doc::width::left_normal;
 use anicraft_doc::{Cap, DisplayItem, DisplayList, Join, Stroke, WidthProfile};
 use anicraft_geom::{Affine, Path, Polyline, Vec2, polygons};
+use std::sync::Arc;
 
 #[cfg(test)]
 fn signed_area(p: &[Vec2]) -> f32 {
@@ -39,6 +40,9 @@ const ARC_TOL: f32 = 0.1;
 const MAX_SAMPLES: usize = 8192;
 /// Widths below this (output units) draw nothing.
 const NO_WIDTH: f32 = 1e-4;
+/// Minimum stroke width (output pixels) rasterised at full opacity; thinner strokes are widened
+/// to this width and faded proportionally in [`stroke_geometry`].
+const MIN_RASTER_WIDTH: f32 = 1.0;
 
 /// The points of an arc round `c` of radius `r`, from angle `a0` through `sweep` radians, both
 /// ends included; empty when there is nothing to draw.
@@ -628,9 +632,9 @@ pub fn stroke_geometry(lines: &[Polyline], st: &Stroke, m: &Affine, raster: bool
     if !(widest.is_finite() && widest > 0.0) {
         return None;
     }
-    if raster && widest < 1.0 {
-        alpha *= widest;
-        pw /= widest;
+    if raster && widest < MIN_RASTER_WIDTH {
+        alpha *= widest / MIN_RASTER_WIDTH;
+        pw *= MIN_RASTER_WIDTH / widest;
     }
     let style = &st.style;
     let cap = style.effective_cap();
@@ -703,7 +707,74 @@ pub fn outline_variable_strokes(dl: &DisplayList) -> std::borrow::Cow<'_, Displa
             items.push(DisplayItem { path: std::sync::Arc::new(outline), transform: Affine::IDENTITY, fill: Some(anicraft_doc::Paint::Solid(st.color)), stroke: None, fill_rule: anicraft_geom::FillRule::NonZero, image: None, ..it.clone() });
         }
     }
-    std::borrow::Cow::Owned(DisplayList { links: Vec::new(), clip_modes: dl.clip_modes.clone(), items, clip_parents: dl.clip_parents.clone(), groups: dl.groups.clone(), left_out: dl.left_out })
+    std::borrow::Cow::Owned(DisplayList { links: Vec::new(), clip_modes: dl.clip_modes.clone(), items, clip_parents: dl.clip_parents.clone(), groups: dl.groups.clone(), left_out: dl.left_out, stroke_joins: Vec::new() })
+}
+
+/// Applies the pre-computed [`anicraft_doc::StrokeJoin`] entries on `dl` with no geometry work:
+/// each join's chained path replaces `items[at]` (keeping that item's transform, style and
+/// identity) and every other item in `replaces` is skipped. Borrowed unchanged when `dl` has no
+/// joins.
+pub fn with_joins(dl: &DisplayList) -> std::borrow::Cow<'_, DisplayList> {
+    if dl.stroke_joins.is_empty() {
+        return std::borrow::Cow::Borrowed(dl);
+    }
+    let n = dl.items.len();
+    let mut replace_path: Vec<Option<&Arc<Path>>> = vec![None; n];
+    let mut skip = vec![false; n];
+    let mut any = false;
+    // A join whose indices no longer name raw stroke runs of one layer (the list was filtered
+    // or rebuilt after evaluation without remapping them) is left out: its items draw as they are.
+    let raw_stroke = |i: usize| dl.items.get(i).filter(|it| it.merge && it.stroke.is_some() && it.fill.is_none());
+    for j in &dl.stroke_joins {
+        let Some(first) = raw_stroke(j.at) else { continue };
+        if !j.replaces.contains(&j.at) || !j.replaces.iter().all(|&r| raw_stroke(r).is_some_and(|it| it.layer == first.layer)) {
+            continue;
+        }
+        any = true;
+        if let Some(slot) = replace_path.get_mut(j.at) {
+            *slot = Some(&j.path);
+        }
+        for &r in &j.replaces {
+            if r != j.at
+                && let Some(s) = skip.get_mut(r)
+            {
+                *s = true;
+            }
+        }
+    }
+    if !any {
+        return std::borrow::Cow::Borrowed(dl);
+    }
+    let mut items = Vec::with_capacity(n);
+    let track_links = !dl.links.is_empty();
+    let mut remap: Vec<Option<u32>> = if track_links { vec![None; n] } else { Vec::new() };
+    for (idx, it) in dl.items.iter().enumerate() {
+        if skip.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        if let Some(slot) = remap.get_mut(idx) {
+            *slot = u32::try_from(items.len()).ok();
+        }
+        if let Some(path) = replace_path.get(idx).copied().flatten() {
+            items.push(DisplayItem { path: path.clone(), ..it.clone() });
+        } else {
+            items.push(it.clone());
+        }
+    }
+    let links = if track_links {
+        dl.links.iter().filter_map(|(idx, url)| remap.get(*idx as usize).copied().flatten().map(|m| (m, url.clone()))).collect()
+    } else {
+        Vec::new()
+    };
+    std::borrow::Cow::Owned(DisplayList {
+        items,
+        clip_parents: dl.clip_parents.clone(),
+        clip_modes: dl.clip_modes.clone(),
+        groups: dl.groups.clone(),
+        links,
+        left_out: dl.left_out,
+        stroke_joins: Vec::new(),
+    })
 }
 
 #[cfg(test)]
@@ -974,8 +1045,9 @@ mod tests {
             image: None,
             smooth: true,
             warp: None,
+            merge: false,
         };
-        let dl = DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items: vec![item], clip_parents: Vec::new(), groups: Vec::new() };
+        let dl = DisplayList { items: vec![item], ..Default::default() };
         let view = crate::View { transform: Affine::IDENTITY, width: 400, height: 300, background: Some(anicraft_doc::Rgba::WHITE) };
         let (pm, _) = crate::render(&dl, &view).unwrap();
         pm.data.iter().map(|p| 1.0 - p[0]).collect()
@@ -995,5 +1067,346 @@ mod tests {
             assert!(darkest <= 0.5 + 1e-3, "{what}: {darkest}");
             assert!(full > 1000, "{what}: {full} pixels fully inside");
         }
+    }
+
+    fn raw_stroke_item(path: &str, color: anicraft_doc::Rgba, width: f32, join: Join) -> DisplayItem {
+        let st = Stroke::new(color, width).with_style(anicraft_doc::StrokeStyle { cap: Cap::Butt, join, ..Default::default() });
+        DisplayItem {
+            path: Arc::new(Path::from_svg(path).unwrap()),
+            transform: Affine::IDENTITY,
+            fill: None,
+            stroke: Some(st),
+            fill_rule: FillRule::NonZero,
+            color: anicraft_doc::ColorTransform::IDENTITY,
+            layer: anicraft_doc::LayerId(0),
+            element: anicraft_doc::ElementId(0),
+            outline: None,
+            clip: None,
+            masks: None,
+            guide: false,
+            group: None,
+            image: None,
+            smooth: true,
+            warp: None,
+            merge: true,
+            // As `evaluate` marks consecutive shapes of one merged drawing.
+            joins: true,
+        }
+    }
+
+    fn raw_dl(items: Vec<DisplayItem>) -> DisplayList {
+        let mut dl = DisplayList { items, ..Default::default() };
+        anicraft_doc::record_display_joins(&mut dl);
+        dl
+    }
+
+    #[test]
+    fn raw_join_counts_branches_across_styles_at_three_way_junction() {
+        // Two black strokes and one red stroke meet at (100, 100): degree 3, so the black strokes
+        // must not join into a corner there.
+        let black = anicraft_doc::Rgba::BLACK;
+        let red = anicraft_doc::Rgba::new(1.0, 0.0, 0.0, 1.0);
+        let dl = raw_dl(vec![
+            raw_stroke_item("M 0 100 L 100 100", black, 10.0, Join::Miter),
+            raw_stroke_item("M 100 100 L 100 200", black, 10.0, Join::Miter),
+            raw_stroke_item("M 100 100 L 200 100", red, 10.0, Join::Miter),
+        ]);
+        assert!(dl.stroke_joins.is_empty());
+        let joined = with_joins(&dl);
+        assert!(matches!(joined, std::borrow::Cow::Borrowed(_)), "three-way junction with a red branch must leave the black pair unjoined");
+        assert_eq!(joined.items.len(), 3);
+    }
+
+    #[test]
+    fn joins_left_stale_by_a_filtered_list_draw_the_items_unchanged() {
+        let black = anicraft_doc::Rgba::BLACK;
+        let mut dl = raw_dl(vec![raw_stroke_item("M 0 100 L 100 100", black, 10.0, Join::Miter), raw_stroke_item("M 100 100 L 100 200", black, 10.0, Join::Miter)]);
+        assert!(!dl.stroke_joins.is_empty(), "the corner joins when evaluated");
+        // As if the list were filtered after evaluation: the second index now names a fill.
+        if let Some(it) = dl.items.get_mut(1) {
+            it.stroke = None;
+            it.fill = Some(anicraft_doc::Paint::Solid(black));
+        }
+        let drawn = with_joins(&dl);
+        assert!(matches!(drawn, std::borrow::Cow::Borrowed(_)), "a join naming a fill is left out");
+        dl.items.truncate(1);
+        assert!(matches!(with_joins(&dl), std::borrow::Cow::Borrowed(_)), "a join past the end is left out");
+    }
+
+    #[test]
+    fn raw_join_leaves_triangle_open_at_spur_and_closes_plain_triangle() {
+        use anicraft_geom::PathCmd;
+        let black = anicraft_doc::Rgba::BLACK;
+        let has_close = |dl: &DisplayList| dl.items.iter().any(|it| it.path.cmds.iter().any(|c| matches!(c, PathCmd::Close)));
+        // Plain triangle: every vertex has degree 2, so all three sides chain and close.
+        let plain = raw_dl(vec![
+            raw_stroke_item("M 40 40 L 140 40", black, 12.0, Join::Miter),
+            raw_stroke_item("M 140 40 L 90 140", black, 12.0, Join::Miter),
+            raw_stroke_item("M 90 140 L 40 40", black, 12.0, Join::Miter),
+        ]);
+        assert_eq!(plain.items.len(), 3, "DisplayList::items keeps all raw runs");
+        let joined_plain = with_joins(&plain);
+        assert_eq!(joined_plain.items.len(), 1);
+        assert!(has_close(&joined_plain), "triangle without a spur should close");
+
+        // Triangle with a spur at (40, 40): the other two corners chain, but closure at the
+        // three-way spur vertex must not happen.
+        let spurred = raw_dl(vec![
+            raw_stroke_item("M 40 40 L 140 40", black, 12.0, Join::Miter),
+            raw_stroke_item("M 140 40 L 90 140", black, 12.0, Join::Miter),
+            raw_stroke_item("M 90 140 L 40 40", black, 12.0, Join::Miter),
+            raw_stroke_item("M 40 40 L 10 10", black, 12.0, Join::Miter),
+        ]);
+        let joined_spurred = with_joins(&spurred);
+        assert!(!has_close(&joined_spurred), "triangle with a spur must not close at the three-way vertex");
+        assert_eq!(joined_spurred.items.len(), 2, "three sides chain into one open path, spur stays separate");
+    }
+
+    #[test]
+    fn raw_join_checks_candidate_endpoint_degree_both_directions() {
+        // Three endpoints a, b, c on one line: dist(a, b) = 0.15 <= SNAP, dist(b, c) = 0.15 <= SNAP,
+        // dist(a, c) = 0.30 > SNAP. Count is 2 at a and c, 3 at b: no pair may join in either
+        // drawing order or stroke orientation (covers tail-append and head-prepend).
+        let black = anicraft_doc::Rgba::BLACK;
+        let a_tail = raw_stroke_item("M 20 100 L 99.85 100", black, 10.0, Join::Miter);
+        let a_head = raw_stroke_item("M 99.85 100 L 20 100", black, 10.0, Join::Miter);
+        let b_sub = raw_stroke_item("M 100 100 L 100 180", black, 10.0, Join::Miter);
+        let c_head = raw_stroke_item("M 100.15 100 L 180 100", black, 10.0, Join::Miter);
+        let c_tail = raw_stroke_item("M 180 100 L 100.15 100", black, 10.0, Join::Miter);
+
+        for (label, items) in [
+            ("tail-append a-b-c", vec![a_tail.clone(), b_sub.clone(), c_head.clone()]),
+            ("tail-append c-b-a", vec![c_tail.clone(), b_sub.clone(), a_head.clone()]),
+            ("head-prepend a-b-c", vec![a_head.clone(), b_sub.clone(), c_head.clone()]),
+            ("head-prepend c-b-a", vec![c_head.clone(), b_sub.clone(), a_tail.clone()]),
+        ] {
+            let dl = raw_dl(items);
+            let joined = with_joins(&dl);
+            assert!(matches!(joined, std::borrow::Cow::Borrowed(_)), "{label}: must not join into degree-3 endpoint b");
+            assert_eq!(joined.items.len(), 3, "{label}");
+        }
+    }
+
+    #[test]
+    fn raw_join_preserves_paint_order_across_intervening_stroke() {
+        // Red A and Red C meet at (100, 50), with Blue B between them crossing A at (50, 50).
+        // Blue B must stay on top of Red A in CPU, GPU scene, and SVG output.
+        let red = anicraft_doc::Rgba::new(1.0, 0.0, 0.0, 1.0);
+        let blue = anicraft_doc::Rgba::new(0.0, 0.0, 1.0, 1.0);
+        let dl = raw_dl(vec![
+            raw_stroke_item("M 10 50 L 100 50", red, 12.0, Join::Miter),
+            raw_stroke_item("M 50 10 L 50 90", blue, 12.0, Join::Miter),
+            raw_stroke_item("M 100 50 L 100 90", red, 12.0, Join::Miter),
+        ]);
+        let joined = with_joins(&dl);
+        assert!(matches!(joined, std::borrow::Cow::Borrowed(_)), "must not chain across an intervening stroke of another style");
+        // CPU oracle: crossing pixel (50, 50) is blue, not red.
+        let view = crate::View { transform: Affine::IDENTITY, width: 120, height: 120, background: Some(anicraft_doc::Rgba::WHITE) };
+        let (pm, _) = crate::render(&dl, &view).unwrap();
+        let px = pm.pixel(50, 50).unwrap();
+        assert!(px[2] > px[0], "CPU crossing must show blue on top of red: {px:?}");
+        // GPU scene: blue fill comes after the red fill that covers (50, 50).
+        let (scene, _) = crate::prepare_scene(&dl, &view).unwrap();
+        let top_at_crossing = scene.fills.iter().rposition(|f| f.bounds.x0 <= 50 && 50 < f.bounds.x1 && f.bounds.y0 <= 50 && 50 < f.bounds.y1).unwrap();
+        assert!(matches!(scene.fills[top_at_crossing].shader, crate::paint::Shader::Solid(c) if c[2] > c[0]), "GPU scene must keep blue over red at crossing");
+        // SVG export: blue path appears after the horizontal red path.
+        let svg = crate::svg::to_svg(&dl, &anicraft_doc::Stage { width: 120, height: 120, fps: 24.0, background: anicraft_doc::Rgba::WHITE });
+        let red_a = svg.find("M10 50").unwrap();
+        let blue_b = svg.find("M50 10").unwrap();
+        assert!(red_a < blue_b, "SVG must paint red A before blue B: {svg}");
+    }
+
+    #[test]
+    fn raw_join_borrows_when_distant_and_keeps_links_intact() {
+        let black = anicraft_doc::Rgba::BLACK;
+        let distant = raw_dl(vec![
+            raw_stroke_item("M 0 0 L 20 0", black, 6.0, Join::Miter),
+            raw_stroke_item("M 100 0 L 120 0", black, 6.0, Join::Miter),
+        ]);
+        assert!(matches!(with_joins(&distant), std::borrow::Cow::Borrowed(_)));
+
+        let mut linked_item = raw_stroke_item("M 200 200 L 240 200", black, 6.0, Join::Miter);
+        linked_item.merge = false;
+        let mut with_link = raw_dl(vec![
+            raw_stroke_item("M 0 0 L 50 0", black, 6.0, Join::Miter),
+            raw_stroke_item("M 50 0 L 50 50", black, 6.0, Join::Miter),
+            linked_item,
+        ]);
+        with_link.links.push((2, Arc::from("https://example.com")));
+        assert_eq!(with_link.items.len(), 3, "DisplayList keeps every raw run so ids and links stay stable");
+        assert_eq!(with_link.links[0].0, 2);
+        let joined = with_joins(&with_link);
+        assert_eq!(joined.items.len(), 2);
+        assert_eq!(joined.links.len(), 1);
+        assert_eq!(joined.links[0].0, 1, "link index shifts from 2 to 1 after the first two strokes merge");
+        // A hypothetical link on a skipped item is dropped rather than remapped onto an unrelated item.
+        with_link.links.push((1, Arc::from("https://skipped.example")));
+        let joined_drop = with_joins(&with_link);
+        assert_eq!(joined_drop.links.len(), 1);
+        assert_eq!(joined_drop.links[0].0, 1);
+    }
+
+    #[test]
+    fn raw_join_keeps_nearly_closed_open_path_open_alongside_joined_pair() {
+        use anicraft_geom::PathCmd;
+        // A single open path whose endpoints sit within SNAP (0.1 <= 0.2) alongside a distant
+        // right-angle pair in the same style run: the distant pair joins, while the open path
+        // must stay open and keep its caps (its outline matches outlining it alone).
+        let black = anicraft_doc::Rgba::BLACK;
+        let make = |path: &str| {
+            let st = Stroke::new(black, 10.0).with_style(anicraft_doc::StrokeStyle { cap: Cap::Square, join: Join::Miter, ..Default::default() });
+            DisplayItem { stroke: Some(st), ..raw_stroke_item(path, black, 10.0, Join::Miter) }
+        };
+        let nearly_closed = make("M 20 20 L 60 20 L 60 60 L 20 20.1");
+        let dl = raw_dl(vec![
+            nearly_closed.clone(),
+            make("M 200 20 L 240 20"),
+            make("M 240 20 L 240 60"),
+        ]);
+        let joined = with_joins(&dl);
+        assert_eq!(joined.items.len(), 2, "distant right-angle pair joins into one item");
+        let kept = &joined.items[0];
+        assert!(!kept.path.cmds.iter().any(|c| matches!(c, PathCmd::Close)), "nearly-closed open path must not be closed");
+        let st = nearly_closed.stroke.as_ref().unwrap();
+        let alone = stroke_outline(&nearly_closed.path, &nearly_closed.transform, st, crate::TOLERANCE);
+        let after = stroke_outline(&kept.path, &kept.transform, kept.stroke.as_ref().unwrap(), crate::TOLERANCE);
+        assert_eq!(after.cmds, alone.cmds, "unjoined open path must keep the exact same caps and outline");
+    }
+
+    #[test]
+    fn raw_join_leaves_semi_transparent_strokes_unjoined_and_blocking() {
+        let half = anicraft_doc::Rgba::new(0.0, 0.0, 0.0, 0.5);
+        let black = anicraft_doc::Rgba::BLACK;
+        // Two semi-transparent strokes sharing (20, 20) and crossing again at (70, 70).
+        let a_path = "M 20 20 L 120 20 L 20 120";
+        let b_path = "M 20 20 L 20 70 L 120 70";
+
+        let semi_cross = raw_dl(vec![
+            raw_stroke_item(a_path, half, 12.0, Join::Miter),
+            raw_stroke_item(b_path, half, 12.0, Join::Miter),
+        ]);
+        let joined_semi = with_joins(&semi_cross);
+        assert!(matches!(joined_semi, std::borrow::Cow::Borrowed(_)), "semi-transparent strokes must stay separate");
+        assert_eq!(joined_semi.items.len(), 2);
+        // Rendered crossing pixel (70, 70) must be darker than a single-stroke pixel (80, 20).
+        let view = crate::View { transform: Affine::IDENTITY, width: 140, height: 140, background: Some(anicraft_doc::Rgba::WHITE) };
+        let (pm, _) = crate::render(&semi_cross, &view).unwrap();
+        let single = pm.pixel(80, 20).unwrap();
+        let crossing_px = pm.pixel(70, 70).unwrap();
+        assert!(crossing_px[0] < single[0] - 0.15, "crossing must double-blend darker than a single stroke: cross={crossing_px:?}, single={single:?}");
+
+        // Same pair with opaque stroke colour but semi-transparent ColorTransform stays separate.
+        let mut ct_a = raw_stroke_item(a_path, black, 12.0, Join::Miter);
+        let mut ct_b = raw_stroke_item(b_path, black, 12.0, Join::Miter);
+        ct_a.color = anicraft_doc::ColorTransform::alpha(0.5);
+        ct_b.color = anicraft_doc::ColorTransform::alpha(0.5);
+        assert!(matches!(with_joins(&raw_dl(vec![ct_a, ct_b])), std::borrow::Cow::Borrowed(_)), "semi-transparent ColorTransform must keep strokes separate");
+
+        // Same crossing pair when fully opaque joins.
+        let opaque_cross = raw_dl(vec![
+            raw_stroke_item(a_path, black, 12.0, Join::Miter),
+            raw_stroke_item(b_path, black, 12.0, Join::Miter),
+        ]);
+        assert_eq!(with_joins(&opaque_cross).items.len(), 1, "opaque crossing pair still joins");
+
+        // A plain semi-transparent L-corner is NOT joined (opacity rule replaces quadratic clipping).
+        let semi_l = raw_dl(vec![
+            raw_stroke_item("M 20 20 L 100 20", half, 12.0, Join::Miter),
+            raw_stroke_item("M 100 20 L 100 100", half, 12.0, Join::Miter),
+        ]);
+        assert!(semi_l.stroke_joins.is_empty(), "semi-transparent corner must not join");
+        assert!(matches!(with_joins(&semi_l), std::borrow::Cow::Borrowed(_)));
+
+        // A semi-transparent third branch meeting an opaque corner still blocks joining there.
+        let opaque_with_semi_spur = raw_dl(vec![
+            raw_stroke_item("M 20 20 L 100 20", black, 12.0, Join::Miter),
+            raw_stroke_item("M 100 20 L 100 100", black, 12.0, Join::Miter),
+            raw_stroke_item("M 100 20 L 180 20", half, 12.0, Join::Miter),
+        ]);
+        assert!(opaque_with_semi_spur.stroke_joins.is_empty(), "semi-transparent branch must count as a blocking end at a 3-way corner");
+    }
+
+    #[test]
+    fn raw_join_counts_third_branch_across_intervening_fill() {
+        // Stroke A and stroke B meet at (100, 100), followed by a distant fill-only item, then
+        // stroke C meeting the same corner on the same drawing scope: degree is 3, so A and B
+        // must not join.
+        let black = anicraft_doc::Rgba::BLACK;
+        let fill_only = DisplayItem {
+            path: Arc::new(Path::from_svg("M 300 300 L 340 300 L 340 340 Z").unwrap()),
+            fill: Some(anicraft_doc::Paint::Solid(anicraft_doc::Rgba::new(1.0, 0.0, 0.0, 1.0))),
+            stroke: None,
+            ..raw_stroke_item("M 0 0 L 1 0", black, 10.0, Join::Miter)
+        };
+        let dl = raw_dl(vec![
+            raw_stroke_item("M 0 100 L 100 100", black, 10.0, Join::Miter),
+            raw_stroke_item("M 100 100 L 100 200", black, 10.0, Join::Miter),
+            fill_only.clone(),
+            raw_stroke_item("M 100 100 L 200 100", black, 10.0, Join::Miter),
+        ]);
+        let joined = with_joins(&dl);
+        assert!(matches!(joined, std::borrow::Cow::Borrowed(_)), "third branch after an intervening fill must prevent joining A and B");
+        assert_eq!(joined.items.len(), 4);
+
+        // If the third stroke is on a different layer (different drawing scope), A and B still join.
+        let mut other_layer_c = raw_stroke_item("M 100 100 L 200 100", black, 10.0, Join::Miter);
+        other_layer_c.layer = anicraft_doc::LayerId(1);
+        let dl_other = raw_dl(vec![
+            raw_stroke_item("M 0 100 L 100 100", black, 10.0, Join::Miter),
+            raw_stroke_item("M 100 100 L 100 200", black, 10.0, Join::Miter),
+            fill_only,
+            other_layer_c,
+        ]);
+        let joined_other = with_joins(&dl_other);
+        assert_eq!(joined_other.items.len(), 3, "stroke on another layer must not block joining A and B");
+    }
+
+    #[test]
+    fn raw_join_keeps_dashed_and_dotted_strokes_separate_while_joining_solid() {
+        let black = anicraft_doc::Rgba::BLACK;
+        let with_dash = |path: &str, dash: Option<anicraft_doc::Dash>| {
+            let st = Stroke::new(black, 6.0).with_style(anicraft_doc::StrokeStyle { cap: Cap::Butt, join: Join::Miter, dash, ..Default::default() });
+            DisplayItem { stroke: Some(st), ..raw_stroke_item(path, black, 6.0, Join::Miter) }
+        };
+        // 48-unit horizontal leg + vertical leg with 20-on / 8-off butt dashes: 32.5 units down
+        // the vertical leg has phase 4.5 (painted) when separate, vs 24.5 (gap) if joined.
+        let dash = anicraft_doc::Dash::dashed(20.0, 8.0);
+        let dashed = raw_dl(vec![
+            with_dash("M 20 20 L 68 20", dash.clone()),
+            with_dash("M 68 20 L 68 80", dash.clone()),
+        ]);
+        let joined_dashed = with_joins(&dashed);
+        assert!(matches!(joined_dashed, std::borrow::Cow::Borrowed(_)), "dashed strokes meeting at a corner must stay separate");
+        assert_eq!(joined_dashed.items.len(), 2);
+        let view = crate::View { transform: Affine::IDENTITY, width: 100, height: 100, background: Some(anicraft_doc::Rgba::WHITE) };
+        let (pm, _) = crate::render(&dashed, &view).unwrap();
+        let vertical_dash_px = pm.pixel(68, 52).unwrap();
+        assert!(vertical_dash_px[0] < 0.2, "second leg must keep its own dash phase (painted at y=52.5): {vertical_dash_px:?}");
+
+        // Dotted strokes also stay separate.
+        let dots = anicraft_doc::Dash::dotted(6.0);
+        let dotted = raw_dl(vec![
+            with_dash("M 20 20 L 68 20", dots.clone()),
+            with_dash("M 68 20 L 68 80", dots),
+        ]);
+        let joined_dotted = with_joins(&dotted);
+        assert!(matches!(joined_dotted, std::borrow::Cow::Borrowed(_)), "dotted strokes meeting at a corner must stay separate");
+        assert_eq!(joined_dotted.items.len(), 2);
+
+        // Solid strokes on the same corner still join.
+        let solid = raw_dl(vec![
+            with_dash("M 20 20 L 68 20", None),
+            with_dash("M 68 20 L 68 80", None),
+        ]);
+        let joined_solid = with_joins(&solid);
+        assert_eq!(joined_solid.items.len(), 1, "solid strokes meeting at a corner still join");
+
+        // A dashed third branch at a solid corner still counts toward endpoint degree.
+        let solid_with_dashed_spur = raw_dl(vec![
+            with_dash("M 20 20 L 68 20", None),
+            with_dash("M 68 20 L 68 80", None),
+            with_dash("M 68 20 L 96 20", dash),
+        ]);
+        assert!(matches!(with_joins(&solid_with_dashed_spur), std::borrow::Cow::Borrowed(_)), "dashed branch at a three-way junction must still keep solid legs unjoined");
     }
 }

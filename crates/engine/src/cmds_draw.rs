@@ -1118,7 +1118,9 @@ fn selection_list(s: &Session) -> anicraft_doc::DisplayList {
             i
         })
         .collect();
-    anicraft_doc::DisplayList { items, clip_parents, clip_modes: full.clip_modes.clone(), groups, links: Vec::new(), left_out: full.left_out }
+    let mut dl = anicraft_doc::DisplayList { items, clip_parents, clip_modes: full.clip_modes.clone(), groups, links: Vec::new(), left_out: full.left_out, stroke_joins: Vec::new() };
+    anicraft_doc::record_display_joins(&mut dl);
+    dl
 }
 
 /// Convert to Bitmap (#463): the selection, drawn by the CPU renderer on whole pixels of the

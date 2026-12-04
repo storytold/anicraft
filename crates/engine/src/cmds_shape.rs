@@ -243,11 +243,34 @@ pub fn stroke_outline(path: &Path, st: &Stroke, m: &Affine) -> Option<Path> {
 }
 
 fn lines_to_fills(s: &mut Session, p: &Value) -> Result<Value> {
+    // Raw stroke runs of one style that meet at a plain corner are chained first, with the same
+    // core evaluation and the exports use (ADR 0136, #589), so the fill has the corner's join
+    // instead of two caps: the first run of a chain is outlined along the whole chain, the others
+    // are taken by it (they make nothing).
+    let ids: Vec<ElementId> = match id_param(p)? {
+        Some(id) => vec![id],
+        None => s.selection.on(s.layer),
+    };
+    let shown = s.visible_elements();
+    let mut chained: std::collections::HashMap<ElementId, Option<Arc<Path>>> = std::collections::HashMap::new();
+    for j in anicraft_doc::plan_element_joins(&shown, |el| ids.contains(&el.id) && matches!(&el.kind, ElementKind::Shape(sh) if sh.warp.is_none())) {
+        for r in &j.replaces {
+            if let Some(el) = shown.get(*r) {
+                chained.insert(el.id, (*r == j.at).then(|| j.path.clone()));
+            }
+        }
+    }
     let mut budget = MAX_OUTLINES;
     let (converted, made) = rewrite(s, p, "the selection has no lines to convert (select shapes with a stroke)", |el, sh, inv| {
         let Some(st) = &sh.stroke else { return Ok(None) };
+        let path = match chained.get(&el.id) {
+            Some(Some(whole)) => whole,
+            // Drawn by the chain's first run.
+            Some(None) => return Ok(Some(Vec::new())),
+            None => &sh.path,
+        };
         budget = budget.checked_sub(1).ok_or_else(|| EngineError::State(format!("that is more than {MAX_OUTLINES} lines at once. Convert them a part at a time")))?;
-        let outline = stroke_outline(&sh.path, st, &el.transform).ok_or_else(|| too_intricate("This line"))?;
+        let outline = stroke_outline(path, st, &el.transform).ok_or_else(|| too_intricate("This line"))?;
         if outline.is_empty() {
             // A line that draws nothing (no width) has no outline to keep.
             return Ok(None);

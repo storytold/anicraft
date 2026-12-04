@@ -659,12 +659,138 @@ fn sub_end(s: &Sub) -> Vec2 {
     s.segs.last().map_or(s.start, |g| g[2])
 }
 
-/// The last remaining run with an end within `tol` of `at`, scanning at most [`CHAIN_SCAN`]
-/// entries per cell (taken runs at the back of a list are dropped as they are met). `steps`
-/// counts the entries looked at.
-fn chain_find(grid: &mut HashMap<(i64, i64), Vec<usize>>, slots: &[Option<Sub>], at: Vec2, tol: f32, cell: f32, steps: &mut usize) -> Option<usize> {
-    let key = |v: Vec2| ((v.x / cell).floor() as i64, (v.y / cell).floor() as i64);
-    let (kx, ky) = key(at);
+/// Hashed grid of open subpath endpoints (cell size `tol`), shared across runs of one merged
+/// drawing so every stroke's endpoints count toward plain-corner degree in linear time.
+#[derive(Clone, Debug)]
+pub struct EndpointGrid {
+    cell: f32,
+    ends: HashMap<(i64, i64), Vec<Vec2>>,
+}
+
+impl EndpointGrid {
+    pub fn new(tol: f32) -> EndpointGrid {
+        let cell = if tol.is_finite() && tol > 0.0 { tol } else { 1.0 };
+        EndpointGrid { cell, ends: HashMap::new() }
+    }
+
+    fn key(&self, v: Vec2) -> (i64, i64) {
+        ((v.x / self.cell).floor() as i64, (v.y / self.cell).floor() as i64)
+    }
+
+    /// Records one endpoint (non-finite points are ignored).
+    pub fn push(&mut self, p: Vec2) {
+        if p.is_finite() {
+            let k = self.key(p);
+            self.ends.entry(k).or_default().push(p);
+        }
+    }
+
+    /// Records the transformed start and end of every finite open subpath (with at least one
+    /// segment) in `p`. Closed subpaths have no open ends and are skipped.
+    pub fn push_open_ends(&mut self, p: &Path, xf: &crate::Affine) {
+        let mut collected: Vec<(Vec2, Vec2)> = Vec::new();
+        let mut start: Option<Vec2> = None;
+        let mut last = xf.apply(Vec2::ZERO);
+        let mut has_seg = false;
+        for cmd in &p.cmds {
+            match *cmd {
+                PathCmd::MoveTo(q) => {
+                    if let Some(s) = start.take()
+                        && has_seg
+                    {
+                        collected.push((s, last));
+                    }
+                    let t = xf.apply(q);
+                    if !t.is_finite() {
+                        return;
+                    }
+                    start = Some(t);
+                    last = t;
+                    has_seg = false;
+                }
+                PathCmd::LineTo(q) => {
+                    let t = xf.apply(q);
+                    if !t.is_finite() {
+                        return;
+                    }
+                    start.get_or_insert(last);
+                    last = t;
+                    has_seg = true;
+                }
+                PathCmd::QuadTo(c, q) => {
+                    let (ct, qt) = (xf.apply(c), xf.apply(q));
+                    if !(ct.is_finite() && qt.is_finite()) {
+                        return;
+                    }
+                    start.get_or_insert(last);
+                    last = qt;
+                    has_seg = true;
+                }
+                PathCmd::CubicTo(c1, c2, q) => {
+                    let (c1t, c2t, qt) = (xf.apply(c1), xf.apply(c2), xf.apply(q));
+                    if !(c1t.is_finite() && c2t.is_finite() && qt.is_finite()) {
+                        return;
+                    }
+                    start.get_or_insert(last);
+                    last = qt;
+                    has_seg = true;
+                }
+                PathCmd::Close => {
+                    if let Some(s) = start.take() {
+                        last = s;
+                    }
+                    has_seg = false;
+                }
+            }
+        }
+        if let Some(s) = start
+            && has_seg
+        {
+            collected.push((s, last));
+        }
+        for (s, e) in collected {
+            self.push(s);
+            self.push(e);
+        }
+    }
+
+    /// Whether exactly two open endpoints in this grid lie within `tol` of `at`: a plain corner,
+    /// where the line can only go on one way. Where three or more meet (a crossing, a spur, or a
+    /// blocking stroke), [`chain`] joins nothing there. A cell crowded beyond [`CHAIN_SCAN`] ends
+    /// counts as a junction.
+    fn plain_corner(&self, at: Vec2, tol: f32, steps: &mut usize) -> bool {
+        if !at.is_finite() {
+            return false;
+        }
+        let (kx, ky) = self.key(at);
+        let mut n = 0;
+        for dx in -1..=1_i64 {
+            for dy in -1..=1_i64 {
+                let Some(list) = self.ends.get(&(kx.saturating_add(dx), ky.saturating_add(dy))) else { continue };
+                if list.len() > CHAIN_SCAN {
+                    return false;
+                }
+                *steps += list.len();
+                n += list.iter().filter(|e| e.distance(at) <= tol).count();
+            }
+        }
+        n == 2
+    }
+}
+
+/// One subpath tagged with its source index.
+type TaggedSub = (Sub, usize);
+/// One chained subpath together with the source indices that formed it.
+type ChainedSub = (Sub, Vec<usize>);
+
+/// The last remaining run with an end within `tol` of `at` whose matched end is also a plain
+/// corner, scanning at most [`CHAIN_SCAN`] entries per cell (taken runs at the back of a list are
+/// dropped as they are met). `steps` counts the entries looked at.
+fn chain_find(grid: &mut HashMap<(i64, i64), Vec<usize>>, ends: &EndpointGrid, slots: &[Option<TaggedSub>], at: Vec2, tol: f32, steps: &mut usize) -> Option<usize> {
+    if !at.is_finite() {
+        return None;
+    }
+    let (kx, ky) = ends.key(at);
     let mut best: Option<usize> = None;
     for dx in -1..=1_i64 {
         for dy in -1..=1_i64 {
@@ -676,7 +802,7 @@ fn chain_find(grid: &mut HashMap<(i64, i64), Vec<usize>>, slots: &[Option<Sub>],
                 *steps += 1;
                 seen += 1;
                 let Some(&i) = list.get(k) else { break };
-                let Some(s) = slots.get(i).and_then(Option::as_ref) else {
+                let Some((s, _)) = slots.get(i).and_then(Option::as_ref) else {
                     if k + 1 == list.len() {
                         list.pop();
                     }
@@ -685,7 +811,15 @@ fn chain_find(grid: &mut HashMap<(i64, i64), Vec<usize>>, slots: &[Option<Sub>],
                 if best.is_some_and(|b| b >= i) {
                     break;
                 }
-                if s.start.distance(at) <= tol || sub_end(s).distance(at) <= tol {
+                let matched = if s.start.distance(at) <= tol {
+                    Some(s.start)
+                } else {
+                    let e = sub_end(s);
+                    (e.distance(at) <= tol).then_some(e)
+                };
+                if let Some(m) = matched
+                    && (m == at || ends.plain_corner(m, tol, steps))
+                {
                     best = Some(i);
                     break;
                 }
@@ -695,73 +829,63 @@ fn chain_find(grid: &mut HashMap<(i64, i64), Vec<usize>>, slots: &[Option<Sub>],
     best
 }
 
-/// Whether exactly two run ends of `ends` lie within `tol` of `at`: a plain corner, where the
-/// line can only go on one way. Where three or more meet (a crossing, a spur), which run
-/// continues the line is a guess, so [`chain`] joins nothing there. A cell crowded beyond
-/// [`CHAIN_SCAN`] ends counts as a junction.
-fn plain_corner(ends: &HashMap<(i64, i64), Vec<Vec2>>, at: Vec2, tol: f32, cell: f32, steps: &mut usize) -> bool {
-    let key = |v: Vec2| ((v.x / cell).floor() as i64, (v.y / cell).floor() as i64);
-    let (kx, ky) = key(at);
-    let mut n = 0;
-    for dx in -1..=1_i64 {
-        for dy in -1..=1_i64 {
-            let Some(list) = ends.get(&(kx.saturating_add(dx), ky.saturating_add(dy))) else { continue };
-            if list.len() > CHAIN_SCAN {
-                return false;
-            }
-            *steps += list.len();
-            n += list.iter().filter(|e| e.distance(at) <= tol).count();
-        }
-    }
-    n == 2
-}
-
-/// [`chain`], and the work it took: endpoint lookup steps plus segments moved.
-pub fn chain_counted(p: &Path, tol: f32) -> (Path, usize) {
-    let (mut out, mut open): (Vec<Sub>, Vec<Sub>) = subpaths(p).into_iter().partition(|s| s.closed);
+/// Shared linear-time chaining engine: chains tagged open subpaths at plain corners (degree 2 in
+/// `ends`). When `close_at_junction` is true (shape morphing), any multi-segment chain whose ends
+/// meet closes; when false (stroke joins), a loop closes only if at least two subpaths joined and
+/// the closing corner itself has degree 2.
+fn chain_core(subs: Vec<TaggedSub>, ends: &EndpointGrid, tol: f32, close_at_junction: bool) -> (Vec<ChainedSub>, usize) {
+    let (closed, mut open): (Vec<TaggedSub>, Vec<TaggedSub>) = subs.into_iter().partition(|(s, _)| s.closed);
+    let mut out: Vec<ChainedSub> = closed.into_iter().map(|(s, tag)| (s, vec![tag])).collect();
     open.reverse(); // popped in drawing order
     let end = sub_end;
-    // Endpoints are looked up through a hashed grid of cell size `tol`.
-    let cell = if tol.is_finite() && tol > 0.0 { tol } else { 1.0 };
-    let key = |v: Vec2| ((v.x / cell).floor() as i64, (v.y / cell).floor() as i64);
     let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
-    let mut ends: HashMap<(i64, i64), Vec<Vec2>> = HashMap::new();
-    for (i, s) in open.iter().enumerate() {
-        let (a, b) = (key(s.start), key(end(s)));
+    for (i, (s, _)) in open.iter().enumerate() {
+        let (a, b) = (ends.key(s.start), ends.key(end(s)));
         grid.entry(a).or_default().push(i);
         if b != a {
             grid.entry(b).or_default().push(i);
         }
-        ends.entry(a).or_default().push(s.start);
-        ends.entry(b).or_default().push(end(s));
     }
-    let mut slots: Vec<Option<Sub>> = open.into_iter().map(Some).collect();
+    let mut slots: Vec<Option<TaggedSub>> = open.into_iter().map(Some).collect();
     let mut steps = 0;
-    while let Some(mut cur) = slots.iter_mut().rev().find_map(Option::take) {
+    let can_close = |start: Vec2, tail: Vec2, seg_count: usize, merged: bool, steps: &mut usize| -> bool {
+        if seg_count <= 1 || tail.distance(start) > tol {
+            return false;
+        }
+        if close_at_junction {
+            return true;
+        }
+        merged && ends.plain_corner(start, tol, steps) && (tail == start || ends.plain_corner(tail, tol, steps))
+    };
+    while let Some((mut cur, tag)) = slots.iter_mut().rev().find_map(Option::take) {
         while matches!(slots.last(), Some(None)) {
             slots.pop();
             steps += 1;
         }
+        let mut sources = vec![tag];
+        let mut merged = false;
         // The run grows at both ends in a deque, so a prepended piece costs its own length
         // and never moves the segments already gathered.
         let mut segs: VecDeque<Seg> = VecDeque::from(std::mem::take(&mut cur.segs));
         steps += segs.len();
         loop {
             let tail = segs.back().map_or(cur.start, |g| g[2]);
-            // Back at its start: the outline is closed, whatever else touches it there.
-            if segs.len() > 1 && tail.distance(cur.start) <= tol {
+            // Back at its start: stop growing the loop.
+            if can_close(cur.start, tail, segs.len(), merged, &mut steps) {
                 break;
             }
-            if plain_corner(&ends, tail, tol, cell, &mut steps)
-                && let Some(next) = chain_find(&mut grid, &slots, tail, tol, cell, &mut steps).and_then(|j| slots.get_mut(j)?.take())
+            if ends.plain_corner(tail, tol, &mut steps)
+                && let Some((next, ntag)) = chain_find(&mut grid, ends, &slots, tail, tol, &mut steps).and_then(|j| slots.get_mut(j)?.take())
             {
                 let next = if next.start.distance(tail) <= tol { next } else { reverse(&next) };
                 steps += next.segs.len();
                 segs.extend(next.segs);
+                sources.push(ntag);
+                merged = true;
                 continue;
             }
-            if plain_corner(&ends, cur.start, tol, cell, &mut steps)
-                && let Some(prev) = chain_find(&mut grid, &slots, cur.start, tol, cell, &mut steps).and_then(|j| slots.get_mut(j)?.take())
+            if ends.plain_corner(cur.start, tol, &mut steps)
+                && let Some((prev, ptag)) = chain_find(&mut grid, ends, &slots, cur.start, tol, &mut steps).and_then(|j| slots.get_mut(j)?.take())
             {
                 let prev = if end(&prev).distance(cur.start) <= tol { prev } else { reverse(&prev) };
                 steps += prev.segs.len();
@@ -769,21 +893,65 @@ pub fn chain_counted(p: &Path, tol: f32) -> (Path, usize) {
                     segs.push_front(g);
                 }
                 cur.start = prev.start;
+                sources.push(ptag);
+                merged = true;
                 continue;
             }
             break;
         }
         cur.segs = Vec::from(segs);
         steps += cur.segs.len();
-        if cur.segs.len() > 1 && end(&cur).distance(cur.start) <= tol {
+        if can_close(cur.start, end(&cur), cur.segs.len(), merged, &mut steps) {
             if let Some(g) = cur.segs.last_mut() {
                 g[2] = cur.start;
             }
             cur.closed = true;
         }
-        out.push(cur);
+        out.push((cur, sources));
     }
-    (to_path(&out), steps)
+    (out, steps)
+}
+
+/// [`chain`], and the work it took: endpoint lookup steps plus segments moved.
+pub fn chain_counted(p: &Path, tol: f32) -> (Path, usize) {
+    chain_counted_with(p, &[], tol)
+}
+
+/// [`chain_counted`] with extra `blockers` endpoints that count toward corner degree without
+/// being chained themselves (e.g. a dashed or semi-transparent stroke meeting a corner so a
+/// three-way junction stays unjoined).
+pub fn chain_counted_with(p: &Path, blockers: &[Vec2], tol: f32) -> (Path, usize) {
+    let subs: Vec<(Sub, usize)> = subpaths(p).into_iter().map(|s| (s, 0)).collect();
+    let mut ends = EndpointGrid::new(tol);
+    for (s, _) in &subs {
+        if !s.closed {
+            ends.push(s.start);
+            ends.push(sub_end(s));
+        }
+    }
+    for &b in blockers {
+        ends.push(b);
+    }
+    let (chained, steps) = chain_core(subs, &ends, tol, true);
+    let subs: Vec<Sub> = chained.into_iter().map(|(s, _)| s).collect();
+    (to_path(&subs), steps)
+}
+
+/// Chains `pieces` (already in the coordinate space of `ends`) at plain degree-2 corners in
+/// `ends`, returning each resulting subpath together with the indices into `pieces` that formed
+/// it, and the counted work. Unlike [`chain_counted`], a loop closes only when at least two
+/// pieces joined and the closing corner itself has degree 2 (so a single nearly-closed path stays
+/// open and a triangle with a spur stays open at the spur).
+pub fn chain_pieces_with_grid(pieces: &[Path], ends: &EndpointGrid, tol: f32) -> (Vec<(Path, Vec<usize>)>, usize) {
+    let mut subs = Vec::with_capacity(pieces.len());
+    for (idx, p) in pieces.iter().enumerate() {
+        for s in subpaths(p) {
+            subs.push((s, idx));
+        }
+    }
+    let (chained, steps) = chain_core(subs, ends, tol, false);
+    let out = chained.into_iter().map(|(s, tags)| (to_path(&[s]), tags)).collect();
+    (out, steps)
 }
 
 /// The shape `t` of the way from `a` to `b` (0 = `a`, 1 = `b`), for any two paths.
@@ -1136,5 +1304,19 @@ mod tests {
         let subs = subpaths(&c);
         assert_eq!(subs.len(), n + 1);
         assert_eq!(subs.iter().filter(|s| s.segs.len() == n).count(), 1);
+    }
+
+    #[test]
+    fn chain_counted_with_respects_blocking_endpoints() {
+        let (a, b, c) = (Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0));
+        let mut p = Path::default();
+        p.move_to(a).line_to(b);
+        p.move_to(b).line_to(c);
+        // Without blockers the corner joins into one 2-segment path.
+        let (joined, _) = chain_counted_with(&p, &[], 0.01);
+        assert_eq!(subpaths(&joined).len(), 1);
+        // With a blocker at B, degree at B is 3 so the corner stays unjoined.
+        let (blocked, _) = chain_counted_with(&p, &[b], 0.01);
+        assert_eq!(subpaths(&blocked).len(), 2);
     }
 }

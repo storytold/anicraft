@@ -303,6 +303,45 @@ fn a_straight_line_becomes_four_points_and_keeps_its_colour() {
 }
 
 #[test]
+fn lines_to_fills_chains_raw_miter_corner_to_miter_tip() {
+    // Two lines forming an acute corner at (200, 100) with Miter join and Butt caps:
+    // as raw lines they chain before outlining, so the fill reaches the sharp miter tip past
+    // x = 200; as drawing objects (unjoined, caps only) the outer corner is cut off.
+    let convert = |object: bool, color: &str| {
+        let mut s = blank(object);
+        run(&mut s, "draw.line", json!({"x0": 100, "y0": 100, "x1": 200, "y1": 100, "stroke": color, "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+        run(&mut s, "draw.line", json!({"x0": 200, "y0": 100, "x1": 140, "y1": 180, "stroke": color, "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+        run(&mut s, "edit.select_all", json!({}));
+        let v = run(&mut s, "modify.lines_to_fills", json!({}));
+        let max_x = shapes(&s).iter().filter(|(_, sh, _)| sh.fill.is_some()).map(|(_, sh, m)| sh.path.bounds().transformed(m).max.x).fold(f32::NEG_INFINITY, f32::max);
+        (v["converted"].as_u64().unwrap(), max_x, s)
+    };
+    let (raw_n, raw_max_x, raw_s) = convert(false, "#000000");
+    let (obj_n, obj_max_x, _) = convert(true, "#000000");
+    assert_eq!(raw_n, 2, "both raw lines count as converted");
+    assert_eq!(obj_n, 2);
+    assert!(raw_max_x > obj_max_x + 5.0, "joined miter tip reaches strictly farther right than butt-capped objects: raw={raw_max_x}, obj={obj_max_x}");
+    assert!(shapes(&raw_s).iter().all(|(_, sh, _)| sh.stroke.is_none() && sh.fill.is_some()));
+
+    // Semi-transparent raw lines do NOT join (bounds match unjoined caps).
+    let (_, semi_max_x, _) = convert(false, "#00000080");
+    assert!((semi_max_x - obj_max_x).abs() < 0.5, "semi-transparent corner must not join: semi={semi_max_x}, obj={obj_max_x}");
+
+    // A 3-way junction does NOT join the black pair (select only the two black lines while red blocks).
+    let mut s3 = blank(false);
+    run(&mut s3, "draw.line", json!({"x0": 100, "y0": 100, "x1": 200, "y1": 100, "stroke": "#000000", "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+    run(&mut s3, "draw.line", json!({"x0": 200, "y0": 100, "x1": 140, "y1": 180, "stroke": "#000000", "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+    run(&mut s3, "draw.line", json!({"x0": 200, "y0": 100, "x1": 280, "y1": 100, "stroke": "#ff0000", "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+    let black_ids: Vec<ElementId> = shapes(&s3).iter().filter(|(_, sh, _)| sh.stroke.as_ref().is_some_and(|st| st.color == Rgba::BLACK)).map(|(id, ..)| *id).collect();
+    assert_eq!(black_ids.len(), 2);
+    s3.selection.clear();
+    s3.selection.extend_on(s3.layer, black_ids);
+    run(&mut s3, "modify.lines_to_fills", json!({}));
+    let three_max_x = shapes(&s3).iter().filter(|(_, sh, _)| solid(sh) == Some(Rgba::BLACK)).map(|(_, sh, m)| sh.path.bounds().transformed(m).max.x).fold(f32::NEG_INFINITY, f32::max);
+    assert!((three_max_x - obj_max_x).abs() < 0.5, "3-way junction must not join the black pair: three={three_max_x}, obj={obj_max_x}");
+}
+
+#[test]
 fn an_object_keeps_its_fill_and_gets_the_outline_above_it() {
     let mut s = blank(true);
     let id = run(&mut s, "draw.rect", json!({"x": 100, "y": 100, "w": 100, "h": 60, "fill": "#3366ff", "stroke": "#000000", "stroke_width": 4, "join": "miter"}))["element"].as_u64().unwrap();
