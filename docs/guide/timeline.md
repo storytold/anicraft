@@ -86,9 +86,11 @@ The camera layer is left alone.
 
 To work on one layer without the others' rows in the way, click the **View only the active
 layer** button beside the **Layers** heading (the one after the parenting view's): the timeline
-shows the active layer's row alone (or an active folder with the layers inside it), following you
-as you pick another layer (with the arrow keys or the stage). The other layers stay on the stage,
-and their settings are untouched. Click the button again to see every row.
+shows the active layer's row alone (or an active folder with the layers inside it), and keeps
+showing it while you pick other layers, so you can move between the layers of a folder without
+the view jumping. To view another layer or folder, make it active and click the button again;
+click it with the layer it shows still active to see every row. The other layers stay on the
+stage, and their settings are untouched.
 
 To give the frames more room, drag the line between the layer names and the frames to the left
 (or to the right for long layer names). Double-click the line to put it back. AniCraft remembers

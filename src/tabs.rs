@@ -67,6 +67,7 @@ doc_view! { app;
     tl_vscroll: f32 = 0.0,
     tl_last_layer: Option<LayerId> = None,
     tl_collapsed: HashSet<LayerId> = HashSet::new(),
+    tl_only_root: Option<LayerId> = None,
     timeline_focus: bool = false,
     frame_sel: Option<crate::timeline::FrameSel> = None,
     library_sel: Option<LibraryItem> = None,
