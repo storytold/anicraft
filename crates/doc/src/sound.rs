@@ -675,7 +675,22 @@ pub fn voices(doc: &Document, rate: u32) -> Vec<Voice> {
         let st = Stretch { g0: u64::from(doc.scene_start(si)), l0: 0, n: u64::from(scene.timeline.frame_count()), advancing: true, enters: true, gain: 1.0 };
         lay.timeline(&scene.timeline, st, 0);
     }
-    let mut placed = lay.placed;
+    resolve_voices(doc, lay.placed, movie_end, rate)
+}
+
+/// Every sound of `tl` (every layer but guides, and the sounds inside the symbols on it), laid
+/// out from frame 0 in output frames at `rate`, in the order they start. Same rules as [`voices`],
+/// scoped to one timeline (used when editing a symbol so sounds outside it are not heard).
+pub fn timeline_voices(doc: &Document, tl: &Timeline, rate: u32) -> Vec<Voice> {
+    let fps = doc.stage.fps;
+    let end = frame_start(u64::from(tl.frame_count()), fps, rate);
+    let mut lay = Layout { doc, fps, rate, sounding: sounding_symbols(doc), placed: Vec::new(), budget: MAX_STRETCHES };
+    let st = Stretch { g0: 0, l0: 0, n: u64::from(tl.frame_count()), advancing: true, enters: true, gain: 1.0 };
+    lay.timeline(tl, st, 0);
+    resolve_voices(doc, lay.placed, end, rate)
+}
+
+fn resolve_voices(doc: &Document, mut placed: Vec<Placed>, end: u64, rate: u32) -> Vec<Voice> {
     // Stable: sounds starting together keep scene, layer and keyframe order.
     placed.sort_by_key(|p| p.at);
     let mut out: Vec<(SoundId, Voice)> = Vec::new();
@@ -695,7 +710,7 @@ pub fn voices(doc: &Document, rate: u32) -> Vec<Voice> {
             _ => {}
         }
         let Some(dec) = doc.sound(sound).and_then(Sound::decoded) else { continue };
-        let heard = p.fs.heard(p.fs.play(dec.pcm.frames() as u64, dec.pcm.rate, rate), p.span, movie_end.saturating_sub(p.at));
+        let heard = p.fs.heard(p.fs.play(dec.pcm.frames() as u64, dec.pcm.rate, rate), p.span, end.saturating_sub(p.at));
         if let Some(v) = voice(&dec.pcm, &p.fs, p.at, p.skip, heard, heard, p.limit, p.gain, rate) {
             out.push((sound, v));
         }
@@ -751,6 +766,42 @@ pub fn has_sounds(doc: &Document) -> bool {
 /// Whether any keyframe in the document has a stream sound (what scrubbing plays).
 pub fn has_streams(doc: &Document) -> bool {
     doc.timelines().any(|tl| tl.layers.iter().any(|l| l.keyframes.iter().any(|k| k.sound.as_ref().is_some_and(|f| f.sync == SoundSync::Stream))))
+}
+
+/// Whether `tl` (excluding guide, folder and camera layers) or any non-button symbol reachable
+/// from it holds a sound matching `pred`.
+fn timeline_has(doc: &Document, tl: &Timeline, pred: impl Fn(&FrameSound) -> bool) -> bool {
+    let mut visited: HashSet<SymbolId> = HashSet::new();
+    let mut stack: Vec<&Timeline> = vec![tl];
+    while let Some(cur) = stack.pop() {
+        for layer in cur.layers.iter().filter(|l| !matches!(l.kind, LayerKind::Guide | LayerKind::Folder | LayerKind::Camera)) {
+            for k in &layer.keyframes {
+                if k.sound.as_ref().is_some_and(&pred) {
+                    return true;
+                }
+                for el in crate::expand_groups(&k.elements).iter() {
+                    if let ElementKind::Symbol { symbol, .. } = &el.kind
+                        && visited.insert(*symbol)
+                        && let Some(sym) = doc.symbol(*symbol)
+                        && sym.kind != SymbolKind::Button
+                    {
+                        stack.push(&sym.timeline);
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether `tl` (or a non-button symbol nested inside it) holds any sound.
+pub fn timeline_has_sounds(doc: &Document, tl: &Timeline) -> bool {
+    timeline_has(doc, tl, |_| true)
+}
+
+/// Whether `tl` (or a non-button symbol nested inside it) holds any stream sound.
+pub fn timeline_has_streams(doc: &Document, tl: &Timeline) -> bool {
+    timeline_has(doc, tl, |f| f.sync == SoundSync::Stream)
 }
 
 #[cfg(test)]

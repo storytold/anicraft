@@ -12,8 +12,9 @@
 //! later (a device plugged in, or a new default device, is picked up without a restart).
 
 use anicraft_audio::{Pcm, Player, Voice, VoiceKind};
-use anicraft_engine::StateId;
-use anicraft_engine::doc::{Document, sound};
+use anicraft_engine::doc::sound;
+use anicraft_engine::editing::SoundScope;
+use anicraft_engine::{Session, StateId};
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -52,8 +53,8 @@ pub struct SoundOut {
     rate: u32,
     /// The monitor volume (`0..=1`, 0 when muted), kept across reopened devices.
     volume: f32,
-    /// The document state and frame rate the player's voices were laid out for.
-    laid_out: Option<(StateId, u32)>,
+    /// The document state, frame rate and editing scope the player's voices were laid out for.
+    laid_out: Option<(StateId, u32, SoundScope)>,
     /// A library preview or Test Movie is loaded instead of the movie's sounds.
     previewing: bool,
     /// The last problem said, so the same one isn't said again on every retry.
@@ -170,35 +171,36 @@ impl SoundOut {
         }
     }
 
-    /// Lays the document's sounds out again if it changed since (edits are heard at once,
-    /// even mid-playback).
-    pub fn sync(&mut self, doc: &Document, state: StateId) {
-        let key = (state, doc.stage.fps.to_bits());
+    /// Lays the edited timeline's sounds out again if the document or editing scope changed
+    /// since (edits are heard at once, even mid-playback).
+    pub fn sync(&mut self, s: &Session) {
+        let key = (s.state, s.doc.stage.fps.to_bits(), s.sound_scope());
         if self.laid_out == Some(key) && !self.previewing {
             return;
         }
-        let voices = Arc::new(sound::voices(doc, self.rate));
+        let voices = Arc::new(s.sound_voices(self.rate));
         self.previewing = false;
         self.laid_out = Some(key);
         self.with_player(|p| p.set_voices(voices));
     }
 
-    /// Starts sound from movie frame `frame`; whether it plays (the device is there and the
-    /// movie has sounds), in which case the playhead should follow [`SoundOut::frame`].
-    pub fn play(&mut self, doc: &Document, state: StateId, frame: u32) -> bool {
-        if !sound::has_sounds(doc) || !self.ready() {
+    /// Starts sound from frame `frame` of the active sound timeline; whether it plays (the
+    /// device is there and this timeline has sounds), in which case the playhead should follow
+    /// [`SoundOut::frame`].
+    pub fn play(&mut self, s: &Session, frame: u32) -> bool {
+        if !s.has_sounds_in_scope() || !self.ready() {
             return false;
         }
-        self.sync(doc, state);
-        let at = sound::frame_start(u64::from(frame), doc.stage.fps, self.rate);
+        self.sync(s);
+        let at = sound::frame_start(u64::from(frame), s.doc.stage.fps, self.rate);
         self.with_player(|p| p.play(at)).is_some()
     }
 
-    /// Looped playback went round to movie frame `frame`: sound carries on from there, the
-    /// event sounds still sounding playing to their end.
-    pub fn wrap(&mut self, doc: &Document, state: StateId, frame: u32) {
-        self.sync(doc, state);
-        let at = sound::frame_start(u64::from(frame), doc.stage.fps, self.rate);
+    /// Looped playback went round to frame `frame` of the active sound timeline: sound carries on
+    /// from there, the event sounds still sounding playing to their end.
+    pub fn wrap(&mut self, s: &Session, frame: u32) {
+        self.sync(s);
+        let at = sound::frame_start(u64::from(frame), s.doc.stage.fps, self.rate);
         self.with_player(|p| p.wrap(at));
     }
 
@@ -207,14 +209,14 @@ impl SoundOut {
         self.with_player(Player::finish);
     }
 
-    /// A short snippet of the stream sounds at movie frame `frame` (scrubbing): one frame, or
-    /// a twentieth of a second at high frame rates.
-    pub fn scrub(&mut self, doc: &Document, state: StateId, frame: u32) {
-        if !sound::has_streams(doc) || !self.ready() {
+    /// A short snippet of the stream sounds at frame `frame` of the active sound timeline
+    /// (scrubbing): one frame, or a twentieth of a second at high frame rates.
+    pub fn scrub(&mut self, s: &Session, frame: u32) {
+        if !s.has_streams_in_scope() || !self.ready() {
             return;
         }
-        self.sync(doc, state);
-        let fps = doc.stage.fps;
+        self.sync(s);
+        let fps = s.doc.stage.fps;
         let at = sound::frame_start(u64::from(frame), fps, self.rate);
         let one = sound::frame_start(u64::from(frame) + 1, fps, self.rate).saturating_sub(at);
         let len = one.max((f64::from(self.rate) * MIN_SCRUB_SECS) as u64);
@@ -278,6 +280,14 @@ impl SoundOut {
     /// Fades out and goes quiet (event sounds playing out included).
     pub fn stop(&mut self) {
         self.with_player(Player::stop);
+    }
+
+    /// Silences timeline playback or scrubbing when switching timelines, without cutting a
+    /// Library preview or Test Movie.
+    pub fn stop_timeline(&mut self) {
+        if !self.previewing {
+            self.stop();
+        }
     }
 
     pub fn is_playing(&self) -> bool {
@@ -410,7 +420,7 @@ fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(device: &cpal::Device, co
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use anicraft_engine::Session;
     use std::cell::Cell;
@@ -421,11 +431,11 @@ mod tests {
 
     /// A fake device: the test says when time passes and pulls the buffers itself.
     #[derive(Clone, Default)]
-    struct Fake {
+    pub(crate) struct Fake {
         time: Rc<Cell<f64>>,
         /// Refuse to open (no device).
         refuse: Rc<Cell<bool>>,
-        opened: Rc<Cell<u32>>,
+        pub(crate) opened: Rc<Cell<u32>>,
         rate: Rc<Cell<u32>>,
         shared: Rc<std::cell::RefCell<Option<Opened>>>,
     }
@@ -445,11 +455,11 @@ mod tests {
     }
 
     impl Fake {
-        fn new(rate: u32) -> Fake {
+        pub(crate) fn new(rate: u32) -> Fake {
             Fake { rate: Rc::new(Cell::new(rate)), ..Fake::default() }
         }
         /// The device's callback: one buffer of `frames` stereo frames, `latency` frames deep.
-        fn pull(&self, frames: usize, latency: u64) -> Vec<f32> {
+        pub(crate) fn pull(&self, frames: usize, latency: u64) -> Vec<f32> {
             let mut buf = vec![0.0; frames * 2];
             if let Some((shared, _)) = &*self.shared.borrow() {
                 let mut s = shared.lock().unwrap();
@@ -510,7 +520,7 @@ mod tests {
         let s = streaming(fps, 30, rate);
         let fake = Fake::new(rate);
         let mut out = SoundOut::with_output(Box::new(fake.clone()));
-        assert!(out.play(&s.doc, s.state, 0));
+        assert!(out.play(&s, 0));
         let latency = 441; // 10 ms
         let mut delivered = 0u64; // frames the device has been handed
         let mut seed = 12345u64;
@@ -546,17 +556,17 @@ mod tests {
         let fake = Fake::new(48_000);
         fake.refuse.set(true);
         let mut out = SoundOut::with_output(Box::new(fake.clone()));
-        assert!(!out.play(&s.doc, s.state, 0), "no device: no sound");
+        assert!(!out.play(&s, 0), "no device: no sound");
         assert!(out.error.take().is_some(), "a notice");
         assert!(out.frame(24.0).is_none(), "the playhead runs on the wall clock");
-        assert!(!out.play(&s.doc, s.state, 0));
+        assert!(!out.play(&s, 0));
         assert!(out.error.take().is_none(), "said once, not on every press");
-        out.scrub(&s.doc, s.state, 3);
+        out.scrub(&s, 3);
         // A device appears; after the retry interval it is used.
         fake.refuse.set(false);
-        assert!(!out.play(&s.doc, s.state, 0), "not retried at once");
+        assert!(!out.play(&s, 0), "not retried at once");
         fake.time.set(RETRY_SECS + 0.1);
-        assert!(out.play(&s.doc, s.state, 0));
+        assert!(out.play(&s, 0));
         assert_eq!(fake.opened.get(), 1);
     }
 
@@ -565,7 +575,7 @@ mod tests {
         let s = streaming(24.0, 48, 48_000);
         let fake = Fake::new(48_000);
         let mut out = SoundOut::with_output(Box::new(fake.clone()));
-        assert!(out.play(&s.doc, s.state, 0));
+        assert!(out.play(&s, 0));
         fake.pull(4800, 0);
         assert!(out.frame(24.0).is_some());
         fake.fail();
@@ -575,7 +585,7 @@ mod tests {
         fake.rate.set(44_100);
         let fake2 = fake.clone();
         fake2.time.set(10.0);
-        assert!(out.play(&s.doc, s.state, 12));
+        assert!(out.play(&s, 12));
         assert!(out.error.take().is_some(), "said it went away");
         assert_eq!(out.rate(), 44_100);
         let buf = fake2.pull(2048, 0);
@@ -589,7 +599,7 @@ mod tests {
         let fake = Fake::new(48_000);
         let mut out = SoundOut::with_output(Box::new(fake.clone()));
         out.set_volume(0.5);
-        out.scrub(&s.doc, s.state, 10);
+        out.scrub(&s, 10);
         let buf = fake.pull(4800, 0);
         let heard = buf.chunks(2).filter(|f| f[0] != 0.0).count();
         assert!((2300..=2400).contains(&heard), "a twentieth of a second at 60 fps, not one frame: {heard}");
@@ -603,9 +613,9 @@ mod tests {
         s.execute("sound.set", &serde_json::json!({"frame": 0, "sync": "event"})).unwrap();
         let fake = Fake::new(48_000);
         let mut out = SoundOut::with_output(Box::new(fake.clone()));
-        assert!(out.play(&s.doc, s.state, 0));
+        assert!(out.play(&s, 0));
         fake.pull(24_000, 0);
-        out.wrap(&s.doc, s.state, 0);
+        out.wrap(&s, 0);
         assert!(out.is_playing());
         assert_eq!(out.frame(24.0), Some(0), "back at the start");
         let buf = fake.pull(2000, 0);
@@ -615,5 +625,64 @@ mod tests {
         out.stop();
         fake.pull(1024, 0);
         assert!(!out.is_sounding(), "Stop silences them");
+    }
+
+    #[test]
+    fn editing_a_symbol_plays_and_scrubs_only_that_symbols_sounds() {
+        // Scene has a 0.25 constant stream sound; Silent has no sound; Own has a 0.75 stream at frame 3.
+        let mut s = streaming(24.0, 48, 48_000);
+        let run = |s: &mut Session, id: &str, p: serde_json::Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+        let wav = anicraft_audio::wav::encode(48_000, 1, &vec![0.75; 48_000], anicraft_audio::wav::Bits::Int16);
+        let dir = std::env::temp_dir().join(format!("anicraft-sound-scope-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("own.wav");
+        std::fs::write(&path, wav).unwrap();
+        let own_snd = run(&mut s, "file.import_to_library", serde_json::json!({"path": path.display().to_string()}))["sound"].as_u64().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        run(&mut s, "layer.new", serde_json::json!({"name": "art"}));
+        run(&mut s, "draw.rect", serde_json::json!({"x": 0, "y": 0, "w": 40, "h": 40}));
+        let silent = run(&mut s, "modify.convert_to_symbol", serde_json::json!({"name": "Silent", "kind": "graphic"}))["symbol"].as_u64().unwrap();
+        run(&mut s, "timeline.insert_blank_keyframe", serde_json::json!({"frame": 20}));
+        run(&mut s, "timeline.goto", serde_json::json!({"frame": 20}));
+        run(&mut s, "draw.rect", serde_json::json!({"x": 60, "y": 0, "w": 40, "h": 40}));
+        let own = run(&mut s, "modify.convert_to_symbol", serde_json::json!({"name": "Own", "kind": "graphic"}))["symbol"].as_u64().unwrap();
+        run(&mut s, "symbol.edit", serde_json::json!({"symbol": own}));
+        run(&mut s, "sound.place", serde_json::json!({"sound": own_snd, "frame": 3, "sync": "stream", "extend": true}));
+        run(&mut s, "symbol.exit", serde_json::json!({}));
+
+        let fake = Fake::new(48_000);
+        let mut out = SoundOut::with_output(Box::new(fake.clone()));
+        // On the scene: plays and scrubs the scene's 0.25 tone.
+        assert!(out.play(&s, s.sound_frame()));
+        let scene_buf = fake.pull(2048, 0);
+        assert!(scene_buf[2 * 1000] > 0.1 && scene_buf[2 * 1000] < 0.4, "scene tone heard on scene: {}", scene_buf[2 * 1000]);
+        out.stop();
+        fake.pull(1024, 0);
+
+        // Entering Silent (same StateId as scene!): silent on play and scrub.
+        let before = s.state;
+        run(&mut s, "symbol.edit", serde_json::json!({"symbol": silent}));
+        assert_eq!(s.state, before, "entering a symbol does not change StateId");
+        assert!(!out.play(&s, s.sound_frame()), "silent symbol does not play the scene's sound");
+        out.scrub(&s, s.sound_frame());
+        assert!(fake.pull(2048, 0).iter().all(|&x| x == 0.0), "scrubbing a silent symbol is silent");
+        run(&mut s, "symbol.exit", serde_json::json!({}));
+
+        // Entering Own (still the same StateId!): frame 0 is before Own's sound (silent), frame 4 plays Own's 0.75 tone.
+        run(&mut s, "symbol.edit", serde_json::json!({"symbol": own}));
+        assert_eq!(s.state, before);
+        out.scrub(&s, 0);
+        assert!(fake.pull(2048, 0).iter().all(|&x| x == 0.0), "before the symbol's stream starts, scene sound does not play");
+        out.scrub(&s, 4);
+        let own_buf = fake.pull(2048, 0);
+        assert!(own_buf[2 * 1000] > 0.6, "hears the symbol's louder tone at its own frame: {}", own_buf[2 * 1000]);
+
+        // Exiting back to the scene (same StateId!): re-lays out the scene's sound.
+        run(&mut s, "symbol.exit", serde_json::json!({}));
+        run(&mut s, "timeline.goto", serde_json::json!({"frame": 2}));
+        out.scrub(&s, s.sound_frame());
+        let back_buf = fake.pull(2048, 0);
+        assert!(back_buf[2 * 1000] > 0.1 && back_buf[2 * 1000] < 0.4, "back on scene: scene tone returns: {}", back_buf[2 * 1000]);
     }
 }

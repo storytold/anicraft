@@ -200,6 +200,18 @@ pub struct Around {
     pub dim: f32,
 }
 
+/// Which timeline stage playback and scrubbing hear (ADR 0020, #762): the whole movie on a
+/// scene, or the edited symbol's (or group's) own timeline from frame 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SoundScope {
+    /// The main timeline (scenes in order); frame offsets include `doc.scene_start(scene)`.
+    Movie,
+    /// A library symbol opened for editing (in place or from the Library), from its frame 0.
+    Symbol(SymbolId),
+    /// A group or drawing object opened for editing (identified by its edit stack), from frame 0.
+    Group(u64),
+}
+
 impl Session {
     /// The timeline being edited: the open symbol's (ADR 0045), else the scene's.
     pub fn timeline(&self) -> &Timeline {
@@ -219,6 +231,51 @@ impl Session {
     /// Whether a drawing object is open for editing (ADR 0080).
     pub fn editing_drawing(&self) -> bool {
         self.editing.last().is_some_and(|l| l.open == Opened::Drawing)
+    }
+
+    /// Which timeline stage playback and scrubbing hear (#762).
+    pub fn sound_scope(&self) -> SoundScope {
+        if self.editing.is_empty() {
+            return SoundScope::Movie;
+        }
+        if let Some(id) = self.editing_symbol() {
+            return SoundScope::Symbol(id);
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        self.scene.hash(&mut h);
+        for l in &self.editing {
+            (l.open, l.instance, l.frame).hash(&mut h);
+        }
+        SoundScope::Group(h.finish())
+    }
+
+    /// Frame offset of frame 0 of the active sound timeline: `scene_start(scene)` on a scene,
+    /// `0` while editing a symbol or group.
+    pub fn sound_origin(&self) -> u32 {
+        if self.editing.is_empty() { self.doc.scene_start(self.scene) } else { 0 }
+    }
+
+    /// The playhead frame on the active sound timeline: the movie frame on a scene, or the
+    /// edited symbol's own frame while editing a symbol or group.
+    pub fn sound_frame(&self) -> u32 {
+        self.sound_origin().saturating_add(self.frame)
+    }
+
+    /// Voices for playback and scrubbing in the current editing scope at `rate` Hz (#762): the
+    /// whole movie on a scene, or only the edited timeline (and symbols nested in it) when
+    /// editing a symbol or group.
+    pub fn sound_voices(&self, rate: u32) -> Vec<anicraft_doc::audio::Voice> {
+        if self.editing.is_empty() { anicraft_doc::sound::voices(&self.doc, rate) } else { anicraft_doc::sound::timeline_voices(&self.doc, self.timeline(), rate) }
+    }
+
+    /// Whether the current editing scope has any sounds to play (#762).
+    pub fn has_sounds_in_scope(&self) -> bool {
+        if self.editing.is_empty() { anicraft_doc::sound::has_sounds(&self.doc) } else { anicraft_doc::sound::timeline_has_sounds(&self.doc, self.timeline()) }
+    }
+
+    /// Whether the current editing scope has any stream sounds to scrub (#762).
+    pub fn has_streams_in_scope(&self) -> bool {
+        if self.editing.is_empty() { anicraft_doc::sound::has_streams(&self.doc) } else { anicraft_doc::sound::timeline_has_streams(&self.doc, self.timeline()) }
     }
 
     /// Closes levels whose symbol or group is gone (an undo, a Library deletion, an ungroup),
