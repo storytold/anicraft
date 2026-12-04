@@ -134,7 +134,8 @@ pub enum AudioError {
     UnknownFormat,
     /// A file of a known kind that is damaged.
     Unreadable,
-    /// A valid file using something not supported (e.g. a compressed WAV codec).
+    /// A valid file using something not supported (e.g. a channel count or sample rate out of
+    /// range, or an unsupported WAV codec).
     Unsupported(String),
     /// Longer than [`MAX_SAMPLES`].
     TooLong,

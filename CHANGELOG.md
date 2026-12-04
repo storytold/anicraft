@@ -65,6 +65,11 @@
     reported.
   * On the HTML page a Stream sound that doesn't loop now stops after its repeats, as it does
     everywhere else, instead of looping to the end of its span.
+* **ADPCM WAV sounds are listed as supported, and play in HTML export** (backlog P-037). WAV
+  files in IMA ADPCM or Microsoft ADPCM already imported; tests now pin it and the guide and
+  parity table say so. The HTML canvas page re-encodes such WAVs to 16-bit PCM, since browsers
+  can't play ADPCM (and surround WAVs to stereo); plain and extensible PCM or float WAVs
+  are embedded as stored, and the document keeps the imported bytes.
 * **Layer effects and the Frame Picker** (M7, ADR 0141; backlog P-026 and P-027; #464, #60,
   #452, #656). Both follow first versions by DadStay in outside PR #619, rebuilt.
   * **A colour effect, a blend mode and filters on a layer or on a keyframe.** Properties ›

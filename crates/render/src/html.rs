@@ -806,7 +806,17 @@ impl<'a> Bake<'a> {
                 SoundFormat::Ogg => "audio/ogg",
                 SoundFormat::Mp3 => "audio/mpeg",
             };
-            self.sounds.push(json!({"name": s.name, "mime": mime, "data": base64_encode(&s.data)}));
+            // Browsers decode PCM WAV but not compressed WAV codecs such as ADPCM; re-encode
+            // non-PCM WAVs to 16-bit PCM for the page while keeping the imported bytes in the doc.
+            let pcm_wav = if s.format == SoundFormat::Wav && !anicraft_doc::audio::wav::is_plain_pcm(&s.data) {
+                s.decoded()
+                    .map(|d| anicraft_doc::audio::wav::encode(d.pcm.rate, d.pcm.channels, &d.pcm.samples, anicraft_doc::audio::wav::Bits::Int16))
+                    .filter(|b| !b.is_empty())
+            } else {
+                None
+            };
+            let bytes = pcm_wav.as_deref().unwrap_or(&s.data);
+            self.sounds.push(json!({"name": s.name, "mime": mime, "data": base64_encode(bytes)}));
         }
         Some(i)
     }
