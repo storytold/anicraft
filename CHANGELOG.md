@@ -86,6 +86,11 @@
 * **Lottie export includes placed bitmaps** (#755, reported by henok-ts): imported images and
   other placed bitmaps become image layers with embedded PNG assets, keeping their tweens,
   opacity and masks. Bitmap fills are still named in the export report.
+* **Lottie export keeps slow-starting eases after a hold as Bézier keys** (#757, reported by
+  henok-ts): when a held property starts moving gently with a slow-starting ease (such as Quad In,
+  Cubic In or Back In), Lottie export no longer swallows the ease's first frame into the hold and
+  breaks the motion into extra keys.
+
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:
