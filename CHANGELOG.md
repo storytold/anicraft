@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+* **Outside pull requests, the platform batch** (M8, ADR 0145; backlog P-001, P-012, P-038 and
+  P-053).
+  * **On macOS the menus are in the system menu bar** (mocenigo, #684): File to Help after the
+    AniCraft menu, with the recent files, plug-ins, workspaces, panels and open documents, and
+    the system's Hide, Minimize, Zoom, Full Screen and Help search. Redo is also ⇧⌘Z there
+    (Remove Transform gives that key up on a Mac), ⇧⌘] and ⇧⌘[ step through documents, and ⌘H,
+    ⌥⌘H and ⌘M stay the system's. Windows and Linux keep the menu bar in the window.
+  * **On macOS the status bar moves the window**, as the title bar does (mocenigo, #767).
+  * **The timeline header fits at the default window size with the release fonts** (mocenigo,
+    #695): its volume slider is shorter.
+  * **A lost graphics device reopens AniCraft in a fresh process** (Untoldent, #693, ADR 0135):
+    every unsaved document is written to the recovery folder first, strokes still being traced
+    included; saved documents reopen; the new window draws the stage on the CPU and never starts
+    another.
+  * **Photoshop files through Import to Stage** (rtravel604-art, #782, #759): each layer of a
+    `.psd` becomes a bitmap on a layer of its own, named, placed, shown or hidden and as opaque
+    as in the file; the report says what was left out.
+  * A test that a motion path keeps the pose of a symbol sheared past a tween's limit
+    (Untoldent, #784).
+
 * **Opening Lottie animations** (backlog P-062, ADR 0146; a user request). **File › Open…**
   opens a Lottie `.json` or dotLottie `.lottie` file as a new, unsaved document (`file.open`):
   layers in their order with their names and the frames they show, shapes with their fills,

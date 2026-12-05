@@ -47,3 +47,6 @@ People who have contributed to AniCraft. The repository starts from one initial 
 * DadStay: Previous Keyframe and Next Keyframe, and the icons and keys of the Lasso's Polygon and Magic Wand modes (from #619).
 * DadStay: Previous Keyframe and Next Keyframe; the first attempt at Reverse Frames, Distribute to Keyframes, Convert to Frame-by-Frame, a sound's in and out points and Split Audio, and the fields those points are kept in (from #619).
 * DadStay: Previous Keyframe and Next Keyframe, and the first versions of the Frame Picker panel and of effects on a layer and a keyframe that ours were rebuilt from (from #619).
+* mocenigo: on macOS the menus in the system menu bar with the keys Mac apps use, the status bar that moves the window, and the timeline header that fits with the release fonts (#684, #767, #695).
+* Untoldent: recovery from a lost graphics device in a fresh process, and a test of motion paths on a sheared symbol (#693, #784).
+* rtravel604-art: Photoshop files through Import to Stage (#782).

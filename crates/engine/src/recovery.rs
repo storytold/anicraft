@@ -26,6 +26,7 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::{Arc, Weak};
 use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Version of the `<id>.json` description.
@@ -164,6 +165,19 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Only a copy with a session lock or description beside it belongs to recovery.
+fn has_recovery_marker(dir: &Path, id: &str) -> bool {
+    file(dir, id, "lock").is_file() || file(dir, id, "json").is_file()
+}
+
+/// Keep the marker if a regular copy survives or its presence cannot be checked.
+fn recovery_document_missing(dir: &Path, id: &str) -> bool {
+    match std::fs::symlink_metadata(document_path(dir, id)) {
+        Ok(meta) => !meta.is_file(),
+        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+    }
+}
+
 /// Timings of one autosave, for the performance budget.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WriteStats {
@@ -180,8 +194,7 @@ pub fn write(dir: &Path, id: &str, doc: &Document, meta: &RecoveryMeta) -> Resul
         return Err(EngineError::State(format!("{} is the document itself; autosave never writes over it", target.display())));
     }
     // A file there that isn't a recovery copy (no lock or description beside it) is someone's.
-    let ours = file(dir, id, "lock").is_file() || file(dir, id, "json").is_file();
-    if target.exists() && !ours {
+    if target.exists() && !has_recovery_marker(dir, id) {
         return Err(EngineError::State(format!("{} is not an autosave; autosave never writes over it", target.display())));
     }
     let t = Instant::now();
@@ -201,8 +214,13 @@ pub fn write(dir: &Path, id: &str, doc: &Document, meta: &RecoveryMeta) -> Resul
 /// lock. Returns how many files went.
 pub fn clear(dir: &Path, id: &str) -> Result<usize> {
     check_id(id)?;
-    let mut n = 0;
-    for ext in ["anicraft", "json", "anicraft.tmp", "json.tmp"] {
+    // Keep the recovery markers and description if the copy could not be removed.
+    let mut n = match std::fs::remove_file(document_path(dir, id)) {
+        Ok(()) => 1,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(error) => return Err(error.into()),
+    };
+    for ext in ["json", "anicraft.tmp", "json.tmp"] {
         if std::fs::remove_file(file(dir, id, ext)).is_ok() {
             n += 1;
         }
@@ -249,8 +267,7 @@ pub fn scan(dir: &Path, own: Option<&str>) -> Vec<Entry> {
             let id = name.to_str()?.strip_suffix(".anicraft")?.to_string();
             // Ours only: a session's lock or description sits beside its copy (a document the
             // user saved into this folder has neither).
-            let ours = file(dir, &id, "lock").is_file() || file(dir, &id, "json").is_file();
-            if !valid_id(&id) || !ours || own == Some(id.as_str()) || is_live(dir, &id) {
+            if !valid_id(&id) || !has_recovery_marker(dir, &id) || own == Some(id.as_str()) || is_live(dir, &id) {
                 return None;
             }
             let bytes = e.metadata().ok().filter(|m| m.is_file())?.len();
@@ -269,8 +286,8 @@ pub fn find(dir: &Path, id: &str) -> Result<Entry> {
         return Err(EngineError::State("that document is open in another AniCraft window; it is still being autosaved there".into()));
     }
     let document = document_path(dir, id);
-    let ours = file(dir, id, "lock").is_file() || file(dir, id, "json").is_file();
-    let bytes = std::fs::metadata(&document).ok().filter(|m| ours && m.is_file()).ok_or_else(|| EngineError::State(format!("no autosaved document '{id}' in {}", dir.display())))?.len();
+    let ours = has_recovery_marker(dir, id);
+    let bytes = std::fs::symlink_metadata(&document).ok().filter(|m| ours && m.is_file()).ok_or_else(|| EngineError::State(format!("no autosaved document '{id}' in {}", dir.display())))?.len();
     Ok(Entry { session: id.to_string(), document, meta: read_meta(dir, id), bytes })
 }
 
@@ -282,7 +299,7 @@ pub fn prune(dir: &Path) -> usize {
         .take(MAX_SCAN)
         .flatten()
         .filter_map(|e| e.file_name().to_str()?.strip_suffix(".lock").map(str::to_string))
-        .filter(|id| valid_id(id) && !document_path(dir, id).exists() && !is_live(dir, id))
+        .filter(|id| valid_id(id) && !is_live(dir, id) && recovery_document_missing(dir, id))
         .collect();
     stale.iter().filter(|id| std::fs::remove_file(file(dir, id, "lock")).is_ok()).count()
 }
@@ -344,14 +361,17 @@ impl SessionLock {
         &self.dir
     }
 
-    /// Ends the session cleanly: unlocks and removes the lock file. Call [`clear`] first unless
-    /// the recovery copy should be offered next time.
+    /// Releases the OS lock. A surviving copy keeps its lock file as a recovery marker,
+    /// including when its description could not be written. Call [`clear`] to discard the copy.
     // (On wasm32 `File` can't exist, so there it has no `Drop`; the desktop needs the close.)
     #[cfg_attr(target_arch = "wasm32", allow(clippy::drop_non_drop))]
     pub fn release(self) {
+        let remove_marker = recovery_document_missing(&self.dir, &self.id);
         let _ = self.file.unlock();
         drop(self.file);
-        let _ = std::fs::remove_file(file(&self.dir, &self.id, "lock"));
+        if remove_marker {
+            let _ = std::fs::remove_file(file(&self.dir, &self.id, "lock"));
+        }
     }
 }
 
@@ -360,6 +380,50 @@ impl SessionLock {
 enum Job {
     Write { doc: Box<Document>, meta: Box<RecoveryMeta>, tag: u64 },
     Clear { tag: u64 },
+    Checkpoint { doc: Box<Document>, original: Option<PathBuf>, done: Sender<Result<WriteStats>> },
+}
+
+/// An owned recovery copy the window can flush even if its painter fails outside the app.
+/// It uses the same writer and session as the normal autosave, so the writes cannot race.
+pub struct Checkpoint {
+    tx: Weak<Sender<Job>>,
+    doc: Box<Document>,
+    original: Option<PathBuf>,
+    dir: PathBuf,
+    id: String,
+}
+
+impl Checkpoint {
+    /// The document this checkpoint will write. Recovery can finish deferred edits in this
+    /// copy while keeping the same writer and original file association.
+    pub fn document_mut(&mut self) -> &mut Document {
+        &mut self.doc
+    }
+
+    /// Wait for this snapshot's write, including any I/O error, before releasing the process.
+    pub fn flush(self) -> Result<WriteStats> {
+        let (done, result) = std::sync::mpsc::channel();
+        self.tx.upgrade().ok_or_else(|| EngineError::State("the recovery writer stopped".into()))?
+            .send(Job::Checkpoint { doc: self.doc, original: self.original, done })
+            .map_err(|_| EngineError::State("the recovery writer stopped".into()))?;
+        result.recv().map_err(|_| EngineError::State("the recovery write did not finish".into()))?
+    }
+
+    /// Flush before restarting, and report whether the replacement can offer a readable copy.
+    /// A failed write may leave an earlier copy intact, or publish the document before its
+    /// description fails. The lock file remains a marker after release if the document survives.
+    pub fn flush_for_restart(self) -> (Result<WriteStats>, bool) {
+        let (dir, id, original) = (self.dir.clone(), self.id.clone(), self.original.clone());
+        let result = self.flush();
+        let available = result.is_ok() || {
+            let target = document_path(&dir, &id);
+            !original.as_deref().is_some_and(|path| same_file(path, &target))
+                && has_recovery_marker(&dir, &id)
+                && std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_file())
+                && format::load(&target).is_ok()
+        };
+        (result, available)
+    }
 }
 
 /// What the background writer finished.
@@ -376,7 +440,7 @@ pub enum Outcome {
 /// [`Autosaver::finish`] decides whether a session ended cleanly.
 pub struct Autosaver {
     lock: Option<SessionLock>,
-    tx: Option<Sender<Job>>,
+    tx: Option<Arc<Sender<Job>>>,
     done: Receiver<Outcome>,
     thread: Option<std::thread::JoinHandle<()>>,
     next_tag: u64,
@@ -389,7 +453,7 @@ impl Autosaver {
         let dir = lock.dir.clone();
         let id = lock.id.clone();
         let thread = std::thread::Builder::new().name("anicraft-autosave".into()).spawn(move || worker(&dir, &id, &rx, &done_tx))?;
-        Ok(Autosaver { lock: Some(lock), tx: Some(tx), done, thread: Some(thread), next_tag: 0 })
+        Ok(Autosaver { lock: Some(lock), tx: Some(Arc::new(tx)), done, thread: Some(thread), next_tag: 0 })
     }
 
     pub fn id(&self) -> &str {
@@ -415,6 +479,17 @@ impl Autosaver {
         self.send(|tag| Job::Write { doc: Box::new(doc), meta: Box::new(meta), tag })
     }
 
+    pub fn checkpoint(&self, doc: &Document, original: Option<&Path>) -> Option<Checkpoint> {
+        let lock = self.lock.as_ref()?;
+        Some(Checkpoint {
+            tx: Arc::downgrade(self.tx.as_ref()?),
+            doc: Box::new(doc.clone()),
+            original: original.map(Path::to_path_buf),
+            dir: lock.dir.clone(),
+            id: lock.id.clone(),
+        })
+    }
+
     /// Queues removal of this session's recovery copy (after a save, or when the work is gone).
     pub fn clear(&mut self) -> u64 {
         self.send(|tag| Job::Clear { tag })
@@ -435,7 +510,6 @@ impl Autosaver {
     /// keep it for the next start. `None`: a clean exit, so the recovery copy and the lock go.
     /// Waits for the writer (at most one write).
     pub fn finish(mut self, last: Option<(Document, Option<PathBuf>)>) -> Vec<Outcome> {
-        let clean = last.is_none();
         match last {
             Some((doc, original)) => {
                 self.write(doc, original.as_deref());
@@ -447,11 +521,7 @@ impl Autosaver {
         self.stop();
         let out = self.poll();
         if let Some(lock) = self.lock.take() {
-            if clean {
-                lock.release();
-            } else {
-                drop(lock); // unlocked by closing; the copy stays for the next start
-            }
+            lock.release();
         }
         out
     }
@@ -472,8 +542,9 @@ impl Drop for Autosaver {
 
 fn worker(dir: &Path, id: &str, rx: &Receiver<Job>, done: &Sender<Outcome>) {
     while let Ok(mut job) = rx.recv() {
-        // Only the newest waiting job matters.
-        while let Ok(newer) = rx.try_recv() {
+        // Only the newest ordinary job matters. A checkpoint must be acknowledged, even
+        // when a later write or clear is already queued.
+        while !matches!(job, Job::Checkpoint { .. }) && let Ok(newer) = rx.try_recv() {
             job = newer;
         }
         let outcome = match job {
@@ -485,6 +556,11 @@ fn worker(dir: &Path, id: &str, rx: &Receiver<Job>, done: &Sender<Outcome>) {
                 Ok(_) => Outcome::Cleared { tag },
                 Err(e) => Outcome::Failed { tag, error: e.to_string() },
             },
+            Job::Checkpoint { doc, original, done } => {
+                let meta = RecoveryMeta::describe(id, &doc, original.as_deref());
+                let _ = done.send(write(dir, id, &doc, &meta));
+                continue;
+            }
         };
         if done.send(outcome).is_err() {
             return;
@@ -501,6 +577,28 @@ mod tests {
         let d = std::env::temp_dir().join(format!("anicraft-recovery-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn painter_checkpoint_flushes_the_latest_edits_through_the_recovery_writer() {
+        let dir = tmp("painter-checkpoint");
+        let mut saver = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
+        let id = saver.id().to_owned();
+        let before = Document::default();
+        let latest = sample::demo();
+        saver.write(before, None);
+        saver.checkpoint(&latest, None).unwrap().flush().unwrap();
+        assert_eq!(format::load(&document_path(&dir, &id)).unwrap(), latest);
+        // The checkpoint uses the writer's ordinary safeguards and reports a refusal without
+        // replacing the good copy.
+        let (refused, available) = saver.checkpoint(&sample::demo(), Some(&document_path(&dir, &id))).unwrap().flush_for_restart();
+        assert!(refused.is_err() && !available, "never offer the user's original as a recovery copy");
+        assert_eq!(format::load(&document_path(&dir, &id)).unwrap(), latest);
+        let abandoned = saver.checkpoint(&latest, None).unwrap();
+        saver.finish(Some((latest.clone(), None)));
+        let (stopped, available) = abandoned.flush_for_restart();
+        assert!(stopped.is_err() && available, "keep the earlier copy even if the writer stopped");
+        assert_eq!(load(&dir, &id).unwrap().0, latest);
     }
 
     #[test]
@@ -578,6 +676,81 @@ mod tests {
         assert!(scan(&dir, None).is_empty());
         assert!(!file(&dir, &id, "lock").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn explicit_release_keeps_a_copy_whose_first_description_failed() {
+        let dir = tmp("release-without-description");
+        let lock = SessionLock::acquire(&dir).unwrap();
+        let id = lock.id().to_owned();
+        let original = dir.join("user-drawing.anicraft");
+        let saved = Document::default();
+        format::save(&saved, &original).unwrap();
+        let edited = sample::demo();
+        let blocked = file(&dir, &id, "json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(write(&dir, &id, &edited, &RecoveryMeta::describe(&id, &edited, Some(&original))).is_err());
+        assert!(!file(&dir, &id, "json").exists());
+        assert_eq!(format::load(&document_path(&dir, &id)).unwrap(), edited);
+        assert!(is_live(&dir, &id));
+        assert!(scan(&dir, None).is_empty());
+        assert!(find(&dir, &id).is_err() && load(&dir, &id).is_err() && discard(&dir, &id).is_err());
+
+        lock.release();
+        assert!(!is_live(&dir, &id));
+        prune(&dir);
+        let found = scan(&dir, None);
+        assert_eq!(found.len(), 1, "offer the ended session's copy and ignore the unrelated document");
+        assert_eq!(found[0], find(&dir, &id).unwrap());
+        let (restored, meta) = load(&dir, &id).unwrap();
+        assert_eq!(restored, edited);
+        assert!(meta.original.is_none(), "a missing description cannot associate a save target");
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_SHARE_READ allows inspection while preventing removal.
+            let _reader = OpenOptions::new().read(true).share_mode(1).open(document_path(&dir, &id)).unwrap();
+            assert!(discard(&dir, &id).is_err());
+            assert_eq!(find(&dir, &id).unwrap(), found[0], "a failed discard leaves the copy discoverable");
+        }
+        std::fs::remove_dir(&blocked).unwrap();
+        assert_eq!(discard(&dir, &id).unwrap(), 1);
+        assert!(!file(&dir, &id, "lock").exists());
+        assert!(scan(&dir, None).is_empty());
+        assert!(discard(&dir, "user-drawing").is_err());
+        assert_eq!(format::load(&original).unwrap(), saved);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn failed_checkpoint_update_preserves_the_earlier_copy_until_retry() {
+        let dir = tmp("failed-update");
+        let saver = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
+        let id = saver.id().to_owned();
+        let earlier = sample::demo();
+        let mut latest = earlier.clone();
+        latest.stage.width += 1;
+        let (first, available) = saver.checkpoint(&earlier, None).unwrap().flush_for_restart();
+        assert!(first.is_ok() && available);
+
+        let blocked = file(&dir, &id, "anicraft.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        let (update, available) = saver.checkpoint(&latest, None).unwrap().flush_for_restart();
+        assert!(update.is_err() && available);
+        assert_eq!(format::load(&document_path(&dir, &id)).unwrap(), earlier);
+        assert!(file(&dir, &id, "json").is_file());
+        std::fs::remove_dir(&blocked).unwrap();
+
+        let original = dir.join("saved.anicraft");
+        format::save(&earlier, &original).unwrap();
+        let outcomes = saver.finish(Some((latest.clone(), Some(original.clone()))));
+        assert!(outcomes.iter().any(|outcome| matches!(outcome, Outcome::Written { .. })));
+        assert!(!is_live(&dir, &id));
+        let (copy, meta) = load(&dir, &id).unwrap();
+        assert_eq!(copy, latest);
+        assert_eq!(meta.original.as_deref(), Some(original.as_path()));
+        assert_eq!(format::load(&original).unwrap(), earlier);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
