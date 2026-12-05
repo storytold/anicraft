@@ -1178,6 +1178,23 @@ impl App {
                 if id == "view.hide_edges" {
                     self.status_ok(if self.s.aids.hide_edges { tr!("Selection edges hidden") } else { tr!("Selection edges shown") });
                 }
+                if id == "script.set_language" {
+                    let lang = crate::i18n::t(self.s.doc.script_language.label());
+                    let n = v["updated_scripts"].as_u64().unwrap_or(0) as usize;
+                    let msg = if n == 0 {
+                        tr!("Script language set to {lang}", lang = lang)
+                    } else if self.s.doc.script_language == anicraft_engine::doc::actions::Language::ActionScript3 {
+                        trn!("Script language set to {lang} ({n} script updated)", "Script language set to {lang} ({n} scripts updated)", n, lang = lang)
+                    } else {
+                        trn!(
+                            "Script language set to {lang} ({n} script kept as text; only ActionScript 3.0 runs)",
+                            "Script language set to {lang} ({n} scripts kept as text; only ActionScript 3.0 runs)",
+                            n,
+                            lang = lang
+                        )
+                    };
+                    self.status_ok(msg);
+                }
                 Some(v)
             }
             Err(e) => {
