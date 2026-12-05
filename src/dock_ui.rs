@@ -862,6 +862,9 @@ pub(crate) fn menu_button(ui: &mut egui::Ui, at: Where, p: Panel, r: Rect, layou
 /// its group, collapse its dock to icons, close it (or its group or window). Everything a drag
 /// does, from the keyboard.
 pub(crate) fn panel_menu(ui: &mut egui::Ui, at: Where, p: Panel, layout: &Layout, acts: &mut Vec<Act>) {
+    // The Actions panel only floats (#743): no docking item for it, and none that would dock
+    // the window it is in.
+    let pinned = p.floats_only();
     let item = |ui: &mut egui::Ui, label: &str| {
         let c = ui.button(label).clicked();
         if c {
@@ -869,7 +872,7 @@ pub(crate) fn panel_menu(ui: &mut egui::Ui, at: Where, p: Panel, layout: &Layout
         }
         c
     };
-    for s in Side::ALL {
+    for s in Side::ALL.into_iter().filter(|_| !pinned) {
         let here = match at {
             Where::Docked { side, tabs, .. } => side == s && tabs == 1,
             Where::Bar(side) => side == s,
@@ -885,7 +888,7 @@ pub(crate) fn panel_menu(ui: &mut egui::Ui, at: Where, p: Panel, layout: &Layout
     }
     // Stack with another group or window: the keyboard's way to make tabs.
     let mut others: Vec<(Panel, String)> = Vec::new();
-    for side in Side::ALL {
+    for side in Side::ALL.into_iter().filter(|_| !pinned) {
         for g in &layout.zone(side).groups {
             if let (Some(first), Some(shown)) = (g.tabs.first(), g.shown())
                 && !g.tabs.contains(&p)
@@ -921,8 +924,9 @@ pub(crate) fn panel_menu(ui: &mut egui::Ui, at: Where, p: Panel, layout: &Layout
             }
         }
         Where::Floating { window, tabs } => {
-            if item(ui, tr!("Dock")) {
-                acts.push(if tabs > 1 { Act::DockBackWindow(window) } else { Act::DockBack(p) });
+            // A panel next to the Actions panel goes back alone: the window stays with it.
+            if !pinned && item(ui, tr!("Dock")) {
+                acts.push(if tabs > 1 && !layout.holds_float_only(window) { Act::DockBackWindow(window) } else { Act::DockBack(p) });
             }
         }
         Where::Bar(_) => {}
@@ -1170,6 +1174,19 @@ fn flyout(app: &mut App, ctx: &egui::Context, auto: (f32, f32), layout: &Layout,
 /// Where a panel (or a floating window) dropped at `at` (editor points) goes, and the area that
 /// shows it (none for a window of its own: it can't be drawn over).
 pub(crate) fn drop_target(view: &DockView, layout: &Layout, what: Drag, at: Pos2) -> (Option<Target>, Option<Rect>) {
+    drop_target_in(view, layout, what, at, !pinned(layout, what))
+}
+
+/// What is dragged holds a panel that only floats (the Actions panel).
+fn pinned(layout: &Layout, what: Drag) -> bool {
+    match what {
+        Drag::Panel(p) => p.floats_only(),
+        Drag::Window(id) => layout.holds_float_only(id),
+    }
+}
+
+/// `drop_target`, with docks offered or not: a drag of the Actions panel is shown none.
+fn drop_target_in(view: &DockView, layout: &Layout, what: Drag, at: Pos2, docking: bool) -> (Option<Target>, Option<Rect>) {
     let tools = what == Drag::Panel(Panel::Tools);
     // Floating windows inside the editor first: they are drawn over the docks.
     for d in view.drawn.iter().filter(|d| matches!(d.over, Over::Window(_))).chain(view.drawn.iter().filter(|d| !matches!(d.over, Over::Window(_)))) {
@@ -1178,6 +1195,7 @@ pub(crate) fn drop_target(view: &DockView, layout: &Layout, what: Drag, at: Pos2
         }
         match d.over {
             Over::Window(id) if what == Drag::Window(id) => continue,
+            Over::Strip(_) | Over::Group(_) if !docking => continue,
             Over::Window(_) | Over::Strip(_) => return (Some(Target::Stack(d.first)), Some(d.rect)),
             Over::Group(side) => {
                 if d.header.contains(at) {
@@ -1209,6 +1227,7 @@ pub(crate) fn drop_target(view: &DockView, layout: &Layout, what: Drag, at: Pos2
     }
     // Near an edge of the stage: a dock on that side (the tools: their bar there).
     if let Some(s) = view.stage
+        && docking
         && s.contains(at)
         && s.width() > 1.0
         && s.height() > 1.0
@@ -1262,6 +1281,14 @@ fn drag_and_drop(app: &mut App, ctx: &egui::Context, acts: &mut Vec<Act>) {
     let (target, area) = drop_target(&app.dock_view, &app.dock, what, pos);
     if !down {
         end_drag(&mut app.dock_view);
+        // Let go over a dock with the Actions panel: it floats there, and the status bar says
+        // why it did not dock.
+        if pinned(&app.dock, what)
+            && let (Some(wanted), _) = drop_target_in(&app.dock_view, &app.dock, what, pos, true)
+            && refused(&app.dock, what, wanted)
+        {
+            app.status_err(floats_message());
+        }
         let Some(target) = target else { return };
         let target = match target {
             // A window of its own goes where the pointer is on the desktop.
@@ -1296,6 +1323,19 @@ fn drag_and_drop(app: &mut App, ctx: &egui::Context, acts: &mut Vec<Act>) {
     painter.rect_filled(tag, T.rc(), T.accent);
     painter.galley(tag.min + vec2(8.0, 4.0), g, T.on_fill);
     ctx.request_repaint();
+}
+
+/// What the status bar says when something tries to dock the Actions panel.
+fn floats_message() -> &'static str {
+    tr!("The Actions panel floats in its own window")
+}
+
+/// Moving `what` to `target` would dock a panel that only floats.
+fn refused(layout: &Layout, what: Drag, target: Target) -> bool {
+    match what {
+        Drag::Panel(p) => layout.refuses(p, target),
+        Drag::Window(id) => layout.refuses_window(id, target),
+    }
 }
 
 pub(crate) fn end_drag(view: &mut DockView) {
@@ -1336,6 +1376,10 @@ pub(crate) fn apply(app: &mut App, acts: Vec<Act>) {
                 }
             }
             Act::Move(p, target) => {
+                if app.dock.refuses(p, target) {
+                    app.status_err(floats_message());
+                    continue;
+                }
                 app.dock.move_to(p, target);
                 if let (Target::Float(_), Some(Place::Floating { window, .. })) = (target, app.dock.place(p))
                     && let Some(f) = app.dock.floating.get(window)
@@ -1345,6 +1389,10 @@ pub(crate) fn apply(app: &mut App, acts: Vec<Act>) {
                 changed = true;
             }
             Act::MoveWindow(id, target) => {
+                if app.dock.refuses_window(id, target) {
+                    app.status_err(floats_message());
+                    continue;
+                }
                 app.dock.move_window(id, target);
                 app.dock_view.placed.remove(&id);
                 changed = true;
@@ -1367,11 +1415,20 @@ pub(crate) fn apply(app: &mut App, acts: Vec<Act>) {
                 changed = true;
             }
             Act::DockBack(p) => {
+                if p.floats_only() {
+                    app.status_err(floats_message());
+                    continue;
+                }
                 app.dock.dock_back(p);
                 changed = true;
             }
             Act::DockBackWindow(id) => {
+                // The panels that can dock go back; the Actions panel stays in its window.
+                let pinned = app.dock.holds_float_only(id);
                 app.dock.dock_back_window(id);
+                if pinned {
+                    app.status_err(floats_message());
+                }
                 changed = true;
             }
             Act::Placed(id, at, size) => {
@@ -1688,6 +1745,34 @@ mod tests {
         let Some(Place::Docked { side: Side::Right, group, .. }) = app.dock.place(Panel::Timeline) else { panic!("{:?}", app.dock.place(Panel::Timeline)) };
         assert_eq!(app.dock.right.groups[group].tabs, vec![Panel::Library, Panel::MovieExplorer, Panel::Timeline]);
         assert!(app.dock.top.groups.is_empty(), "the top dock is gone with its last group");
+    }
+
+    #[test]
+    fn the_actions_panel_is_offered_no_dock_and_a_refused_dock_is_said() {
+        let (mut app, ctx) = app();
+        app.dock.show(Panel::Actions);
+        settle(&ctx, &mut app);
+        let (Some(header), Some(stage)) = (app.dock_view.drawn.iter().find(|d| d.first == Panel::Library).map(|d| d.header.center()), app.dock_view.stage) else { panic!("drawn") };
+        let docking = |t: Option<Target>| matches!(t, Some(Target::Stack(_) | Target::Split { .. } | Target::Bar(_)));
+        // Over a dock's header and at the stage's edge, another panel is offered a dock; the
+        // Actions panel is offered none (it would float where it is let go).
+        let edge = pos2(stage.center().x, stage.top() + 20.0);
+        for at in [header, edge] {
+            assert!(docking(drop_target(&app.dock_view, &app.dock, Drag::Panel(Panel::History), at).0), "History at {at:?}");
+            let (target, _) = drop_target(&app.dock_view, &app.dock, Drag::Panel(Panel::Actions), at);
+            assert!(!docking(target), "Actions at {at:?}: {target:?}");
+        }
+        // Every way of asking for a dock is refused, says so in the status bar, and changes nothing.
+        let before = app.dock.clone();
+        for act in [Act::Move(Panel::Actions, Target::Split { side: Side::Left, before: None }), Act::Move(Panel::Actions, Target::Stack(Panel::Library)), Act::DockBack(Panel::Actions)] {
+            app.status = None;
+            apply(&mut app, vec![act]);
+            assert_eq!(app.dock, before);
+            assert!(app.status.as_ref().is_some_and(|s| s.error), "the status bar says it floats");
+        }
+        // Another panel still docks.
+        apply(&mut app, vec![Act::Move(Panel::History, Target::Split { side: Side::Left, before: None })]);
+        assert!(matches!(app.dock.place(Panel::History), Some(Place::Docked { side: Side::Left, .. })));
     }
 
     #[test]
