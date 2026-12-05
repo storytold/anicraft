@@ -449,8 +449,9 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if confirm.as_deref() == Some(e.session.as_str()) {
-                                let discard = egui::Button::new(text(Type::Body, tr!("Discard")).color(T.on_fill).strong()).fill(T.danger).min_size(btn);
-                                if ui.add(discard).clicked() {
+                                let discard_label = tr!("Discard");
+                                let discard = egui::Button::new(text(Type::Body, discard_label).color(T.on_fill).strong()).fill(T.danger).min_size(btn);
+                                if ui.add(discard).named(discard_label).clicked() {
                                     act = Some(Act::Discard(e.session.clone()));
                                 }
                                 if ui.add(egui::Button::new(tr!("Keep")).min_size(btn)).clicked() {

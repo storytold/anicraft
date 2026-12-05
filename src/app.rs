@@ -1218,6 +1218,7 @@ impl App {
         // The interface language first: everything drawn from here on is in it (ADR 0040).
         // (`--lang` holds for the run, over the saved choice: `i18n::force`.)
         crate::i18n::set_language(&self.prefs.language);
+        ctx.set_language(Some(crate::i18n::code().to_owned()));
         ctx.request_repaint();
         ctx.set_zoom_factor(self.prefs.ui_scale);
         self.apply_theme(ctx);

@@ -576,9 +576,10 @@ fn footer(app: &mut App, ui: &mut egui::Ui) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let key = app.keymap.primary("file.publish").map(crate::platform::shortcut_label).unwrap_or_default();
             let busy = app.publish.running();
-            let button = egui::Button::new(text(Type::Body, tr!("Publish")).strong().color(T.on_fill)).fill(T.accent).min_size(egui::vec2(110.0, TARGET + 4.0));
+            let publish_label = tr!("Publish");
+            let button = egui::Button::new(text(Type::Body, publish_label).strong().color(T.on_fill)).fill(T.accent).min_size(egui::vec2(110.0, TARGET + 4.0));
             let tip = crate::a11y::with_key(&trn!("Publish the {n} format that is on", "Publish the {n} formats that are on", on), Some(&key));
-            if ui.add_enabled(on > 0 && !busy, button).on_hover_text(tip).on_disabled_hover_text(if busy { tr!("Publishing is running") } else { tr!("Turn a format on first") }).clicked() {
+            if ui.add_enabled(on > 0 && !busy, button).named(publish_label).on_hover_text(tip).on_disabled_hover_text(if busy { tr!("Publishing is running") } else { tr!("Turn a format on first") }).clicked() {
                 app.request("file.publish", json!({}));
             }
             ui.label(text(Type::Caption, trn!("{n} format on", "{n} formats on", on)));
@@ -623,7 +624,8 @@ fn presets_row(app: &mut App, ui: &mut egui::Ui) {
         let current = app.publish.preset.clone().filter(|p| app.prefs.publish_presets.contains_key(p));
         if let Some(n) = current {
             if app.publish.confirm_delete {
-                if ui.add(egui::Button::new(text(Type::Body, tr!("Delete “{name}”", name = n)).color(T.on_fill)).fill(T.danger)).on_hover_text(tr!("Deleting a preset can't be undone")).clicked() {
+                let delete_label = tr!("Delete “{name}”", name = n);
+                if ui.add(egui::Button::new(text(Type::Body, &delete_label).color(T.on_fill)).fill(T.danger)).named(&delete_label).on_hover_text(tr!("Deleting a preset can't be undone")).clicked() {
                     delete_preset(app, &n);
                 }
                 if ui.button(tr!("Keep")).clicked() {
@@ -795,7 +797,7 @@ fn report_rows(ui: &mut egui::Ui, r: &Report) {
                 // The exporter's English, translated when a catalog has it.
                 ui.horizontal(|ui| {
                     ui.add_space(128.0);
-                    ui.add(egui::Label::new(text(Type::Caption, sentence(&crate::i18n::t_dyn(&o.message)))).wrap());
+                    crate::theme::wrapped_label(ui, Type::Caption, &sentence(&crate::i18n::t_dyn(&o.message)));
                 });
             }
         }

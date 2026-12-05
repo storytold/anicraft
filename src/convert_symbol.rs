@@ -192,7 +192,8 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 let kind_resp = kind_row(ui, &mut d.kind);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let convert_btn = ui.add(egui::Button::new(text(Type::Body, tr!("Convert")).strong().color(T.on_fill)).fill(T.accent).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0)));
+                    let convert_label = tr!("Convert");
+                    let convert_btn = ui.add(egui::Button::new(text(Type::Body, convert_label).strong().color(T.on_fill)).fill(T.accent).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).named(convert_label);
                     if d.focus {
                         convert_btn.request_focus();
                         d.focus = false;
