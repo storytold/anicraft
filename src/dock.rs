@@ -112,7 +112,7 @@ impl Panel {
     pub fn float_size(self) -> [f32; 2] {
         match self {
             Panel::Timeline | Panel::MotionEditor => [900.0, 320.0],
-            Panel::Actions => [460.0, 520.0],
+            Panel::Actions => [680.0, 520.0],
             Panel::Output => [520.0, 300.0],
             Panel::Align => [300.0, 140.0],
             Panel::Swatches => [300.0, 300.0],

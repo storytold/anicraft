@@ -134,8 +134,28 @@ window, it floats inside the editor and says why.
 ## Frame scripts in ActionScript 3.0
 
 Animate documents often carry ActionScript on their frames, and you can write your own. In the
-Actions panel's **Frame** tab, set **Type** to **Script**. The script view has line numbers, a
-**Language** menu and edits live; a burst of typing undoes in one step.
+Actions panel's **Frame** tab, set **Type** to **Script**. The script view has line numbers and
+edits live; a burst of typing undoes in one step.
+
+The script language belongs to the whole document, as in Animate: every script in it is
+ActionScript 3.0, ActionScript 1.0 & 2.0, or Other (for older documents that only hold scripts in
+another language, kept as text that does not run). The Actions panel shows it; change it
+in **Properties › Document** or **Publish Settings** (**Script language**). An imported Animate
+document keeps the language its publish settings name, even if it has no scripts yet, and
+scripts pasted from another document take this document's language.
+
+Beside the editor, the **Scripts** tree lists every keyframe in the document that holds a script:
+each scene in order, then a **Symbols** group with a sub-group for each symbol that has scripts,
+whether or not it is placed on a stage. A row reads layer, frame number and the frame's label if it
+has one; layers run top of the stack first, then frames ascending. Rows appear and go as you type or
+clear scripts and as you rename layers, labels and scenes. Choose a row, by click or with **Enter**,
+to open that scene or enter that symbol, move the playhead, select the frame and show the script
+in the editor. The highlighted row follows the timeline when you move by other means. With the
+keyboard, **Tab** enters the tree on one row; **Up** and **Down** move between rows, **Left** and
+**Right** fold and unfold a group (or go to the group, or into it), **Enter** shows the script and
+moves into the editor, and **Alt+F9** moves the keyboard between the tree and the editor. In a narrow panel the tree
+sits above the editor. The same places are listed by `script.list` and reached by `find.goto`
+from the CLI and MCP.
 
 ```actionscript
 stop();

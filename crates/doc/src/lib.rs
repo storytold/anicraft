@@ -2023,6 +2023,10 @@ pub struct Document {
     /// (ADR 0013 tier 1); empty when there is none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub document_class: String,
+    /// Document-wide script language (ActionScript 3.0, ActionScript 1.0 & 2.0, or Other; #714).
+    /// Every kept `FrameScript::Source` in the document carries this language.
+    #[serde(default, skip_serializing_if = "script_language_is_default")]
+    pub script_language: actions::Language,
     /// File › Publish Settings: the formats Publish writes and their options (ADR 0060).
     #[serde(default, skip_serializing_if = "publish_is_default")]
     pub publish: Arc<publish::PublishProfile>,
@@ -2071,6 +2075,8 @@ struct DocumentFile {
     #[serde(default)]
     document_class: String,
     #[serde(default)]
+    script_language: Option<actions::Language>,
+    #[serde(default)]
     publish: Arc<publish::PublishProfile>,
     #[serde(default = "default_swatches")]
     swatches: Arc<Vec<Swatch>>,
@@ -2090,8 +2096,144 @@ impl From<DocumentFile> for Document {
         if let Some(tl) = f.timeline {
             scenes.insert(0, Arc::new(Scene { name: "Scene 1".into(), timeline: tl, guides: Vec::new() }));
         }
-        Document { stage: f.stage, scenes, library: f.library, bitmaps: f.bitmaps, sounds: f.sounds, library_tree: f.library_tree, document_class: f.document_class, publish: f.publish, aids: f.aids, swatches: f.swatches, eases: f.eases, data: f.data, next_id: f.next_id }
+        let inferred = f.script_language.unwrap_or_else(|| infer_script_language(&scenes, &f.library));
+        let mut doc = Document { stage: f.stage, scenes, library: f.library, bitmaps: f.bitmaps, sounds: f.sounds, library_tree: f.library_tree, document_class: f.document_class, script_language: inferred, publish: f.publish, aids: f.aids, swatches: f.swatches, eases: f.eases, data: f.data, next_id: f.next_id };
+        doc.set_script_language(inferred);
+        doc
     }
+}
+
+fn script_language_is_default(lang: &actions::Language) -> bool {
+    *lang == actions::Language::default()
+}
+
+/// Whether any keyframe in `tl` (including nested group timelines) holds a `FrameScript::Source`
+/// whose language differs from `language`.
+fn timeline_has_mismatched_script(tl: &Timeline, language: actions::Language) -> bool {
+    timeline_has_mismatched_script_depth(tl, language, 0)
+}
+
+fn timeline_has_mismatched_script_depth(tl: &Timeline, language: actions::Language, depth: usize) -> bool {
+    tl.layers.iter().any(|l| {
+        l.keyframes.iter().any(|k| {
+            k.script.as_ref().and_then(actions::FrameScript::source).is_some_and(|s| s.language != language)
+                || (depth < MAX_GROUP_DEPTH
+                    && k.elements.iter().any(|e| match &e.kind {
+                        ElementKind::Group { members } => timeline_has_mismatched_script_depth(members, language, depth + 1),
+                        _ => false,
+                    }))
+        })
+    })
+}
+
+/// Re-tags a single keyframe's `FrameScript::Source` (and any scripts inside nested groups on it)
+/// to `language` if it differs, keeping text byte-for-byte. Returns `true` when anything updated.
+pub fn normalize_keyframe_script_language(k: &mut Keyframe, language: actions::Language) -> bool {
+    let mut changed = false;
+    if let Some(src) = k.script.as_ref().and_then(actions::FrameScript::source)
+        && src.language != language
+    {
+        let text = src.text.clone();
+        k.script = Some(actions::FrameScript::Source(Arc::new(actions::SourceScript::new(language, text))));
+        changed = true;
+    }
+    for e in &mut k.elements {
+        let has_m = matches!(&e.kind, ElementKind::Group { members } if timeline_has_mismatched_script_depth(members, language, 1));
+        if has_m
+            && let ElementKind::Group { members } = &mut Arc::make_mut(e).kind
+            && normalize_timeline_script_language_depth(members, language, 1) > 0
+        {
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Re-tags every mismatched `FrameScript::Source` in `tl` (including nested group timelines) to
+/// `language`. Returns the count updated.
+pub fn normalize_timeline_script_language(tl: &mut Timeline, language: actions::Language) -> usize {
+    normalize_timeline_script_language_depth(tl, language, 0)
+}
+
+fn normalize_timeline_script_language_depth(tl: &mut Timeline, language: actions::Language, depth: usize) -> usize {
+    let mut updated = 0usize;
+    for l in &mut tl.layers {
+        let has_mismatch = l.keyframes.iter().any(|k| {
+            k.script.as_ref().and_then(actions::FrameScript::source).is_some_and(|s| s.language != language)
+                || (depth < MAX_GROUP_DEPTH
+                    && k.elements.iter().any(|e| match &e.kind {
+                        ElementKind::Group { members } => timeline_has_mismatched_script_depth(members, language, depth + 1),
+                        _ => false,
+                    }))
+        });
+        if !has_mismatch {
+            continue;
+        }
+        for k in &mut Arc::make_mut(l).keyframes {
+            let key_mismatch = k.script.as_ref().and_then(actions::FrameScript::source).is_some_and(|s| s.language != language);
+            let group_mismatch = depth < MAX_GROUP_DEPTH
+                && k.elements.iter().any(|e| match &e.kind {
+                    ElementKind::Group { members } => timeline_has_mismatched_script_depth(members, language, depth + 1),
+                    _ => false,
+                });
+            if !key_mismatch && !group_mismatch {
+                continue;
+            }
+            let k = Arc::make_mut(k);
+            if key_mismatch
+                && let Some(src) = k.script.as_ref().and_then(actions::FrameScript::source)
+            {
+                let text = src.text.clone();
+                k.script = Some(actions::FrameScript::Source(Arc::new(actions::SourceScript::new(language, text))));
+                updated += 1;
+            }
+            if group_mismatch {
+                for e in &mut k.elements {
+                    let has_m = matches!(&e.kind, ElementKind::Group { members } if timeline_has_mismatched_script_depth(members, language, depth + 1));
+                    if has_m && let ElementKind::Group { members } = &mut Arc::make_mut(e).kind {
+                        updated += normalize_timeline_script_language_depth(members, language, depth + 1);
+                    }
+                }
+            }
+        }
+    }
+    updated
+}
+
+/// For older `.anicraft` files saved before `Document.script_language`, infer the document's
+/// script language from its kept scripts (preferring `ActionScript3` if any AS3 script is present,
+/// otherwise the first kept script's language, or `ActionScript3` when there are none).
+fn infer_script_language(scenes: &[Arc<Scene>], library: &[Arc<Symbol>]) -> actions::Language {
+    fn visit(tl: &Timeline, depth: usize, first: &mut Option<actions::Language>) -> bool {
+        for l in &tl.layers {
+            for k in &l.keyframes {
+                if let Some(src) = k.script.as_ref().and_then(actions::FrameScript::source) {
+                    if src.language == actions::Language::ActionScript3 {
+                        return true;
+                    }
+                    first.get_or_insert(src.language);
+                }
+                if depth < MAX_GROUP_DEPTH {
+                    for e in &k.elements {
+                        if let ElementKind::Group { members } = &e.kind
+                            && visit(members, depth + 1, first)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+    let mut first = None;
+    let timelines = scenes.iter().map(|s| &s.timeline).chain(library.iter().map(|s| &s.timeline));
+    for tl in timelines {
+        if visit(tl, 0, &mut first) {
+            return actions::Language::ActionScript3;
+        }
+    }
+    first.unwrap_or_default()
 }
 
 fn first_id() -> u64 {
@@ -2124,14 +2266,14 @@ static NO_TIMELINE: Timeline = Timeline { layers: Vec::new() };
 impl PartialEq for Document {
     fn eq(&self, o: &Document) -> bool {
         // Every field is named, so a new one cannot be left out (as in `Shape::eq`).
-        let Document { stage, scenes, library, bitmaps, sounds, library_tree, document_class, publish, swatches, aids, eases, data, next_id } = self;
-        *stage == o.stage && *next_id == o.next_id && *document_class == o.document_class && arcs_eq(scenes, &o.scenes) && arcs_eq(library, &o.library) && arcs_eq(bitmaps, &o.bitmaps) && arcs_eq(sounds, &o.sounds) && arc_eq(library_tree, &o.library_tree) && arc_eq(publish, &o.publish) && arc_eq(aids, &o.aids) && arc_eq(swatches, &o.swatches) && arc_eq(eases, &o.eases) && arc_eq(data, &o.data)
+        let Document { stage, scenes, library, bitmaps, sounds, library_tree, document_class, script_language, publish, swatches, aids, eases, data, next_id } = self;
+        *stage == o.stage && *next_id == o.next_id && *document_class == o.document_class && *script_language == o.script_language && arcs_eq(scenes, &o.scenes) && arcs_eq(library, &o.library) && arcs_eq(bitmaps, &o.bitmaps) && arcs_eq(sounds, &o.sounds) && arc_eq(library_tree, &o.library_tree) && arc_eq(publish, &o.publish) && arc_eq(aids, &o.aids) && arc_eq(swatches, &o.swatches) && arc_eq(eases, &o.eases) && arc_eq(data, &o.data)
     }
 }
 
 impl Default for Document {
     fn default() -> Self {
-        let mut d = Document { stage: Stage::default(), scenes: vec![Arc::new(Scene::new("Scene 1"))], library: Vec::new(), bitmaps: Vec::new(), sounds: Vec::new(), library_tree: Arc::default(), document_class: String::new(), publish: Arc::default(), aids: Arc::default(), swatches: default_swatches(), eases: Arc::default(), data: Arc::default(), next_id: 1 };
+        let mut d = Document { stage: Stage::default(), scenes: vec![Arc::new(Scene::new("Scene 1"))], library: Vec::new(), bitmaps: Vec::new(), sounds: Vec::new(), library_tree: Arc::default(), document_class: String::new(), script_language: actions::Language::default(), publish: Arc::default(), aids: Arc::default(), swatches: default_swatches(), eases: Arc::default(), data: Arc::default(), next_id: 1 };
         let id = LayerId(d.alloc_id());
         d.timeline_mut(0).layers.push(Arc::new(Layer::new(id, "Layer 1")));
         d
@@ -2139,6 +2281,24 @@ impl Default for Document {
 }
 
 impl Document {
+    /// Sets the document-wide script language and re-tags any kept `FrameScript::Source` across
+    /// all scenes and library symbols whose language differs. Returns the number of scripts
+    /// updated. Unchanged keyframes keep their existing `Arc` pointers.
+    pub fn set_script_language(&mut self, language: actions::Language) -> usize {
+        self.script_language = language;
+        let mut updated = 0usize;
+        for scene in &mut self.scenes {
+            if timeline_has_mismatched_script(&scene.timeline, language) {
+                updated += normalize_timeline_script_language(&mut Arc::make_mut(scene).timeline, language);
+            }
+        }
+        for sym in &mut self.library {
+            if timeline_has_mismatched_script(&sym.timeline, language) {
+                updated += normalize_timeline_script_language(&mut Arc::make_mut(sym).timeline, language);
+            }
+        }
+        updated
+    }
     /// A fresh id, unique within this document.
     pub fn alloc_id(&mut self) -> u64 {
         let id = self.next_id.max(1);
@@ -2271,6 +2431,7 @@ impl Document {
         if !self.document_class.is_empty() && !actions::valid_class_name(&self.document_class) {
             self.document_class.clear();
         }
+        self.set_script_language(self.script_language);
         // Swatches that can't be repaired are dropped; at most MAX_SWATCHES are kept.
         let swatches: Vec<Swatch> = self.swatches.iter().filter_map(Swatch::sanitized).take(MAX_SWATCHES).collect();
         if swatches != *self.swatches {

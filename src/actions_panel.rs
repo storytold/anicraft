@@ -109,7 +109,38 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                 ui.label(text(Type::Caption, tr!("Select one button or movie clip instance on the stage to give it events (a graphic can't have them: set its symbol's Type in Properties). An input text field has a change event.")));
             }
         },
-        (Tab::Frame, _) => frame_tab(app, ui),
+        (Tab::Frame, _) => frame_with_navigator(app, ui),
+    }
+}
+
+/// Panel width from which the script navigator sits beside the Frame tab; narrower, above it.
+const NAVIGATOR_BESIDE: f32 = 520.0;
+/// The navigator's width beside the Frame tab, and its height above it.
+const NAVIGATOR_W: f32 = 210.0;
+const NAVIGATOR_H: f32 = 150.0;
+
+/// The Frame tab with the script navigator (#719): a tree of every script in the document
+/// beside it, or above it in a narrow panel (ADR 0087).
+fn frame_with_navigator(app: &mut App, ui: &mut egui::Ui) {
+    if ui.available_width() >= NAVIGATOR_BESIDE {
+        let room = ui.available_height().clamp(NAVIGATOR_H, 480.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(egui::vec2(NAVIGATOR_W, room), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.label(text(Type::Heading, tr!("Scripts")));
+                crate::script_navigator::show(app, ui, room - 24.0);
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                app.script_nav.editor = Some(ui.make_persistent_id("act_script_editor"));
+                frame_tab(app, ui);
+            });
+        });
+    } else {
+        crate::theme::section(ui, "act_navigator", crate::theme::Section::Rule, tr!("Scripts"), None, |ui| crate::script_navigator::show(app, ui, NAVIGATOR_H));
+        ui.scope(|ui| {
+            app.script_nav.editor = Some(ui.make_persistent_id("act_script_editor"));
+            frame_tab(app, ui);
+        });
     }
 }
 
@@ -133,7 +164,29 @@ fn symbol_timelines(doc: &Document) -> Vec<(SymbolId, String, SymbolKind)> {
 /// Whether the document uses scripts at all (a kept script, a linkage class or a document
 /// class), so the class fields in Properties are worth showing.
 pub fn scripted(doc: &Document) -> bool {
-    !doc.document_class.is_empty() || doc.library.iter().any(|s| s.linkage.is_some()) || doc.timelines().any(keeps_script)
+    doc.script_language != Language::default() || !doc.document_class.is_empty() || doc.library.iter().any(|s| s.linkage.is_some()) || doc.timelines().any(keeps_script)
+}
+
+/// Document-wide script language picker (`script.set_language`, #714). Always enabled so an
+/// artist can set the document's language before typing a script on an empty keyframe.
+pub fn language_picker(app: &mut App, ui: &mut egui::Ui, id: &str, name: &str) {
+    let language = app.s.doc.script_language;
+    let mut pick = None;
+    egui::ComboBox::from_id_salt(id)
+        .width(crate::theme::fit(ui, 180.0))
+        .selected_text(crate::i18n::t(language.label()))
+        .show_ui(ui, |ui| {
+            for l in Language::ALL {
+                if ui.selectable_label(l == language, crate::i18n::t(l.label())).clicked() && l != language {
+                    pick = Some(l);
+                }
+            }
+        })
+        .response
+        .set_name(name);
+    if let Some(l) = pick {
+        app.run("script.set_language", json!({"language": l.key()}));
+    }
 }
 
 /// A class-name field (a symbol's linkage class, the document class). It edits a draft and
@@ -355,29 +408,15 @@ fn script_status(ui: &mut egui::Ui, src: &SourceScript, links: &[anicraft_engine
 /// numbers; under it, whether it runs and what keeps it from running. Typing edits the
 /// document live (`script.set`, one undo step per burst of typing).
 fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&SourceScript>) {
-    let language = src.map_or(Language::default(), |s| s.language);
-    let mut pick = None;
+    // The language is the document's, not the script's: shown here, changed in Properties ›
+    // Document or Publish Settings (`script.set_language`).
     form_row(ui, FORM_LABEL_DOCK, tr!("Language"), |ui| {
-        ui.add_enabled_ui(src.is_some(), |ui| {
-            egui::ComboBox::from_id_salt("act_language").width(crate::theme::fit(ui, 180.0)).selected_text(crate::i18n::t(language.label())).show_ui(ui, |ui| {
-                for l in Language::ALL {
-                    if ui.selectable_label(l == language, crate::i18n::t(l.label())).clicked() && l != language {
-                        pick = Some(l);
-                    }
-                }
-            })
-            .response
-            .set_name(tr!("Script language"));
-        });
+        ui.label(text(Type::Body, crate::i18n::t(app.s.doc.script_language.label())))
+            .on_hover_text(tr!("Set for the whole document: change it in Properties › Document or in Publish Settings"));
         if let Some(s) = src {
             ui.label(text(Type::Data, trn!("{n} line", "{n} lines", s.lines())).color(T.text_dim));
         }
     });
-    if let Some(l) = pick {
-        let mut p = t.base.clone();
-        p["language"] = json!(l.key());
-        app.run("script.set", p);
-    }
     // The text, with line endings shown as typed (a file's CR LF reads as one break).
     let shown = src.map(|s| if s.text.contains('\r') { s.text.replace("\r\n", "\n") } else { s.text.clone() }).unwrap_or_default();
     let mut edited = shown.clone();
@@ -436,9 +475,6 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
         app.actions.script_at = Some(t.at);
         let mut p = t.base.clone();
         p["text"] = json!(edited);
-        if src.is_none() {
-            p["language"] = json!(language.key());
-        }
         run(app, true, tr_noop!("Edit script"), "script.set", p);
     }
     match src.map(SourceScript::runs) {
