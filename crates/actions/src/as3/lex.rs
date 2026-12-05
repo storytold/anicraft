@@ -25,15 +25,15 @@ pub struct Token {
 }
 
 /// Longest first, so the scan takes the longest punctuator that matches.
-const PUNCTS: [&str; 54] = [
+pub(super) const PUNCTS: [&str; 54] = [
     ">>>=", "...", "===", "!==", ">>>", "<<=", ">>=", "&&=", "||=", "::", "..", "==", "!=", "<=", ">=", "&&", "||", "++", "--", "<<", ">>", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", ".<", "{", "}", "(", ")", "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%", "&", "|", "^", "!", "~", "?", ":", "=", ".",
 ];
 
-fn ident_start(c: char) -> bool {
+pub(super) fn ident_start(c: char) -> bool {
     c.is_alphabetic() || c == '_' || c == '$'
 }
 
-fn ident_part(c: char) -> bool {
+pub(super) fn ident_part(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || c == '$'
 }
 

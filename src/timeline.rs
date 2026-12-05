@@ -1582,30 +1582,39 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     join_motion(app, join);
                     ui.close();
                 }
-                return;
+            } else {
+                let tween = here.and_then(|k| k.tween.clone());
+                match tween {
+                    Some(t) => {
+                        menus::cmd_item(app, ui, "timeline.create_motion_tween");
+                        menus::cmd_item(app, ui, if t.kind == TweenKind::Shape { "timeline.create_tween" } else { "timeline.create_shape_tween" });
+                        menus::cmd_item(app, ui, "timeline.remove_tween");
+                        ui.separator();
+                        // Eases (ADR 0081): the window, and an ease carried from one tween to another.
+                        if ui.button(tr!("Edit Ease…")).clicked() {
+                            crate::ease_editor::open_here(app);
+                            ui.close();
+                        }
+                        menus::cmd_item(app, ui, "ease.copy");
+                        if app.s.ease_clipboard.is_some() {
+                            menus::cmd_item(app, ui, "ease.paste");
+                        }
+                    }
+                    None => {
+                        menus::cmd_item(app, ui, "timeline.create_motion_tween");
+                        menus::cmd_item(app, ui, "timeline.create_tween");
+                        menus::cmd_item(app, ui, "timeline.create_shape_tween");
+                    }
+                }
             }
-            let tween = here.and_then(|k| k.tween.clone());
-            match tween {
-                Some(t) => {
-                    menus::cmd_item(app, ui, "timeline.create_motion_tween");
-                    menus::cmd_item(app, ui, if t.kind == TweenKind::Shape { "timeline.create_tween" } else { "timeline.create_shape_tween" });
-                    menus::cmd_item(app, ui, "timeline.remove_tween");
-                    ui.separator();
-                    // Eases (ADR 0081): the window, and an ease carried from one tween to another.
-                    if ui.button(tr!("Edit Ease…")).clicked() {
-                        crate::ease_editor::open_here(app);
-                        ui.close();
-                    }
-                    menus::cmd_item(app, ui, "ease.copy");
-                    if app.s.ease_clipboard.is_some() {
-                        menus::cmd_item(app, ui, "ease.paste");
-                    }
-                }
-                None => {
-                    menus::cmd_item(app, ui, "timeline.create_motion_tween");
-                    menus::cmd_item(app, ui, "timeline.create_tween");
-                    menus::cmd_item(app, ui, "timeline.create_shape_tween");
-                }
+            ui.separator();
+            let mut actions_btn = egui::Button::new(tr!("Actions"));
+            if let Some(key) = app.keymap.primary("view.actions").map(crate::platform::shortcut_label) {
+                actions_btn = actions_btn.shortcut_text(key);
+            }
+            if ui.add(actions_btn).clicked() {
+                crate::actions_panel::open(app);
+                ui.close();
             }
         });
         painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, T.separator));

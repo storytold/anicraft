@@ -594,6 +594,20 @@ trace(n);]]></script></Actionscript><elements><DOMSymbolInstance libraryItemName
 }
 
 #[test]
+fn the_documents_script_language_is_kept_when_no_keyframe_has_a_script() {
+    // #714: the language was only stamped on frame scripts, so a package without any came in
+    // as ActionScript 3.0 and the next script typed into it was in the wrong language.
+    let doc = r#"<DOMDocument><timelines><DOMTimeline name="Scene 1"><layers><DOMLayer name="art"><frames>
+        <DOMFrame index="0"><elements/></DOMFrame></frames></DOMLayer></layers></DOMTimeline></timelines></DOMDocument>"#;
+    let settings = r#"<flash_profiles><flash_profile name="Default" current="true"><PublishFlashProperties><ActionScriptVersion>2</ActionScriptVersion></PublishFlashProperties></flash_profile></flash_profiles>"#;
+    let (d, _) = import(&HashMap::from([("DOMDocument.xml", doc), ("PublishSettings.xml", settings)])).unwrap();
+    assert!(d.timelines().flat_map(|tl| tl.layers.iter()).flat_map(|l| l.keyframes.iter()).all(|k| k.script.is_none()), "the package holds no frame script");
+    assert_eq!(d.script_language, anicraft_doc::Language::ActionScript1or2, "its publish profile says ActionScript 2");
+    let (plain, _) = import(&HashMap::from([("DOMDocument.xml", doc)])).unwrap();
+    assert_ne!(plain.script_language, d.script_language, "without publish settings it is the default, not what the profile said");
+}
+
+#[test]
 fn shared_symbol_metadata_views_keep_prefixed_library_mapping_and_defaults() {
     let document = r#"<x:DOMDocument xmlns:x="http://ns.adobe.com/xfl/2008/">
       <x:symbols>
@@ -1023,6 +1037,7 @@ const OWN_MEDIA_DOC: &str = r##"<DOMDocument width="200" height="100">
     <DOMSoundItem name="Audio/blip" href="Audio/blip.wav" soundDataHRef="M 6 6.dat" format="44kHz 16bit Stereo" sampleCount="3" dataLength="12"/>
     <DOMSoundItem name="Audio/hum" href="Audio/hum.wav" soundDataHRef="M 7 7.dat" format="22kHz 16bit Mono" sampleCount="4"/>
     <DOMSoundItem name="Audio/eight" soundDataHRef="M 8 8.dat" format="44kHz 8bit Mono" sampleCount="4"/>
+    <DOMSoundItem name="Audio/badfmt" soundDataHRef="M 10 10.dat" format="44kHz 24bit Mono" sampleCount="4"/>
     <DOMSoundItem name="Audio/other" soundDataHRef="M 9 9.dat" format="44kHz 16bit Mono" sampleCount="400"/>
   </media>
   <timelines><DOMTimeline name="Scene 1"><layers>
@@ -1044,6 +1059,7 @@ fn bitmaps_and_sounds_in_animates_own_data_layout_come_across() {
         ("bin/M 6 6.dat".to_string(), pcm(&[0, 16_384, -16_384, 0, 32_767, -32_768])),
         ("bin/M 7 7.dat".to_string(), pcm(&[1, 2, 3, 4])),
         ("bin/M 8 8.dat".to_string(), vec![128, 129, 130, 131]),
+        ("bin/M 10 10.dat".to_string(), vec![0; 12]),
         ("bin/M 9 9.dat".to_string(), vec![1, 2, 3, 4, 5, 6, 7, 8]),
     ]);
     let read = |p: &str| -> Result<Option<Vec<u8>>, XflError> { Ok(files.get(p).cloned()) };
@@ -1059,13 +1075,13 @@ fn bitmaps_and_sounds_in_animates_own_data_layout_come_across() {
 
     let sounds: Vec<_> = doc.sounds.iter().map(|s| (s.name.as_str(), s.format, s.rate, s.channels, s.frames)).collect();
     use anicraft_doc::SoundFormat::Wav;
-    assert_eq!(sounds, [("blip", Wav, 44_100, 2, 3), ("hum", Wav, 22_050, 1, 4)]);
+    assert_eq!(sounds, [("blip", Wav, 44_100, 2, 3), ("hum", Wav, 22_050, 1, 4), ("eight", Wav, 44_100, 1, 4)]);
     let blip = doc.sounds[0].decoded().unwrap();
     assert_eq!(blip.pcm.samples, [0.0, 0.5, -0.5, 0.0, 32_767.0 / 32_768.0, -1.0], "left, right interleaved, bit for bit");
     assert_eq!(doc.timeline(0).layers[0].keyframes[0].sound.as_ref().map(|s| s.sound), Some(doc.sounds[0].id));
     assert_eq!(
         report.names.get("sounds in formats AniCraft can't decode"),
-        Some(&vec!["Audio/eight: Animate's own sound data (8-bit sound data, which AniCraft doesn't read yet)".to_string(), "Audio/other: Animate's own sound data".to_string()])
+        Some(&vec!["Audio/badfmt: Animate's own sound data (a sound format of \"44kHz 24bit Mono\", which AniCraft doesn't read yet)".to_string(), "Audio/other: Animate's own sound data".to_string()])
     );
 }
 

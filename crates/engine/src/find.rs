@@ -458,7 +458,7 @@ pub fn timelines(doc: &Document, scene: usize, scope: Scope) -> Vec<Where> {
 }
 
 /// Non-empty matches of `re` in `text`: byte range and character start/end.
-fn text_matches<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = (usize, usize, usize, usize)> + 'a {
+pub(crate) fn text_matches<'a>(re: &'a Regex, text: &'a str) -> impl Iterator<Item = (usize, usize, usize, usize)> + 'a {
     let (mut byte, mut ch) = (0usize, 0usize);
     re.find_iter(text).filter(|m| !m.is_empty()).map(move |m| {
         ch += text.get(byte..m.start()).map_or(0, |t| t.chars().count());
@@ -688,7 +688,7 @@ impl With {
 
 /// `text` with the matches of `re` replaced by `with` (only the one starting at character `only`
 /// when given); `None` when nothing matched.
-fn replace_text(re: &Regex, expand: bool, text: &str, with: &str, only: Option<usize>) -> Option<String> {
+pub(crate) fn replace_text(re: &Regex, expand: bool, text: &str, with: &str, only: Option<usize>) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     // `last`: copied up to here; `seen`, `ch`: characters counted up to byte `seen`.
     let (mut last, mut seen, mut ch, mut any) = (0usize, 0usize, 0usize, false);

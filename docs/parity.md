@@ -45,19 +45,19 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Filters and blends | 7 | 1 | 0 | 0 |
 | Sound | 12 | 3 | 2 | 0 |
 | Video | 2 | 2 | 2 | 2 |
-| Interactivity and scripting | 6 | 4 | 5 | 3 |
+| Interactivity and scripting | 9 | 5 | 5 | 3 |
 | Publishing and export | 11 | 2 | 3 | 7 |
 | Import formats | 7 | 3 | 6 | 2 |
 | Assets and sharing | 4 | 1 | 2 | 4 |
 | Accessibility | 4 | 2 | 1 | 0 |
 | Preferences and shortcuts | 6 | 2 | 0 | 1 |
 | Automation | 4 | 2 | 1 | 1 |
-| **All** | **217** | **56** | **49** | **27** |
+| **All** | **220** | **57** | **49** | **27** |
 
 The counts are of the rows below, so they weigh a small feature like a large one. The backlog,
 not this table, says what matters most.
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 18 yes, 1 no (window 1, os 0, engine-gap 0), 0 partial, 330 unknown.**
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 22 yes, 1 no (window 1, os 0, engine-gap 0), 1 partial, 329 unknown.**
 The **Headless** column at the end of each table says whether `anicraft-cli` and its MCP server (`anicraft-cli mcp`) can do the feature without the desktop window. An empty cell is `unknown`, the starting value. A row can be `yes` only when it cites a command id from the registry the CLI and the MCP server load (see the [command reference](guide/reference/commands.md)); the first rows are marked (a few more already cite ids, such as `align.match_width`, and can be checked next), and `yes` is never written without one. A checked row that isn't reachable says `no (<reach>)` or `partial (<reach>)`, where the reach is `window` (needs the desktop window, a dialog or the pointer), `os` (needs an OS or online service the engine doesn't wrap) or `engine-gap` (could be a command, isn't one yet). A `partial` row's notes also say which part a headless client can do. Update the counts here when you mark rows.
 
 ## Workspace and panels
@@ -389,8 +389,11 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 
 | Feature | Status | Notes | Headless |
 |---|---|---|---|
-| Actions panel with a script editor, problems shown by line | **done** | [ADR 0024](adr/0024-frame-scripts-and-test-movie.md); [interactivity](guide/interactivity.md). |
-| Actions without writing code (a wizard) | **done** | The Actions panel's list of actions. |
+| Actions panel with a script editor, problems shown by line | **done** | [ADR 0024](adr/0024-frame-scripts-and-test-movie.md); [interactivity](guide/interactivity.md). The panel is the script tree and the code (location label, toolbar, line and column readout), with no Frame or Instance tabs, pickers or language row ([#748](https://github.com/storytold/anicraft/issues/748)). Typing closes a pair, Return keeps the indent and opens a brace, and Tab, Shift+Tab, comment and duplicate line edit the selection ([#723](https://github.com/storytold/anicraft/issues/723)). Headless: `script.indent`, `script.outdent`, `script.toggle_comment` and `script.duplicate_line`. Closing a pair, Return and Tab at the caret need the editor. | partial (window) |
+| Navigator tree of every script in the document (scenes, symbols, layer and frame; follows the timeline; keyboard tree) | **done** | Beside the editor in the Actions panel ([#719](https://github.com/storytold/anicraft/issues/719); [interactivity](guide/interactivity.md)). Symbols with scripts are listed whether or not they are placed. Keyframes holding an action list or a plug-in entry are listed too ([#748](https://github.com/storytold/anicraft/issues/748)); `script.list` lists scripts only. | yes (`script.list`, `find.goto`) |
+| Find and replace across every frame script | **done** | **Edit › Find in Scripts** lists every match in a kept frame script and **Replace All** changes them in one undo step ([#729](https://github.com/storytold/anicraft/issues/729); [interactivity](guide/interactivity.md#finding-text-in-every-script)). A search history and cancelling a long search are not there yet; regular expressions, stepping and replacing one match are in the open script's bar (next row). | yes (`script.find`, `script.replace_all`) |
+| Find and replace in the open script | **done** | A bar above the code: every match highlighted with the current one set apart, a `Match 2 of 5` count, match case, whole word and regular expressions, Replace and Replace All (one undo step) ([#728](https://github.com/storytold/anicraft/issues/728); [interactivity](guide/interactivity.md#finding-and-replacing-in-the-open-script)). **Cmd/Ctrl+F** in the editor or **Edit › Find in Script**; Escape goes back to the code. | yes (`script.find_in`, `script.find_next`, `script.find_prev`, `script.replace_in`) |
+| Actions without writing code (a wizard) | **done** | **Runs** in Properties › Frame actions switches a keyframe to a list of actions (or a plug-in entry) and edits it; a button's, movie clip's or input text's events are lists in Properties › Events. |
 | Frame scripts: timeline control, events, properties, variables, functions, loops | **done** | [ADR 0052](adr/0052-actionscript-small-logic.md): a subset of ActionScript 3.0 that runs whole or not at all. |
 | ActionScript 3.0 beyond the subset: arrays, objects, `switch`, strings, classes | **partial** | P-031 ([#3](https://github.com/storytold/anicraft/issues/3)). Scripts are always kept with the document. |
 | Event model: bubbling, stage listeners, event fields | **partial** | P-031. |
@@ -401,6 +404,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Debugger: breakpoints, stepping, variables | **missing** | `trace` and the Output panel only (P-031). |
 | Compiler errors and warnings panel | **done** | In the Actions panel and Output. |
 | Code hints and completion | **missing**? | Problems are shown by line; no completion or syntax colouring was found (P-051). |
+| Script editor: format code | **partial** | `script.format` reformats a keyframe's ActionScript 3.0 script in one undo step (block indentation, spaces around operators and after `if`/`for`, one statement per line, multi-line arrays laid out, comments kept); options for brace placement, chained calls, array indentation and keyword spacing. It never changes what a script does: the script is rewritten only when the result compiles to the same program, and is otherwise left as it was with the reason ([ADR 0144](adr/0144-the-actions-panel-as-a-script-editor-and-what-the-dock-does-not-special-case.md)), so a script with problems, or one outside the subset that runs, isn't formatted yet. Missing: a button and menu item in the Actions panel ([#733](https://github.com/storytold/anicraft/issues/733)) and the options in Settings ([#731](https://github.com/storytold/anicraft/issues/731)). | yes (`script.format`) |
 | Document class and symbol classes | **partial** | Names are kept; class files don't run. |
 | Components (buttons, lists, sliders, video players) | **won't do** | A widget set for a retired runtime. |
 | Runtime targets and their APIs (the desktop and mobile runtime, the browser plug-in) | **won't do** | Retired or proprietary runtimes. |
@@ -441,7 +445,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Feature | Status | Notes | Headless |
 |---|---|---|---|
 | `.fla` (zipped, CS5 and later) and XFL folders | **partial** | [ADR 0009](adr/0009-xfl-import.md), [ADR 0054](adr/0054-fla-packages-and-a-hardened-zip-reader.md); [opening Animate files](guide/opening-animate-files.md). Missing: motion tweens (P-023), armatures, camera, parenting (P-043). A stroke of a kind AniCraft doesn't know is drawn solid; a fill of an unknown kind, and the rest of an outline run after a command it can't read, are left out (the runs after it are drawn); each is counted in the report ([ADR 0133](adr/0133-an-animate-shape-is-never-cut-down-quietly.md)). Open reports, cause not confirmed: [#498](https://github.com/storytold/anicraft/issues/498), [#347](https://github.com/storytold/anicraft/issues/347) (P-006). |
-| Binary `.fla` (Flash 8 to CS4) | **partial** | [ADR 0120](adr/0120-legacy-fla-compound-binary-import.md); [opening Animate files](guide/opening-animate-files.md). Scenes, layers and folders, keyframes, shapes with gradients and dashed and dotted strokes, groups, symbol instances, classic and shape tweens, text, bitmaps, sounds on frames, frame scripts (kept, not run) and library folders ([#163](https://github.com/storytold/anicraft/issues/163); outside PRs [#478](https://github.com/storytold/anicraft/issues/478) and [#481](https://github.com/storytold/anicraft/issues/481)). Missing: filters, movie clip component settings, bitmap fills; Flash MX 2004 and earlier (P-039; [#289](https://github.com/storytold/anicraft/issues/289)). |
+| Binary `.fla` (Flash 8 to CS4) | **partial** | [ADR 0120](adr/0120-legacy-fla-compound-binary-import.md); [opening Animate files](guide/opening-animate-files.md). Scenes, layers and folders, keyframes, shapes with gradients and dashed and dotted strokes, groups, symbol instances, classic and shape tweens, text, bitmaps, sounds on frames (8-bit ones too), frame scripts (kept, not run), library folders, every scene of a multi-scene file, and Flash 8 filters (drop shadow, blur, glow, bevel, adjust colour) and blend modes on movie clip and button instances and on text ([#163](https://github.com/storytold/anicraft/issues/163); outside PRs [#478](https://github.com/storytold/anicraft/issues/478) and [#481](https://github.com/storytold/anicraft/issues/481)). Missing: gradient glow and gradient bevel filters, movie clip component settings, bitmap fills; Flash MX 2004 and earlier (P-039; [#289](https://github.com/storytold/anicraft/issues/289)). |
 | Saving `.fla` or XFL | **missing** | AniCraft saves `.anicraft`. Not planned before import is complete (P-043). |
 | SWF artwork | **missing** | Needs a clean-room and licence decision first (P-048; [#172](https://github.com/storytold/anicraft/issues/172)). |
 | SVG | **done** | [ADR 0021](adr/0021-svg-clips-masks-text.md). Missing: matching the stage to the SVG ([#155](https://github.com/storytold/anicraft/issues/155), P-038). |

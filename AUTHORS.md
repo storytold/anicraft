@@ -44,6 +44,7 @@ People who have contributed to AniCraft. The repository starts from one initial 
 * Ap3pp3rs94: Alt-drag a copy with Free Transform (#652).
 * Will Makes (WillMakes): `camera.set` saying which keyframe it edited (#674).
 * rcoenen: eased tweens from Animate files that ease the way Flash draws them, and a genuine Flash 8 file as a test fixture (#663, #661).
+* rcoenen: the Actions panel as a script editor (the script tree, colouring, typing aids, find and replace, pinned scripts, instance paths, the formatter, the document's script language), and more of legacy `.fla` files: multi-scene files, Flash 8 filters and blend modes, missing fonts in the summary, 8-bit sounds (#715, #717, #740, #741, #742, #751, #773, #774, #775, #779, #780, #697, #699, #700, #701).
 * DadStay: Previous Keyframe and Next Keyframe, and the icons and keys of the Lasso's Polygon and Magic Wand modes (from #619).
 * DadStay: Previous Keyframe and Next Keyframe; the first attempt at Reverse Frames, Distribute to Keyframes, Convert to Frame-by-Frame, a sound's in and out points and Split Audio, and the fields those points are kept in (from #619).
 * DadStay: Previous Keyframe and Next Keyframe, and the first versions of the Frame Picker panel and of effects on a layer and a keyframe that ours were rebuilt from (from #619).

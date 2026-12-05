@@ -50,6 +50,7 @@ pub mod cmds_desktop;
 pub mod cmds_template;
 mod cmds_recovery;
 mod cmds_script;
+pub mod script_aids;
 pub mod cmds_plugin;
 mod cmds_scene;
 pub mod cmds_frame_ops;
@@ -110,6 +111,7 @@ pub use anicraft_svg as svg;
 /// Whether a path is an Animate document (`.fla`, `.xfl`, or an XFL folder) that `file.open`
 /// imports.
 pub use cmds_file::{Import, import_package, is_animate};
+pub use cmds_script::{NamedInstance, ScriptPin, editing_path, named_instances};
 pub use cmds_modify::{Item as SelectedItem, transform_origins};
 
 #[derive(Debug, thiserror::Error)]
@@ -260,7 +262,7 @@ pub use cmds_layer::LAYER_COLORS;
 /// The command namespaces that change a timeline's layers and frames, refused while a group is
 /// open for editing (ADR 0073): a group is one layer and one frame. A name ending in `.` is a
 /// namespace, any other one command.
-const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "modify.distribute_to_keyframes", "modify.break_apart_to_layers", "modify.layers_to_symbol", "sound.place", "sound.split", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear"];
+const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "modify.distribute_to_keyframes", "modify.break_apart_to_layers", "modify.layers_to_symbol", "sound.place", "sound.split", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear", "script.indent", "script.outdent", "script.toggle_comment", "script.duplicate_line"];
 
 /// Last addressable frame (0-based); about 70 minutes at 24 fps.
 pub const MAX_FRAME: u32 = anicraft_doc::MAX_FRAME;
@@ -496,6 +498,10 @@ pub struct Session {
     /// session, not the document: they survive New and Open. The desktop app keeps them in its
     /// preferences.
     pub recent: cmds_recent::RecentFiles,
+    /// Scripts kept open as tabs in the Actions panel (view state: not saved, not undone).
+    pub script_pins: Vec<cmds_script::ScriptPin>,
+    /// The pinned script in front, if any; `None` for the view that follows the selection.
+    pub script_pin_active: Option<cmds_script::ScriptPin>,
     /// The user's own brush presets (ADR 0068). Like recent files they belong to the session
     /// and survive New and Open; the desktop app keeps them in its preferences.
     pub brushes: brush_library::BrushLibrary,
@@ -635,6 +641,8 @@ impl Session {
             staged_stroke: None,
             published: std::collections::BTreeSet::new(),
             recent: cmds_recent::RecentFiles::default(),
+            script_pins: Vec::new(),
+            script_pin_active: None,
             brushes: brush_library::BrushLibrary::default(),
             filter_presets: filter_library::FilterLibrary::default(),
             filter_clipboard: None,
@@ -1376,6 +1384,7 @@ impl Session {
         let sounds: Vec<Value> = self.doc.sounds.iter().map(|x| json!({"id": x.id.0, "name": x.name, "format": x.format.label(), "rate": x.rate, "channels": x.channels, "seconds": x.seconds()})).collect();
         cut.noted(json!({
             "stage": {"width": self.doc.stage.width, "height": self.doc.stage.height, "fps": self.doc.stage.fps, "background": self.doc.stage.background.to_hex()},
+            "script_language": self.doc.script_language.key(),
             "frames": self.frame_count(),
             "frame": self.frame,
             "scene": self.scene,
