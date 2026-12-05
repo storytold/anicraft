@@ -1,7 +1,8 @@
 //! Fonts made in memory for tests, so layout that depends on which letters a face has (mixed
 //! directions, fallback faces: ADR 0130) is tested the same on every computer. Our own work:
-//! the tables are written here from the OpenType specification ("Font file", `head`, `hhea`,
-//! `maxp`, `hmtx`, `cmap` format 12, `loca`, `glyf`, `name`, `post`), and every letter is a box.
+//! the tables are written here from the OpenType specification ("Font file", `OS/2`, `head`,
+//! `hhea`, `maxp`, `hmtx`, `cmap` format 12, `loca`, `glyf`, `name`, `post`), and every letter
+//! is a box.
 
 fn be16(out: &mut Vec<u8>, v: u16) {
     out.extend(v.to_be_bytes());
@@ -21,6 +22,12 @@ pub(crate) const NOTDEF_HEIGHT: i16 = 300;
 /// space: nothing). Its "notdef" glyph is a box [`NOTDEF_HEIGHT`] tall. No kerning, ligatures
 /// or mark positioning.
 pub(crate) fn font(family: &str, chars: &str, advance: u16) -> Vec<u8> {
+    styled_font(family, chars, advance, false, false)
+}
+
+/// Like [`font`], with `OS/2` weight/selection bits and `head.macStyle` set for `bold` and
+/// `italic` so `fontdb` distinguishes faces within a family.
+pub(crate) fn styled_font(family: &str, chars: &str, advance: u16, bold: bool, italic: bool) -> Vec<u8> {
     let mut cps: Vec<char> = chars.chars().collect();
     cps.sort_unstable();
     cps.dedup();
@@ -60,7 +67,7 @@ pub(crate) fn font(family: &str, chars: &str, advance: u16) -> Vec<u8> {
     for v in [0, 0, right, LETTER_HEIGHT] {
         head.extend(i16::to_be_bytes(v));
     }
-    be16(&mut head, 0);
+    be16(&mut head, u16::from(bold) | (u16::from(italic) << 1)); // macStyle
     be16(&mut head, 8);
     for v in [2i16, 1, 0] {
         head.extend(v.to_be_bytes()); // direction hint, long `loca` offsets, glyph format
@@ -89,6 +96,23 @@ pub(crate) fn font(family: &str, chars: &str, advance: u16) -> Vec<u8> {
         be16(&mut hmtx, 50);
     }
 
+    let mut os2 = Vec::with_capacity(78);
+    be16(&mut os2, 0); // version 0
+    os2.extend((advance as i16).to_be_bytes()); // xAvgCharWidth
+    be16(&mut os2, if bold { 700 } else { 400 }); // usWeightClass
+    be16(&mut os2, 5); // usWidthClass: medium
+    be16(&mut os2, 0); // fsType: installable
+    os2.extend([0u8; 52]); // subscript/superscript/strikeout, family class, panose, unicode ranges, vendor
+    let fs_selection = (if italic { 0x0001 } else { 0 }) | (if bold { 0x0020 } else { 0 }) | (if !bold && !italic { 0x0040 } else { 0 });
+    be16(&mut os2, fs_selection);
+    be16(&mut os2, 0); // usFirstCharIndex
+    be16(&mut os2, 0xFFFF); // usLastCharIndex
+    for v in [800i16, -200, 0] {
+        os2.extend(v.to_be_bytes()); // typo ascender, descender, line gap
+    }
+    be16(&mut os2, 800); // usWinAscent
+    be16(&mut os2, 200); // usWinDescent
+
     let mut cmap = Vec::new();
     for v in [0u16, 1, 3, 10] {
         be16(&mut cmap, v);
@@ -105,7 +129,15 @@ pub(crate) fn font(family: &str, chars: &str, advance: u16) -> Vec<u8> {
         }
     }
 
-    let names = [(1u16, family.to_string()), (2, "Regular".to_string()), (4, family.to_string()), (6, family.replace(' ', ""))];
+    let subfamily = match (bold, italic) {
+        (false, false) => "Regular",
+        (true, false) => "Bold",
+        (false, true) => "Italic",
+        (true, true) => "Bold Italic",
+    };
+    let full = if !bold && !italic { family.to_string() } else { format!("{family} {subfamily}") };
+    let postscript = if !bold && !italic { family.replace(' ', "") } else { format!("{}-{}", family.replace(' ', ""), subfamily.replace(' ', "")) };
+    let names = [(1u16, family.to_string()), (2, subfamily.to_string()), (4, full), (6, postscript)];
     let (mut name, mut strings) = (Vec::new(), Vec::new());
     be16(&mut name, 0);
     be16(&mut name, names.len() as u16);
@@ -126,10 +158,10 @@ pub(crate) fn font(family: &str, chars: &str, advance: u16) -> Vec<u8> {
     post.extend(i16::to_be_bytes(50));
     post.extend([0u8; 20]);
 
-    let tables: [(&[u8; 4], Vec<u8>); 9] = [(b"cmap", cmap), (b"glyf", glyf), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"loca", loca), (b"maxp", maxp), (b"name", name), (b"post", post)];
+    let tables: [(&[u8; 4], Vec<u8>); 10] = [(b"OS/2", os2), (b"cmap", cmap), (b"glyf", glyf), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"loca", loca), (b"maxp", maxp), (b"name", name), (b"post", post)];
     let mut out = Vec::new();
     be32(&mut out, 0x0001_0000);
-    for v in [9u16, 128, 3, 16] {
+    for v in [10u16, 128, 3, 32] {
         be16(&mut out, v);
     }
     let mut offset = 12 + 16 * tables.len() as u32;

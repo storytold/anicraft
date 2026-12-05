@@ -83,6 +83,9 @@ pub struct Cache {
     pub service: Option<RenderService>,
     /// Document state of the picture on screen (an edit makes it differ).
     pub shown_state: Option<anicraft_engine::StateId>,
+    /// Move-drag ghost id of the picture on screen (clearing the ghost on release renders a fresh
+    /// picture even though `shown_state` didn't change).
+    shown_ghost: Option<u64>,
     /// Movie frame of the picture on screen (playing or scrubbing makes it differ).
     shown_frame: Option<u32>,
     /// The device scale the stage was laid out at last frame: while it differs from this
@@ -98,7 +101,7 @@ pub struct Cache {
 
 impl Default for Cache {
     fn default() -> Self {
-        Cache { tiles: Vec::new(), tick: 0, ms: 0.0, ready: (0, 0), canvas: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), canvas_pixels_per_point: 1.0, laid_out: false, service: None, shown_state: None, shown_frame: None, last_scale: None, gpu: Default::default(), drawn_by: None, pattern: None }
+        Cache { tiles: Vec::new(), tick: 0, ms: 0.0, ready: (0, 0), canvas: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), canvas_pixels_per_point: 1.0, laid_out: false, service: None, shown_state: None, shown_ghost: None, shown_frame: None, last_scale: None, gpu: Default::default(), drawn_by: None, pattern: None }
     }
 }
 
@@ -118,6 +121,7 @@ impl Cache {
     pub fn forget_document(&mut self) {
         self.tiles.clear();
         self.shown_state = None;
+        self.shown_ghost = None;
         self.shown_frame = None;
         self.last_scale = None;
         self.ready = (0, 0);
@@ -256,6 +260,39 @@ fn tiles_for(z: f32, stage_px: (u32, u32), px: [f32; 4], margin: u32, bg: Option
 
 /// Most selected elements whose own transformation points Free Transform marks (ADR 0109).
 const MAX_ORIGIN_MARKS: usize = 400;
+/// Radius (screen points) of the small unfilled circle shown at a symbol instance or group's
+/// transformation point while its selection box is hidden during a move drag (#592).
+pub(crate) const DRAG_PIVOT_RADIUS: f32 = 3.5;
+
+/// Whether `drag` is moving selected artwork as a whole: hides selection boxes/handles and keeps
+/// a faint press-position ghost under the live artwork (#586, #592). Scale/rotate/skew/pivot
+/// handle drags return `false` so their box stays visible.
+pub(crate) fn is_move_drag(drag: Drag) -> bool {
+    matches!(drag, Drag::Move { .. } | Drag::SnapMove { .. } | Drag::MultiMove { .. } | Drag::Transform { kind: XfKind::Move, .. } | Drag::MultiTransform { kind: XfKind::Move, .. })
+}
+
+/// Whether selection boxes, raw-shape stipple and Free Transform handles show on the stage:
+/// hidden while a move drag holds the artwork (#592), shown again on release and during handle
+/// drags.
+pub(crate) fn show_selection_chrome(drag: Drag) -> bool {
+    !is_move_drag(drag)
+}
+
+/// Captures a faint press-position snapshot of the selected artwork when a move drag begins
+/// (#586, #592). Returns `None` for non-move drags or while previewing through the camera.
+fn capture_move_ghost(app: &App, multi: bool, preview: bool) -> Option<std::sync::Arc<anicraft_engine::onion::MoveGhost>> {
+    if preview || !is_move_drag(app.drag) {
+        return None;
+    }
+    let alpha = crate::theme::MOVE_GHOST_ALPHA;
+    let ghost = if multi && matches!(app.drag, Drag::MultiMove { .. } | Drag::MultiTransform { kind: XfKind::Move, .. }) {
+        let (first, last) = crate::onion::range(app);
+        app.s.multi_frame_ghost(first, last, &app.onion_ui.sel, alpha)
+    } else {
+        app.s.move_ghost(alpha)
+    };
+    ghost.map(std::sync::Arc::new)
+}
 
 fn to_v(p: Pos2) -> Vec2 {
     Vec2::new(p.x, p.y)
@@ -623,6 +660,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Tool::Zoom => Drag::None,
             }
         };
+        // Snapshot the selected artwork at its press position before `resp.dragged()` moves it
+        // (#586, #592).
+        app.move_ghost = capture_move_ghost(app, multi, preview);
     }
 
     if resp.dragged()
@@ -886,6 +926,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             Drag::Pan | Drag::None | Drag::CameraWheel { .. } => {}
         }
         app.drag = Drag::None;
+        app.move_ghost = None;
         app.snap_ring = None;
     }
 
@@ -958,6 +999,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Tool::Select | Tool::Transform if !panning && hint_at(p).is_none() => {
                     app.bone_sel = None;
                     app.run("element.pick", json!({"x": sp.x, "y": sp.y, "add": shift}));
+                    if app.tool == Tool::Select && !shift {
+                        pieces_hint(app);
+                    }
                 }
                 // Nothing (freehand), a polygon's corner, or the Magic Wand (ADR 0142).
                 Tool::Lasso if !panning => crate::lasso::click(app, to_v(sp), xf, shift, multi),
@@ -1132,6 +1176,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // Onion skin is off while a symbol is open in place (`stage_skin`, ADR 0045).
         let onion = crate::onion::stage_skin(app).copied();
         let onion = onion.as_ref();
+        if !is_move_drag(app.drag) || preview {
+            app.move_ghost = None;
+        }
+        let ghost = app.move_ghost.clone();
+        let ghost_id = ghost.as_ref().map(|g| g.id);
         let state = pic.state;
         // Render jobs take movie frames: the current scene starts at `start`.
         let start = app.s.doc.scene_start(app.s.scene);
@@ -1140,7 +1189,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // Reference videos (ADR 0116): their pictures for this frame, on the stage alone. The
         // ones not decoded yet are on their way, and bring a repaint.
         let reference = crate::video_import::stage_frames(app, ui.ctx(), &pic.doc, pic.frame, true);
-        let jobs: Vec<(TileSpec, FrameJob)> = visible.into_iter().map(|t| { let j = make_job_for(raster, state, &pic.doc, pic.frame, t.view, onion).through_camera(preview).inside(pic.front.clone()).with_reference(reference.clone()); (t, j) }).collect();
+        let jobs: Vec<(TileSpec, FrameJob)> = visible.into_iter().map(|t| { let j = make_job_for(raster, state, &pic.doc, pic.frame, t.view, onion).through_camera(preview).inside(pic.front.clone()).with_reference(reference.clone()).with_ghost(ghost.clone()); (t, j) }).collect();
         let keys: Vec<u64> = jobs.iter().map(|(_, j)| j.key).collect();
         let missing: Vec<usize> = (0..jobs.len()).filter(|&i| !app.stage_cache.has(keys[i])).collect();
         let set = jobs.first().map(|(_, j)| j.set);
@@ -1168,7 +1217,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // when they were cheap last time. Pans, zooms, playback and heavy scenes go to the
             // background worker as one batch; older tiles cover the gap meanwhile.
             // The very first picture has nothing older to stand in for it, so it counts too.
-            let edited = app.stage_cache.shown_state != Some(state);
+            let edited = app.stage_cache.shown_state != Some(state) || app.stage_cache.shown_ghost != ghost_id;
             let immediate = !app.playing
                 && edited
                 && match app.prefs.render_mode {
@@ -1180,7 +1229,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // Moving around the picture already on screen (a pan, a zoom come to rest): with
             // no render thread the tiles come a few a frame, nearest the centre first, so the
             // frame stays short. An edit or another frame is one whole picture, drawn at once.
-            let moving = app.stage_cache.shown_state == Some(state) && app.stage_cache.shown_frame == Some(pic.frame);
+            let moving = app.stage_cache.shown_state == Some(state) && app.stage_cache.shown_frame == Some(pic.frame) && app.stage_cache.shown_ghost == ghost_id;
             let started = web_time::Instant::now();
             let results: Vec<Option<std::sync::Arc<FrameImage>>> = if immediate {
                 svc.render_now_batch(batch).into_iter().map(Some).collect()
@@ -1221,6 +1270,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.stage_cache.ready = (ready, keys.len());
         if ready == keys.len() {
             app.stage_cache.shown_state = Some(state);
+            app.stage_cache.shown_ghost = ghost_id;
             app.stage_cache.shown_frame = Some(pic.frame);
             // The view is whole: tiles of other states and zooms were only standing in for
             // it, so their textures go now instead of when 192 newer ones have pushed them out.
@@ -1245,7 +1295,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     ahead.extend(jobs.iter().map(|(t, _)| make_job_for(raster, state, &app.s.doc, start + f, t.view, None).through_camera(preview).with_reference(then.clone())));
                 }
             } else {
-                ahead.extend(tiles_for(z, stage_px, px, 1, bg, pasteboard).into_iter().filter(|t| !jobs.iter().any(|(v, _)| v.rect == t.rect)).map(|t| make_job_for(raster, state, &pic.doc, pic.frame, t.view, onion).through_camera(preview).with_reference(reference.clone())));
+                ahead.extend(tiles_for(z, stage_px, px, 1, bg, pasteboard).into_iter().filter(|t| !jobs.iter().any(|(v, _)| v.rect == t.rect)).map(|t| make_job_for(raster, state, &pic.doc, pic.frame, t.view, onion).through_camera(preview).inside(pic.front.clone()).with_reference(reference.clone()).with_ghost(ghost.clone())));
             }
             svc.prefetch(ahead);
         }
@@ -1373,9 +1423,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let transforming = app.tool == Tool::Transform;
     // An open envelope (ADR 0080) shows its mesh instead of boxes.
     let enveloped = crate::shape_envelope::shown(app).is_some() || crate::shape_distort::shown(app).is_some();
+    // Hide selection boxes, stipple and Free Transform handles during a move drag (#592).
+    let show_chrome = show_selection_chrome(app.drag);
     // Selected raw fills and strokes (ADRs 0031, 0041) show an
     // Animate-style stipple overlay instead of a bounding box.
-    if show_edges && matches!(app.tool, Tool::Select | Tool::Lasso) && !preview {
+    if show_edges && show_chrome && matches!(app.tool, Tool::Select | Tool::Lasso) && !preview {
         let gap = dot_gap_points(ppp);
         let to_px = Affine::translate(origin.x, origin.y)
             .mul(&Affine::scale(zoom, zoom));
@@ -1475,8 +1527,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         crate::onion::draw(app, &painter, to_screen, hover, zoom);
         crate::onion::stage_badge(app, &painter, canvas);
     }
+    // Free transform box: recomputed every frame so it follows the artwork while you drag.
+    // One element shows its own box, turned, scaled and skewed as it is (ADR 0111, #175);
+    // several, or Edit Multiple Frames' selection, the upright box round them all.
+    let xf_box = if multi { crate::onion::selection_bounds(app).map(crate::xform::Frame::upright) } else if preview { None } else { crate::xform::frame(app) };
     // Every selected element, on whichever layer it is (ADR 0044).
     let marked = if show_edges { app.s.selected_elements() } else { Vec::new() };
+    let marked_len = marked.len();
     for (layer, e) in marked {
         let id = e.id;
         let b = app.s.element_bounds_on(layer, id);
@@ -1489,6 +1546,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let v = app.s.camera_view(layer).unwrap_or(Affine::IDENTITY);
             let q = [b.min, Vec2::new(b.max.x, b.min.y), b.max, Vec2::new(b.min.x, b.max.y)].map(|p| to_screen(v.apply(p)));
             painter.add(egui::Shape::closed_line(q.to_vec(), sel_stroke));
+            continue;
+        }
+        if !show_chrome {
+            // While dragging to move, hide the bounding box and registration dot; for a symbol
+            // instance or group draw a small unfilled circle at its transformation point so the
+            // artist still sees what moves (#592).
+            if matches!(e.kind, anicraft_engine::doc::ElementKind::Symbol { .. } | anicraft_engine::doc::ElementKind::Group { .. }) {
+                let at = if transforming && marked_len == 1 {
+                    xf_box.map_or_else(|| b.center(), |f| f.point)
+                } else {
+                    e.pivot().map(|p| e.transform.apply(p)).filter(|p| p.is_finite()).unwrap_or_else(|| b.center())
+                };
+                painter.circle_stroke(to_screen(at), DRAG_PIVOT_RADIUS, Stroke::new(1.0, T.ink));
+            }
             continue;
         }
         let r = Rect::from_min_max(to_screen(b.min), to_screen(b.max)).expand(1.0);
@@ -1529,11 +1600,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let o = to_screen(e.transform.translation());
         painter.circle(o, 3.5, Color32::WHITE, Stroke::new(1.0, Color32::BLACK));
     }
-    // Free transform box: recomputed every frame so it follows the artwork while you drag.
-    // One element shows its own box, turned, scaled and skewed as it is (ADR 0111, #175);
-    // several, or Edit Multiple Frames' selection, the upright box round them all.
-    let xf_box = if multi { crate::onion::selection_bounds(app).map(crate::xform::Frame::upright) } else if preview { None } else { crate::xform::frame(app) };
-    if transforming && !enveloped && let Some(frame) = xf_box {
+    if transforming && !enveloped && show_chrome && let Some(frame) = xf_box {
         let corners: Vec<Pos2> = frame.corners().into_iter().map(to_screen).collect();
         painter.add(egui::Shape::closed_line(corners, Stroke::new(1.5, T.selection)));
         for (hx, hy) in crate::xform::HANDLES {
@@ -1870,6 +1937,27 @@ fn select_press(app: &mut App, sp: Pos2, shift: bool, corner: bool, copy: bool, 
             Drag::SnapMove { start: sp, applied: egui::Vec2::ZERO }
         }
         None => Drag::Marquee { start: sp, cur: sp },
+    }
+}
+
+/// The first time a click with the Selection tool takes one piece of raw artwork that has others
+/// joined to it (a fill and its outline, or one side of a rectangle's outline), the status bar
+/// says they are separate pieces and that a double-click takes them all (#343, P-017). Once: a
+/// preference remembers that it was said.
+fn pieces_hint(app: &mut App) {
+    if app.prefs.pieces_hint_shown {
+        return;
+    }
+    let picked = app.s.selected_elements();
+    let [(layer, el)] = picked.as_slice() else { return };
+    if app.s.connected_pieces(*layer, el.id).len() < 2 {
+        return;
+    }
+    app.status_ok(tr!("Selected one piece: a fill and its outline, and lines that meet, are separate pieces. Double-click to select the pieces joined to it"));
+    app.prefs.pieces_hint_shown = true;
+    // A failed save shows its error in place of the hint: a later click may say it again.
+    if !app.save_prefs() {
+        app.prefs.pieces_hint_shown = false;
     }
 }
 
@@ -6081,6 +6169,41 @@ mod pointer_tests {
         (app, ctx, move |x, y| origin + vec2(x, y) * zoom)
     }
 
+    /// #343 (P-017): the first click that takes one piece of raw artwork with others joined to it
+    /// says in the status bar that a double-click takes them all; later clicks don't say it again,
+    /// and a click on artwork that is one piece never says it.
+    #[test]
+    fn the_first_click_on_one_raw_piece_says_a_double_click_takes_the_rest() {
+        let (mut app, ctx, at) = scene();
+        let mut t = 1.0;
+        // A click, well apart from the one before so it is never a double-click.
+        let mut click = |app: &mut App, p: Pos2| {
+            t += 2.0;
+            run_frame(&ctx, app, t, vec![Event::PointerMoved(p)]);
+            run_frame(&ctx, app, t + 0.05, vec![button(p, true)]);
+            run_frame(&ctx, app, t + 0.1, vec![button(p, false)]);
+            run_frame(&ctx, app, t + 0.15, Vec::new());
+        };
+        let said = |app: &App| app.status.as_ref().is_some_and(|s| s.text.contains("Double-click"));
+        assert!(!app.prefs.pieces_hint_shown);
+        // A drawing object is one piece: no hint.
+        app.run("draw.rect", json!({"x": 400, "y": 300, "w": 60, "h": 40, "fill": "#00ff00", "stroke": "#000000", "stroke_width": 3, "object": true}));
+        app.run("edit.deselect", json!({}));
+        app.status = None;
+        click(&mut app, at(430.0, 320.0));
+        assert_eq!(app.s.selection.len(), 1, "the object is selected");
+        assert!(!said(&app) && !app.prefs.pieces_hint_shown, "one piece: nothing to say");
+        // The raw rectangle's fill alone: the hint, once.
+        click(&mut app, at(200.0, 160.0));
+        assert_eq!(app.s.selection.len(), 1, "a click takes the fill alone");
+        assert!(said(&app), "the hint: {:?}", app.status.as_ref().map(|s| &s.text));
+        assert!(app.prefs.pieces_hint_shown);
+        app.status = None;
+        app.run("edit.deselect", json!({}));
+        click(&mut app, at(200.0, 160.0));
+        assert!(!said(&app), "said once only");
+    }
+
     /// #194: with Free Transform, just outside a corner of the box the pointer is the app's own
     /// rotate cursor (the system one is hidden and a curved arrow is drawn), not the shortcut
     /// arrow that hid the rotate zone; on the corner it is the scale cursor.
@@ -6502,6 +6625,127 @@ mod pointer_tests {
         app.invoke("edit.delete");
         assert!(app.s.visible_elements().is_empty(), "delete removed marqueed artwork across frames");
         assert!(app.s.selection.is_empty() && app.onion_ui.sel.is_empty());
+    }
+
+    /// #592 / #586 (P-057): dragging a symbol instance with the Selection tool leaves a faint
+    /// ghost at its press position, hides the selection box, shows a small unfilled pivot circle,
+    /// and restores the box (clearing the ghost) on release.
+    #[test]
+    fn selection_move_drag_shows_ghost_hides_box_and_keeps_pivot_circle() {
+        let (mut app, ctx, at) = scene();
+        app.run("edit.select_all", json!({}));
+        app.run("edit.delete", json!({}));
+        app.run("draw.rect", json!({"x": 160, "y": 120, "w": 120, "h": 80, "fill": "#3366ff", "stroke": null, "object": true}));
+        app.run("modify.convert_to_symbol", json!({"name": "Hero"}));
+        app.tool = Tool::Select;
+
+        let mut t = 2.0;
+        let mut frame = |app: &mut App, events: Vec<Event>| {
+            t += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), time: Some(t), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            let sel_boxes = out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.color == T.selection)).count();
+            let pivot_circles = out
+                .shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.fill == Color32::TRANSPARENT && c.stroke == Stroke::new(1.0, T.ink) && (c.radius - DRAG_PIVOT_RADIUS).abs() < 1e-3))
+                .count();
+            (sel_boxes, pivot_circles)
+        };
+
+        let (boxes_rest, pivots_rest) = frame(&mut app, Vec::new());
+        assert!(boxes_rest > 0, "selection box shows at rest");
+        assert_eq!(pivots_rest, 0, "drag-only pivot circle is not drawn at rest");
+        assert!(show_selection_chrome(app.drag));
+        assert!(app.move_ghost.is_none());
+
+        let press_pos = at(220.0, 160.0);
+        let moved_pos = at(340.0, 220.0);
+        frame(&mut app, vec![Event::PointerMoved(press_pos)]);
+        frame(&mut app, vec![button(press_pos, true)]);
+        let (boxes_drag, pivots_drag) = frame(&mut app, vec![Event::PointerMoved(moved_pos)]);
+
+        assert!(is_move_drag(app.drag), "in a move drag: {:?}", app.drag);
+        assert!(!show_selection_chrome(app.drag), "selection box predicate is false during move drag");
+        assert_eq!(boxes_drag, 0, "selection box is hidden while dragging");
+        assert_eq!(pivots_drag, 1, "symbol instance keeps an unfilled pivot circle while dragging");
+        let ghost = app.move_ghost.as_ref().expect("move ghost captured at press");
+        let ghost_pos = ghost.elements[0].1.transform.translation();
+        let live_pos = app.s.selected_elements()[0].1.transform.translation();
+        assert!(ghost_pos.distance(live_pos) > 10.0, "ghost stays at press position ({ghost_pos:?}) while live moved ({live_pos:?})");
+        assert!(!ghost.display_list.items.is_empty(), "ghost display list holds the symbol's artwork");
+
+        frame(&mut app, vec![button(moved_pos, false)]);
+        let (boxes_after, pivots_after) = frame(&mut app, Vec::new());
+        assert!(app.move_ghost.is_none(), "ghost clears on release");
+        assert!(show_selection_chrome(app.drag), "selection chrome predicate returns on release");
+        assert!(boxes_after > 0, "selection box comes back on release");
+        assert_eq!(pivots_after, 0, "drag-only pivot circle hides on release");
+    }
+
+    /// #592 / #586: dragging a Free Transform box by its body (`XfKind::Move`) hides the box and
+    /// captures a move ghost, whereas dragging a scale handle keeps the box and captures no ghost.
+    #[test]
+    fn free_transform_body_move_hides_box_while_scale_handle_keeps_box() {
+        let (mut app, ctx, at) = scene();
+        app.run("edit.select_all", json!({}));
+        app.run("edit.delete", json!({}));
+        app.run("draw.rect", json!({"x": 200, "y": 140, "w": 160, "h": 100, "fill": "#3366ff", "stroke": null, "object": true}));
+        app.run("modify.convert_to_symbol", json!({"name": "Card"}));
+        app.tool = Tool::Transform;
+
+        let mut t = 2.0;
+        let mut frame = |app: &mut App, events: Vec<Event>| {
+            t += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), time: Some(t), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            let handles = out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.color == T.selection)).count();
+            let pivots = out
+                .shapes
+                .iter()
+                .filter(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.fill == Color32::TRANSPARENT && c.stroke == Stroke::new(1.0, T.ink) && (c.radius - DRAG_PIVOT_RADIUS).abs() < 1e-3))
+                .count();
+            (handles, pivots)
+        };
+
+        let (handles_rest, _) = frame(&mut app, Vec::new());
+        assert!(handles_rest >= 8, "Free Transform handles show at rest: {handles_rest}");
+
+        // Drag inside the box (clear of the centre pivot circle): `XfKind::Move`.
+        let inside = at(240.0, 175.0);
+        let moved = at(320.0, 215.0);
+        frame(&mut app, vec![Event::PointerMoved(inside)]);
+        frame(&mut app, vec![button(inside, true)]);
+        let (handles_move, pivots_move) = frame(&mut app, vec![Event::PointerMoved(moved)]);
+        assert!(matches!(app.drag, Drag::Transform { kind: XfKind::Move, .. }), "body drag is XfKind::Move: {:?}", app.drag);
+        assert!(!show_selection_chrome(app.drag));
+        assert_eq!(handles_move, 0, "Free Transform box and handles hide during body move");
+        assert_eq!(pivots_move, 1, "symbol keeps unfilled pivot circle during Free Transform body move");
+        let ghost = app.move_ghost.as_ref().expect("body move captures ghost");
+        assert!(ghost.elements[0].1.transform.translation().distance(app.s.selected_elements()[0].1.transform.translation()) > 10.0);
+
+        frame(&mut app, vec![button(moved, false)]);
+        let (handles_after, _) = frame(&mut app, Vec::new());
+        assert!(app.move_ghost.is_none());
+        assert!(handles_after >= 8, "handles return after body move");
+
+        // Drag a corner scale handle: box stays visible and no move ghost is captured.
+        let b = crate::xform::frame(&app).expect("transform frame");
+        let corner = b.handle(1, 1);
+        let corner_s = at(corner.x, corner.y);
+        let stretched = at(corner.x + 50.0, corner.y + 30.0);
+        frame(&mut app, vec![Event::PointerMoved(corner_s)]);
+        frame(&mut app, vec![button(corner_s, true)]);
+        let (handles_scale, _) = frame(&mut app, vec![Event::PointerMoved(stretched)]);
+        assert!(matches!(app.drag, Drag::Transform { kind: XfKind::Scale { .. }, .. }), "corner drag is Scale: {:?}", app.drag);
+        assert!(show_selection_chrome(app.drag), "scale drag keeps selection chrome");
+        assert!(app.move_ghost.is_none(), "scale drag has no move ghost");
+        assert!(handles_scale >= 8, "scale handle drag keeps the transform box and handles: {handles_scale}");
+
+        frame(&mut app, vec![button(stretched, false)]);
+        frame(&mut app, Vec::new());
     }
 }
 

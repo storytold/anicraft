@@ -300,14 +300,16 @@ fn faucet(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"deleted": id.0, "kind": if line { "line" } else { "fill" }}))
 }
 
-/// The layers `draw.erase_all` clears: visible, unlocked layers that hold artwork (not folders,
+/// The layers `draw.erase_all` clears: visible, unlocked layers (a hidden or locked folder hides
+/// or locks its children too) that hold artwork (not folders,
 /// not the camera), with the number of elements at the playhead on each.
 pub(crate) fn erasable_layers(s: &Session) -> Vec<(anicraft_doc::LayerId, usize)> {
     let tl = s.timeline();
     tl.layers
         .iter()
-        .filter(|l| l.visible && !l.locked && !tl.locked_by_folder(l.id) && !matches!(l.kind, LayerKind::Folder | LayerKind::Camera))
-        .filter_map(|l| l.keyframe_at(s.frame).map(|k| (l.id, k.elements.len())))
+        .enumerate()
+        .filter(|(i, l)| l.visible && !tl.hidden_by_folder(*i) && !l.locked && !tl.locked_by_folder(l.id) && !matches!(l.kind, LayerKind::Folder | LayerKind::Camera))
+        .filter_map(|(_, l)| l.keyframe_at(s.frame).map(|k| (l.id, k.elements.len())))
         .filter(|(_, n)| *n > 0)
         .collect()
 }
@@ -316,10 +318,13 @@ pub(crate) fn erasable_layers(s: &Session) -> Vec<(anicraft_doc::LayerId, usize)
 /// the visible, unlocked layers' keyframes at the playhead (raw shapes, objects, symbols, text).
 fn erase_all(s: &mut Session, _: &Value) -> Result<Value> {
     let layers = erasable_layers(s);
-    let (scene, frame) = (s.scene, s.frame);
+    let (scene, frame, auto_key) = (s.scene, s.frame, s.auto_keyframe);
     let mut erased = 0;
     for (id, _) in &layers {
         let Some(layer) = crate::editing::edited_mut(&mut s.doc, scene, &s.editing).ok().and_then(|tl| tl.layer_mut(*id)) else { continue };
+        if auto_key && layer.keyframe_at(frame).is_some_and(|k| !k.elements.is_empty() && k.start != frame && k.motion.is_none() && k.tween.is_none()) {
+            crate::cmds_timeline::insert_keyframe_at(layer, frame, true)?;
+        }
         let Some(i) = layer.keyframe_index_at(frame) else { continue };
         let Some(kf) = layer.keyframe_mut(i) else { continue };
         erased += kf.elements.len();

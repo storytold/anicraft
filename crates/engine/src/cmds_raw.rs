@@ -633,10 +633,10 @@ fn contains(outer: &Rect, inner: &Rect) -> bool {
     inner.min.x >= outer.min.x && inner.min.y >= outer.min.y && inner.max.x <= outer.max.x && inner.max.y <= outer.max.y
 }
 
-/// Whether the playhead is on a keyframe whose artwork can be cut here (not inside a tween, where
-/// an edit would add a keyframe).
+/// Whether the playhead is on a keyframe whose artwork can be cut here (not inside a tween or
+/// on a held frame with Auto Keyframe on, where an edit would add a keyframe).
 fn on_editable_key(s: &Session) -> bool {
-    s.active_layer().and_then(|l| l.keyframe_at(s.frame)).is_some_and(|k| k.motion.is_none() && (k.tween.is_none() || k.start == s.frame))
+    s.active_layer().and_then(|l| l.keyframe_at(s.frame)).is_some_and(|k| k.motion.is_none() && (k.start == s.frame || (!s.auto_keyframe && k.tween.is_none())))
 }
 
 /// The marquee (ADR 0041, 0044): on every visible, unlocked layer, the parts of raw shapes under

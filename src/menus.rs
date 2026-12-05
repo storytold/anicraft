@@ -519,15 +519,28 @@ fn checked(app: &App, id: &str) -> Option<bool> {
         "view.guides_lock" => Some(app.s.aids.lock_guides),
         "view.guides_snap" => Some(app.s.aids.snap_guides),
         "view.snap_pixels" => Some(app.s.aids.snap_pixels),
+        "timeline.toggle_auto_keyframe" => Some(app.s.auto_keyframe),
         _ => None,
     }
 }
 
-fn item(app: &mut App, ui: &mut egui::Ui, spec: &CommandSpec) {
-    let label = match spec.id {
+/// The label for a registry command in menus and toolbars: Undo and Redo name the next step when
+/// there is one.
+pub(crate) fn item_label(app: &App, spec: &CommandSpec) -> String {
+    match spec.id {
         "edit.undo" => app.s.undo_label().map_or_else(|| crate::i18n::t_cmd(spec.id, spec.label).to_string(), |l| tr!("Undo {action}", action = crate::i18n::t_dyn(l))),
+        "edit.redo" => app.s.history().redo_label().map_or_else(|| crate::i18n::t_cmd(spec.id, spec.label).to_string(), |l| tr!("Redo {action}", action = crate::i18n::t_dyn(l))),
         _ => crate::i18n::t_cmd(spec.id, spec.label).to_string(),
-    };
+    }
+}
+
+/// The label for command `id` (from its registry spec), as the menus show it.
+pub(crate) fn cmd_label(app: &App, id: &str) -> String {
+    anicraft_engine::find_command(id).map_or_else(|| id.to_string(), |spec| item_label(app, &spec))
+}
+
+fn item(app: &mut App, ui: &mut egui::Ui, spec: &CommandSpec) {
+    let label = item_label(app, spec);
     // Settings show whether they are on, as check items do.
     let on = checked(app, spec.id);
     let name = label.clone();

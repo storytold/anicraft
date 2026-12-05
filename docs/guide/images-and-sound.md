@@ -438,6 +438,8 @@ soundtrack: audio and video exports don't include them. See
   stops on the last frame, they carry on. Press **Enter** again to stop all sound.
 * **Drag the playhead** to scrub: you hear a short slice of the stream sounds under it, which
   helps with lip sync. Turn it off with **Control › Audio Scrubbing**.
+* **While editing a symbol**, playback and scrubbing play only that symbol's own timeline (and
+  symbols nested inside it) at its own frame, not the scene's sounds underneath.
 * **Test Movie** (**Ctrl+Enter**) plays the sounds too, including those in movie clips, graphics
   and buttons.
 

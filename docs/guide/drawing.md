@@ -96,7 +96,8 @@ With the **Selection** tool (**V**) on merged drawing:
 * **Click** a fill or one stretch of line to select just that. Selected parts show a dot
   pattern rather than a box.
 * **Double-click** a line to select every line joined to it, or a fill to select the fill and
-  its outline.
+  its outline. The first time a click takes one piece that has others joined to it,
+  the status bar says so.
 * **Drag a marquee** to select the parts of fills and lines under it, cut at the marquee's
   edges, plus any objects it touches (symbol instances, groups, drawing objects, text and
   bitmaps are taken whole). **Shift** adds more. If you click away without
@@ -110,7 +111,9 @@ With the **Selection** tool (**V**) on merged drawing:
 * **Drag an unselected corner or end** to move it. Every shape that shares the point moves
   with it, so the drawing stays joined.
 * **Drag a fill** to move just that fill, without its outline. Drag anything already selected
-  to move the whole selection.
+  to move the whole selection. While you hold the button down, a faint picture stays where the
+  artwork began and the selection box hides (symbol instances and groups keep a small circle at
+  their transformation point).
 * **Alt-drag** (**Option-drag**) a fill or a selection to drag a **copy** away. The original
   stays whole.
 * Hold **Shift** while moving to keep the move horizontal, vertical or at 45°.
@@ -553,7 +556,8 @@ scales about the transformation point instead),
 the line between two handles to **skew** (the opposite edge stays where it is; **Alt** skews
 about the transformation point), just outside a corner to **rotate** (the pointer turns
 into a curved arrow there; **Shift** snaps to 15°, **Alt** rotates about the opposite corner),
-or inside the box to **move**.
+or inside the box to **move** (while held, the handles hide and a faint picture stays where the
+artwork began).
 
 One selected object shows **its own box**: turn a symbol, a group, text or a drawing object
 and its box turns with it, so you can see how it stands, and its handles stretch it along its

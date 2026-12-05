@@ -526,3 +526,31 @@ fn png_frames_export_transparent_when_asked() {
     assert_eq!(alphas(&std::fs::read(&path).unwrap()).0, 255);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// #536: an animated GIF keeps the stage colour by default; with `background: false` every
+/// frame names a clear colour for the empty stage and is cleared before the next one is drawn,
+/// so the ball that jumped is not left behind where it was.
+#[test]
+fn animated_gif_exports_transparent_when_asked() {
+    let dir = tmp("gif-alpha");
+    let mut s = holds();
+    // Each frame's (transparent colour index, disposal method).
+    let frames = |path: &Path| {
+        let bytes = std::fs::read(path).unwrap();
+        craft_gif::scan(&bytes, 64).expect("a GIF").frames.iter().map(|f| (f.transparent, f.disposal)).collect::<Vec<_>>()
+    };
+    let path = dir.join("clear.gif");
+    run(&mut s, "file.export_gif", json!({"path": path.display().to_string(), "background": false}));
+    let clear = frames(&path);
+    assert_eq!(clear.len(), 16);
+    assert!(clear.iter().all(|(t, _)| t.is_some()), "every frame has a clear colour: {clear:?}");
+    assert!(clear.iter().all(|&(_, d)| d == 2), "each frame goes back to the clear stage before the next: {clear:?}");
+    let (colours, clear_at) = craft_gif::palette(&std::fs::read(&path).unwrap()).expect("a colour table");
+    assert!(clear_at.is_some() && colours.len() > 1, "the ball has a colour of its own beside the clear one");
+    // Left out, it is the stage colour, as before: nothing clear, each frame drawn over the last.
+    let path = dir.join("stage.gif");
+    run(&mut s, "file.export_gif", json!({"path": path.display().to_string()}));
+    let stage = frames(&path);
+    assert!(stage.iter().all(|&(t, d)| t.is_none() && d == 1), "{stage:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

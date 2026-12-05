@@ -32,19 +32,19 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Area | Done (ours included) | Partial | Missing | Won't do |
 |---|---|---|---|---|
 | Workspace and panels | 24 | 5 | 3 | 2 |
-| Tools | 22 | 8 | 3 | 1 |
+| Tools | 23 | 7 | 3 | 1 |
 | Drawing model | 19 | 3 | 1 | 0 |
 | Colour | 9 | 1 | 1 | 2 |
 | Text | 9 | 4 | 5 | 2 |
 | Symbols and Library | 15 | 3 | 2 | 0 |
-| Timeline | 20 | 3 | 4 | 0 |
+| Timeline | 21 | 3 | 3 | 0 |
 | Tweens and the Motion Editor | 12 | 2 | 4 | 0 |
 | Bones and rigging | 8 | 2 | 3 | 0 |
 | Camera | 5 | 1 | 0 | 0 |
 | Layers | 11 | 2 | 1 | 0 |
 | Filters and blends | 7 | 1 | 0 | 0 |
 | Sound | 12 | 3 | 2 | 0 |
-| Video | 2 | 2 | 2 | 2 |
+| Video | 2 | 3 | 1 | 2 |
 | Interactivity and scripting | 6 | 4 | 5 | 3 |
 | Publishing and export | 11 | 2 | 3 | 7 |
 | Import formats | 7 | 3 | 6 | 2 |
@@ -52,12 +52,12 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Accessibility | 4 | 2 | 1 | 0 |
 | Preferences and shortcuts | 6 | 2 | 0 | 1 |
 | Automation | 4 | 2 | 1 | 1 |
-| **All** | **217** | **56** | **49** | **27** |
+| **All** | **219** | **56** | **47** | **27** |
 
 The counts are of the rows below, so they weigh a small feature like a large one. The backlog,
 not this table, says what matters most.
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 18 yes, 1 no (window 1, os 0, engine-gap 0), 0 partial, 330 unknown.**
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 20 yes, 1 no (window 1, os 0, engine-gap 0), 1 partial, 327 unknown.**
 The **Headless** column at the end of each table says whether `anicraft-cli` and its MCP server (`anicraft-cli mcp`) can do the feature without the desktop window. An empty cell is `unknown`, the starting value. A row can be `yes` only when it cites a command id from the registry the CLI and the MCP server load (see the [command reference](guide/reference/commands.md)); the first rows are marked (a few more already cite ids, such as `align.match_width`, and can be checked next), and `yes` is never written without one. A checked row that isn't reachable says `no (<reach>)` or `partial (<reach>)`, where the reach is `window` (needs the desktop window, a dialog or the pointer), `os` (needs an OS or online service the engine doesn't wrap) or `engine-gap` (could be a command, isn't one yet). A `partial` row's notes also say which part a headless client can do. Update the counts here when you mark rows.
 
 ## Workspace and panels
@@ -103,7 +103,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 
 | Feature | Status | Notes | Headless |
 |---|---|---|---|
-| Selection | **partial** | Raw shapes, objects, marquee, bend an edge, move a corner ([ADR 0041](adr/0041-selection-tool-on-raw-drawings.md), [ADR 0044](adr/0044-selection-across-layers.md)). A marquee takes the instances and objects it touches, and View › Hide Edges hides the selection's marks ([ADR 0134](adr/0134-outside-parity-batch-zoom-outlines-and-egui-0-37.md)). Missing: a preference for the marquee to take only what it surrounds; the first-use hint about fills and outlines (P-017). |
+| Selection | **done** | Raw shapes, objects, marquee, bend an edge, move a corner ([ADR 0041](adr/0041-selection-tool-on-raw-drawings.md), [ADR 0044](adr/0044-selection-across-layers.md)). A marquee takes the instances and objects it touches, moving selected artwork hides the selection box (showing a small circle at a symbol or group's transformation point) and leaves a faint ghost at the press position, except in camera preview, which shows neither ([#592](https://github.com/storytold/anicraft/issues/592), [#586](https://github.com/storytold/anicraft/issues/586)), and View › Hide Edges hides the selection's marks ([ADR 0134](adr/0134-outside-parity-batch-zoom-outlines-and-egui-0-37.md)). The first click that takes one piece of a drawing with others joined to it says, once, that a double-click takes them all ([#343](https://github.com/storytold/anicraft/issues/343)). The marquee takes what it touches, or only what it surrounds (`view.select_touching`). |
 | Subselection | **done** | [ADR 0042](adr/0042-subselection-and-merging-everywhere.md), [ADR 0045](adr/0045-raw-points-and-raw-shapes-inside-symbols.md). Alt-drag an anchor pulls out mirrored curve handles ([#615](https://github.com/storytold/anicraft/issues/615)). |
 | Free Transform | **partial** | Scale, skew, rotate, the transformation point, a box that turns with the object ([ADR 0111](adr/0111-the-transformation-point-a-turning-box-and-layer-opacity.md)), Envelope ([ADR 0080](adr/0080-drawing-parity-leftovers.md)), Distort ([ADR 0142](adr/0142-distort-primitives-and-the-magic-wand.md)). Open bug: rotation on Windows and FreeBSD ([#479](https://github.com/storytold/anicraft/issues/479)), not reproduced on Windows 10 (P-005). |
 | Gradient Transform | **done** | Gradient and bitmap fills, Lock Fill. |
@@ -260,8 +260,8 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Centre the playhead; scroll to the playhead | **partial** | The view follows the playhead; there is no Centre Frame button?. |
 | Split Audio on the timeline | **done** | [ADR 0140](adr/0140-timeline-and-symbol-commands-and-a-sound-s-in-and-out-points.md) ([#502](https://github.com/storytold/anicraft/issues/502)). In the frames' menu, Modify › Timeline and Properties; Stream sounds, as in the reference app. | yes (`sound.split`) |
 | Paste and Overwrite Frames; Paste Motion | **missing** | P-041. |
-| Undo and redo buttons on the timeline | **missing** | P-050 ([#369](https://github.com/storytold/anicraft/issues/369)). Edit › Undo and the History panel do it. |
-| Auto-keyframe while editing in a tween | **done** | |
+| Undo and redo buttons on the timeline | **done** | In the bottom bar of the timeline ([#369](https://github.com/storytold/anicraft/issues/369)); Edit › Undo and Redo and the History panel also do it. | yes: `edit.undo`, `edit.redo` |
+| Auto-keyframe while editing in a tween or on regular layers | **done** | Always on inside tweens. On other layers the **Auto Keyframe** toggle (the timeline's bottom bar, **Insert › Timeline › Auto Keyframe**) keys a held frame before an edit, in one undo step ([#766](https://github.com/storytold/anicraft/issues/766), [ADR 0143](adr/0143-the-fourth-outside-batch-auto-keyframe-and-what-a-symbol-keeps-to-itself.md)). The toggle is not remembered between runs. | yes: `timeline.toggle_auto_keyframe` |
 | Keyframe navigation (previous and next keyframe) | **done** | Control › Previous Keyframe and Next Keyframe (Alt+, and Alt+.), on the active layer; `all_layers` for any layer's. | yes (`timeline.prev_keyframe`, `timeline.next_keyframe`) |
 | Layer parenting view | **done** | [ADR 0113](adr/0113-layer-parenting.md). |
 | Camera and depth controls in the timeline header | **done** | |
@@ -326,7 +326,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Layer folders | **done** | |
 | Mask and masked layers | **done** | A new mask is locked, as in the reference app, so its edge in the layer colour shows only while it is unlocked for editing ([#429](https://github.com/storytold/anicraft/issues/429), [ADR 0131](adr/0131-layer-selection-the-ruler-and-new-masks.md)). |
 | Soft masks (alpha, luminance) | **ours** | [ADR 0070](adr/0070-soft-masks-and-text-on-a-path.md). |
-| Guide and motion guide layers | **done** | |
+| Guide and motion guide layers | **done** | A guide layer shows only while editing its own timeline, never through a symbol instance on a parent stage ([#761](https://github.com/storytold/anicraft/issues/761)). |
 | Layer Properties dialog | **done** | [ADR 0061](adr/0061-timeline-polish.md). For one layer or every selected one ([ADR 0141](adr/0141-effects-on-a-layer-and-a-keyframe-and-the-frame-picker.md)). | yes: `layer.set_properties` |
 | Selecting several layers; acting on them together | **partial** | Ctrl-click, Shift-click and Shift+Up/Down select; drag, Delete Layer and New Folder act on them all ([#512](https://github.com/storytold/anicraft/issues/512), [ADR 0131](adr/0131-layer-selection-the-ruler-and-new-masks.md)). Layer Properties and layer effects act on them all too. Missing: the row toggles and Move Layer Up and Down on several layers. |
 | Layer colour, layer height | **done** | |
@@ -378,7 +378,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 |---|---|---|---|
 | Import video as reference frames or a reference layer | **done** | [ADR 0116](adr/0116-importing-video-through-the-users-ffmpeg.md), through the user's own ffmpeg. [#369](https://github.com/storytold/anicraft/issues/369) can close for video. |
 | Video embedded on the timeline, scrubbed with the playhead | **partial** | The frames come in as bitmaps; the video's sound does not come with a reference layer (P-045). |
-| Video with an alpha channel | **missing** | P-045. |
+| Video with an alpha channel | **partial** | WebM (VP9) with `background: false` (`file.export_video`, Publish Settings); MP4 has none. The rest of P-045. | partial (os): `file.export_video` with `background: false`, through the ffmpeg on the machine |
 | A playback component that loads video while the movie plays | **won't do** | It belongs to a retired runtime. The HTML export could carry a `<video>` element: P-045. |
 | FLV and F4V encoding and cue points | **won't do** | Retired formats. |
 | Export video (MP4, WebM, MOV) | **done** | Through the user's ffmpeg; the reference app sends this to a separate encoder app. |

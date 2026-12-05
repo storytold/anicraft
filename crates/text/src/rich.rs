@@ -488,7 +488,7 @@ impl Fonts {
                             && searches < MAX_WIDE_SEARCHES
                         {
                             searches += 1;
-                            if let Some(id) = self.any_face_with(c).filter(|id| *id != own && !candidates.contains(id)) {
+                            if let Some(id) = self.any_face_with(c, st.bold, st.italic).filter(|id| *id != own && !candidates.contains(id)) {
                                 candidates.push(id);
                                 pick = pick_face(&drawn, had, candidates.len(), &mut |f, c| candidates.get(f).is_some_and(|id| cover.has(*id, c)));
                             }
@@ -541,7 +541,13 @@ impl Fonts {
                 slot.splice(range, list);
             }
         }
-        let fallbacks: Vec<String> = fallback_ids.iter().map(|id| self.family_of(*id)).collect();
+        let mut fallbacks: Vec<String> = Vec::new();
+        for id in &fallback_ids {
+            let name = self.family_of(*id);
+            if !fallbacks.contains(&name) {
+                fallbacks.push(name);
+            }
+        }
 
         // Paragraph styles, sanitized; missing ones take the last one's.
         let para_style = |pi: usize| -> ParaStyle { rich.paragraphs.get(pi).or(rich.paragraphs.last()).map(sanitize_para).unwrap_or_default() };

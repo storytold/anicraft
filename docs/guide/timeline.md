@@ -26,7 +26,9 @@ The timeline sits under the stage. From left to right, its header holds:
 
 Under the header, the layer list is on the left and the frame grid on the right, with the frame
 ruler along the top. The bar at the bottom has buttons for new layers and folders, deleting and
-moving layers, and, at its right end, the frame zoom and the **Frame View** menu.
+moving layers under the layer list; under the frames it has the **Auto Keyframe** toggle and the
+**Undo** and **Redo** buttons at the left of the scrollbar, and the frame zoom and the **Frame
+View** menu at the right.
 
 If the header doesn't fit in a small window, scroll it sideways with **Shift** and the mouse
 wheel.
@@ -86,9 +88,11 @@ The camera layer is left alone.
 
 To work on one layer without the others' rows in the way, click the **View only the active
 layer** button beside the **Layers** heading (the one after the parenting view's): the timeline
-shows the active layer's row alone (or an active folder with the layers inside it), following you
-as you pick another layer (with the arrow keys or the stage). The other layers stay on the stage,
-and their settings are untouched. Click the button again to see every row.
+shows the active layer's row alone (or an active folder with the layers inside it), and keeps
+showing it while you pick other layers, so you can move between the layers of a folder without
+the view jumping. To view another layer or folder, make it active and click the button again;
+click it with the layer it shows still active to see every row. The other layers stay on the
+stage, and their settings are untouched.
 
 To give the frames more room, drag the line between the layer names and the frames to the left
 (or to the right for long layer names). Double-click the line to put it back. AniCraft remembers
@@ -252,9 +256,37 @@ with nothing on it, so the layer is empty from there on.
 | Insert a keyframe (copy of the artwork) | **F6** | **Insert › Timeline › Keyframe** |
 | Insert a blank keyframe | **F7** | **Insert › Timeline › Blank Keyframe** |
 | Turn a keyframe back into a plain frame | **Shift+F6** | **Insert › Timeline › Clear Keyframe** |
+| Toggle Auto Keyframe on regular layers | — | **Insert › Timeline › Auto Keyframe** |
 
 The **Insert frame**, **Insert keyframe** and **Insert blank keyframe** buttons in the timeline
-header do the same, and so does the right-click menu on the frames.
+header do the same, the **Auto Keyframe** toggle sits in the timeline's bottom bar under the
+frames, and the right-click menu on the frames handles insertion and clearing.
+
+### Auto Keyframe
+
+Inside a tween span, AniCraft always records a key when you edit artwork. On a regular
+(non-tweened) layer, editing a held frame normally edits the earlier keyframe that spans it. Turn
+**Auto Keyframe** on in the timeline's bottom bar (or **Insert › Timeline › Auto Keyframe**,
+`timeline.toggle_auto_keyframe`) to change that:
+
+* Moving, transforming, drawing, recolouring or deleting artwork on a frame that is not yet a
+  keyframe inserts a keyframe there first (a copy of what that frame shows, like **F6**) and puts
+  the edit into it, leaving earlier frames unchanged. The keyframe and the edit are one undo step.
+* On a frame that is already a keyframe, edits happen in place as usual. Moving the playhead or
+  selecting artwork never creates a keyframe.
+* On a frame past the layer's last keyframe nothing shows, so the new keyframe starts blank
+  there, as it does with Auto Keyframe off (press **F6** instead to start from a copy). Locked
+  and hidden layers are never auto-keyed, and tween spans keep their own tween auto-keying.
+* The camera layer and armature layers are keyed the same way when you move the camera or pose
+  a bone on a held frame.
+* To take part of a merged drawing with a marquee or the Lasso on a held frame, press **F6**
+  first: selecting never makes a keyframe, and cutting a piece out of the earlier keyframe would
+  change the frames before the playhead.
+* A group or drawing object opened for editing on a held frame is still edited in the earlier
+  keyframe; press **F6** before you open it.
+* **Auto Keyframe** is off by default, keeping the manual **F6** / **F7** workflow until you turn
+  it on. It is editor state, shared across open documents, not saved in the file, and off again
+  the next time AniCraft starts.
 
 As in Animate, the keys keep you moving along the timeline:
 

@@ -58,7 +58,9 @@ exported frames of its kind.
 ### Animated images
 
 * **Animated GIF** has exact frame timing and loops by default. Like every GIF, it has only 256
-  colours and hard edges on transparency.
+  colours. It shows the stage colour behind the artwork; turn off **Stage colour as background**
+  in Publish Settings (or pass `background: false`) for a clear stage. A GIF pixel is either
+  clear or opaque, so soft edges are cut at half their strength.
 * **Animated PNG** and **Animated WebP** keep full colour and soft transparency. They are
   transparent by default; turn on **Stage colour as background** if you want the stage colour
   behind. Choose **Loop forever**, or a number of plays. Frames that repeat are stored once and
@@ -71,6 +73,9 @@ AniCraft doesn't bundle a video encoder.
 
 * End the file name in `.webm` for **WebM** (VP9, royalty-free; the default) or `.mp4` for
   **MP4** (H.264, if your ffmpeg has that encoder).
+* Video shows the stage colour behind the artwork by default. For **WebM**, turn off **Stage colour
+  as background** in Publish Settings (or pass `background: false`) for a transparent video with
+  an alpha channel (VP9 `yuva420p`). MP4 does not carry alpha here and refuses `background: false`.
 * The soundtrack goes in too: Opus in WebM, AAC in MP4. Turn off **Include sound** in Publish
   Settings for a silent video.
 * AniCraft finds ffmpeg on your system path. To use another copy, set the `ANICRAFT_FFMPEG`
@@ -151,9 +156,9 @@ work. Your choices are saved in the document, and every change can be undone.
 | Format | Options |
 |---|---|
 | HTML canvas | Page title, Include sounds, Scale to the browser window |
-| Animated GIF | Frames, Scale, Loop |
+| Animated GIF | Frames, Scale, Loop, Stage colour as background |
 | Animated PNG, Animated WebP | Frames, Scale, Playback (Loop forever or a number of plays), Stage colour as background |
-| Video | Frames, Scale, Include sound |
+| Video | Frames, Scale, Include sound, Stage colour as background |
 | Lottie | Frames, Stage colour as background |
 | Sprite sheet | Frames, Scale, Columns, Padding, Stage colour as background |
 | PNG sequence | Frames, Scale, Stage colour as background |
