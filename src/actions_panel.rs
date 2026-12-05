@@ -10,6 +10,7 @@
 
 use crate::a11y::Named;
 use crate::app::App;
+use crate::code_editor::CodeEditor;
 use crate::icons::Icon;
 use crate::theme::{FORM_LABEL_DOCK, T, Type, font, form_row, text, with_type};
 use anicraft_engine::doc::actions::{Action, ButtonEvent, FrameRef, FrameScript, KINDS, Language, Property, Seg, SourceScript, Target};
@@ -133,7 +134,29 @@ fn symbol_timelines(doc: &Document) -> Vec<(SymbolId, String, SymbolKind)> {
 /// Whether the document uses scripts at all (a kept script, a linkage class or a document
 /// class), so the class fields in Properties are worth showing.
 pub fn scripted(doc: &Document) -> bool {
-    !doc.document_class.is_empty() || doc.library.iter().any(|s| s.linkage.is_some()) || doc.timelines().any(keeps_script)
+    doc.script_language != Language::default() || !doc.document_class.is_empty() || doc.library.iter().any(|s| s.linkage.is_some()) || doc.timelines().any(keeps_script)
+}
+
+/// Document-wide script language picker (`script.set_language`, #714). Always enabled so an
+/// artist can set the document's language before typing a script on an empty keyframe.
+pub fn language_picker(app: &mut App, ui: &mut egui::Ui, id: &str, name: &str) {
+    let language = app.s.doc.script_language;
+    let mut pick = None;
+    egui::ComboBox::from_id_salt(id)
+        .width(crate::theme::fit(ui, 180.0))
+        .selected_text(crate::i18n::t(language.label()))
+        .show_ui(ui, |ui| {
+            for l in Language::ALL {
+                if ui.selectable_label(l == language, crate::i18n::t(l.label())).clicked() && l != language {
+                    pick = Some(l);
+                }
+            }
+        })
+        .response
+        .set_name(name);
+    if let Some(l) = pick {
+        app.run("script.set_language", json!({"language": l.key()}));
+    }
 }
 
 /// A class-name field (a symbol's linkage class, the document class). It edits a draft and
@@ -290,9 +313,6 @@ fn switch_kind(app: &mut App, t: &FrameTarget, from: Holds, to: Holds) {
     }
 }
 
-/// Space above the first line of the script editor (and its line numbers).
-const EDITOR_MARGIN: i8 = 4;
-
 /// The character index of a 1-based line and column in `text` (lines split at `\n`).
 fn char_index(text: &str, line: u32, column: u32) -> usize {
     let mut index = 0;
@@ -355,34 +375,18 @@ fn script_status(ui: &mut egui::Ui, src: &SourceScript, links: &[anicraft_engine
 /// numbers; under it, whether it runs and what keeps it from running. Typing edits the
 /// document live (`script.set`, one undo step per burst of typing).
 fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&SourceScript>) {
-    let language = src.map_or(Language::default(), |s| s.language);
-    let mut pick = None;
+    // The language is the document's, not the script's: shown here, changed in Properties ›
+    // Document or Publish Settings (`script.set_language`).
     form_row(ui, FORM_LABEL_DOCK, tr!("Language"), |ui| {
-        ui.add_enabled_ui(src.is_some(), |ui| {
-            egui::ComboBox::from_id_salt("act_language").width(crate::theme::fit(ui, 180.0)).selected_text(crate::i18n::t(language.label())).show_ui(ui, |ui| {
-                for l in Language::ALL {
-                    if ui.selectable_label(l == language, crate::i18n::t(l.label())).clicked() && l != language {
-                        pick = Some(l);
-                    }
-                }
-            })
-            .response
-            .set_name(tr!("Script language"));
-        });
+        ui.label(text(Type::Body, crate::i18n::t(app.s.doc.script_language.label())))
+            .on_hover_text(tr!("Set for the whole document: change it in Properties › Document or in Publish Settings"));
         if let Some(s) = src {
             ui.label(text(Type::Data, trn!("{n} line", "{n} lines", s.lines())).color(T.text_dim));
         }
     });
-    if let Some(l) = pick {
-        let mut p = t.base.clone();
-        p["language"] = json!(l.key());
-        app.run("script.set", p);
-    }
     // The text, with line endings shown as typed (a file's CR LF reads as one break).
     let shown = src.map(|s| if s.text.contains('\r') { s.text.replace("\r\n", "\n") } else { s.text.clone() }).unwrap_or_default();
     let mut edited = shown.clone();
-    let code = font(Type::Path);
-    let rows = shown.split('\n').count().max(1);
     let editor_id = ui.make_persistent_id("act_script_editor");
     // Names it takes from other frames of its timeline that aren't there (ADR 0052).
     let links = match src.map(|s| s.compiled()) {
@@ -401,46 +405,7 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
     if let Some(s) = src {
         script_status(ui, s, &links, &shown, editor_id);
     }
-    let changed = egui::ScrollArea::both()
-        .id_salt("act_script")
-        .max_height(320.0)
-        .auto_shrink([false, true])
-        .show(ui, |ui| {
-            ui.horizontal_top(|ui| {
-                // Line numbers, right-aligned in a gutter, on the same rows as the text.
-                let digits = rows.to_string().len().max(2);
-                let mut numbers = egui::text::LayoutJob::default();
-                for i in 1..=rows {
-                    let color = if bad.contains(&(i as u32)) { T.error } else { T.text_faint };
-                    let sep = if i < rows { "\n" } else { "" };
-                    numbers.append(&format!("{i:>digits$}{sep}"), 0.0, egui::TextFormat { font_id: code.clone(), color, ..Default::default() });
-                }
-                ui.vertical(|ui| {
-                    ui.add_space(f32::from(EDITOR_MARGIN));
-                    ui.add(egui::Label::new(numbers).selectable(false));
-                });
-                let editor = egui::TextEdit::multiline(&mut edited)
-                    .id(editor_id)
-                    .code_editor()
-                    .font(code.clone())
-                    .margin(egui::Margin::symmetric(6, EDITOR_MARGIN))
-                    .desired_rows(12)
-                    .desired_width(f32::INFINITY)
-                    .hint_text(tr!("// Type or paste a frame script"));
-                ui.add(editor).named(tr!("Frame script")).changed()
-            })
-            .inner
-        })
-        .inner;
-    if changed && edited != shown {
-        app.actions.script_at = Some(t.at);
-        let mut p = t.base.clone();
-        p["text"] = json!(edited);
-        if src.is_none() {
-            p["language"] = json!(language.key());
-        }
-        run(app, true, tr_noop!("Edit script"), "script.set", p);
-    }
+    // What it means for the script to run, above the code: the code takes the rest of the panel.
     match src.map(SourceScript::runs) {
         None => {
             ui.label(text(Type::Caption, tr!("Kept with the document as written. ActionScript 3.0 that controls the timeline runs in Test Movie and the HTML canvas export.")));
@@ -450,9 +415,12 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
         }
         Some(true) => {}
     }
-    if src.is_some() && ui.small_button(tr!("Remove script")).on_hover_text(tr!("Delete this keyframe's script")).clicked() {
-        app.run("script.clear", t.base.clone());
-        app.status_ok(tr!("Removed the script — {undo} to undo", undo = app.undo_key()));
+    let changed = CodeEditor::new(editor_id, &mut edited).name(tr!("Frame script")).hint(tr!("// Type or paste a frame script")).problems(&bad).rows(12).show(ui).changed();
+    if changed && edited != shown {
+        app.actions.script_at = Some(t.at);
+        let mut p = t.base.clone();
+        p["text"] = json!(edited);
+        run(app, true, tr_noop!("Edit script"), "script.set", p);
     }
 }
 

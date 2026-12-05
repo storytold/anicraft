@@ -107,7 +107,7 @@ const RESERVED: [&str; 46] = [
 ];
 
 /// Attribute words that may stand before a declaration in a frame script.
-const ATTRIBUTES: [&str; 9] = ["public", "private", "protected", "internal", "static", "override", "final", "dynamic", "native"];
+pub(super) const ATTRIBUTES: [&str; 9] = ["public", "private", "protected", "internal", "static", "override", "final", "dynamic", "native"];
 
 pub fn reserved(s: &str) -> bool {
     RESERVED.contains(&s)
