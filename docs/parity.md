@@ -32,7 +32,7 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Area | Done (ours included) | Partial | Missing | Won't do |
 |---|---|---|---|---|
 | Workspace and panels | 24 | 5 | 3 | 2 |
-| Tools | 22 | 8 | 3 | 1 |
+| Tools | 23 | 8 | 2 | 1 |
 | Drawing model | 19 | 3 | 1 | 0 |
 | Colour | 9 | 1 | 1 | 2 |
 | Text | 9 | 4 | 5 | 2 |
@@ -52,7 +52,7 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Accessibility | 4 | 2 | 1 | 0 |
 | Preferences and shortcuts | 6 | 2 | 0 | 1 |
 | Automation | 4 | 2 | 1 | 1 |
-| **All** | **217** | **56** | **49** | **27** |
+| **All** | **218** | **56** | **48** | **27** |
 
 The counts are of the rows below, so they weigh a small feature like a large one. The backlog,
 not this table, says what matters most.
@@ -132,7 +132,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Hand | **done** | Space with any tool. |
 | Zoom | **done** | |
 | Rotation (turn the stage view) | **missing** | P-029. |
-| Time Scrub | **missing** | Drag on the stage to move the playhead (P-029). |
+| Time Scrub | **done** | Drag left or right on the stage to move the playhead. |
 | 3D Rotation and 3D Translation | **missing** | P-044 ([#516](https://github.com/storytold/anicraft/issues/516), [#53](https://github.com/storytold/anicraft/issues/53)). |
 | Object Drawing toggle and Snap to Objects magnet | **done** | |
 | Deco and Spray Brush | **won't do** | Its maker removed them from the reference app. A spray brush is proposed in outside PR [#445](https://github.com/storytold/anicraft/issues/445) (P-047). |

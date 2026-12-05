@@ -36,6 +36,7 @@ pub enum Icon {
     Ink,
     Hand,
     Zoom,
+    TimeScrub,
     First,
     Last,
     Prev,
@@ -105,7 +106,7 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 87] = [
+    pub const ALL: [Icon; 88] = [
         Icon::PanelFramePicker,
         Icon::Lasso,
         Icon::PolygonLasso,
@@ -179,6 +180,7 @@ impl Icon {
         Icon::Ink,
         Icon::Hand,
         Icon::Zoom,
+        Icon::TimeScrub,
         Icon::First,
         Icon::Last,
         Icon::Prev,
@@ -241,6 +243,8 @@ impl Icon {
             Icon::Ink => ("droplet", false),
             Icon::Hand => ("hand", false),
             Icon::Zoom => ("zoom-in", false),
+            // A playhead with left and right chevrons (AniCraft original, on Lucide's grid): Time Scrub.
+            Icon::TimeScrub => ("anicraft-time-scrub", false),
             Icon::First => ("chevrons-left", false),
             Icon::Last => ("chevrons-right", false),
             Icon::Prev => ("chevron-right", true),
@@ -348,6 +352,7 @@ static FILES: &[(&str, &str)] = &[
     ("droplet", include_str!("../assets/icons/droplet.svg")),
     ("hand", include_str!("../assets/icons/hand.svg")),
     ("zoom-in", include_str!("../assets/icons/zoom-in.svg")),
+    ("anicraft-time-scrub", include_str!("../assets/icons/anicraft-time-scrub.svg")),
     ("chevrons-left", include_str!("../assets/icons/chevrons-left.svg")),
     ("chevrons-right", include_str!("../assets/icons/chevrons-right.svg")),
     ("chevron-right", include_str!("../assets/icons/chevron-right.svg")),

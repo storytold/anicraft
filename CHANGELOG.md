@@ -71,6 +71,11 @@
     reported.
   * On the HTML page a Stream sound that doesn't loop now stops after its repeats, as it does
     everywhere else, instead of looping to the end of its span.
+* **Time Scrub tool** (backlog P-029): a new tool in the Tools panel's view group lets you drag
+  left or right anywhere on the stage to move the playhead across the timeline (stopping playback
+  first, clamping to the timeline's range, with sound scrubbing and onion skinning as on the
+  timeline ruler, and without changing the document). Bindable in Keyboard Shortcuts
+  (`tool.time_scrub`).
 * **Layer effects and the Frame Picker** (M7, ADR 0141; backlog P-026 and P-027; #464, #60,
   #452, #656). Both follow first versions by DadStay in outside PR #619, rebuilt.
   * **A colour effect, a blend mode and filters on a layer or on a keyframe.** Properties ›

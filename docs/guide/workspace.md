@@ -222,6 +222,13 @@ lets you change them (see [Preferences, shortcuts and accessibility](preferences
 | Jump to a set zoom | the arrow beside the zoom field at the right of the edit bar: Fit in window, 25 % to 800 % |
 | Type a zoom | click the zoom field, type a percentage (5 to 6400) and press **Enter** |
 
+### Scrubbing time
+
+Pick the **Time Scrub** tool in the view group at the bottom of the Tools panel and drag left or
+right anywhere on the stage to move the playhead across the timeline. Playback stops as soon as
+you start dragging, and scrubbing clamps at the first and last frames of the timeline without
+changing the document. You can assign a keyboard shortcut to it in **Help › Keyboard Shortcuts**.
+
 ### The pasteboard
 
 The grey area around the stage is the **pasteboard**. You can draw, paste and park artwork

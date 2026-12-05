@@ -41,6 +41,7 @@ your hand.
 | Camera | **C** | Pan, zoom and turn the scene's camera |
 | Hand | **H** | Pan the view |
 | Zoom | **Z** | Zoom the view |
+| Time Scrub | none | Drag left or right on the stage to move the playhead |
 
 While a drawing tool is in your hand, its options appear at the top of **Properties**: fill
 and stroke, line style, and the tool's own settings. You can change any of these keys in the
