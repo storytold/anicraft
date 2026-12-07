@@ -870,6 +870,34 @@ pub fn instance_start(layer: &Layer, frame: u32, id: ElementId, symbol: SymbolId
     start
 }
 
+/// The frame a graphic symbol instance counts its offset from: on an armature layer (ADR 0084)
+/// consecutive pose keyframes that share the member's symbol, looping and first frame run on
+/// from the first of them instead of resetting at each pose keyframe, while a keyframe whose
+/// looping or first frame changed starts a new run there; elsewhere it is the covering keyframe's
+/// start (`kf_start`).
+pub fn graphic_start(layer: &Layer, frame: u32, kf_start: u32, id: ElementId, symbol: SymbolId) -> u32 {
+    if layer.kind != LayerKind::Armature {
+        return kf_start;
+    }
+    let Some(mut i) = layer.keyframe_index_at(frame) else { return kf_start };
+    let key = |k: &crate::Keyframe| {
+        k.elements.iter().find(|e| e.id == id).and_then(|e| match e.kind {
+            ElementKind::Symbol { symbol: s, loop_mode, first_frame, .. } if s == symbol => Some((loop_mode, first_frame)),
+            _ => None,
+        })
+    };
+    let Some(want) = layer.keyframes.get(i).and_then(|k| key(k)) else { return kf_start };
+    let mut start = layer.keyframes.get(i).map_or(kf_start, |k| k.start);
+    while let Some(prev) = i.checked_sub(1).and_then(|p| layer.keyframes.get(p)) {
+        if prev.end() != start || key(prev) != Some(want) {
+            break;
+        }
+        start = prev.start;
+        i -= 1;
+    }
+    start
+}
+
 /// Most lines of a guide layer that are looked at when joining them into one path.
 const MAX_GUIDE_LINES: usize = 512;
 
@@ -988,11 +1016,11 @@ fn eval_timeline(doc: &Document, tl: &Timeline, frame: u32, cx: &Ctx<'_>, out: &
         if !cx.work.spend(1) {
             return;
         }
-        // Guide artwork is listed (marked, for editing) but never drawn; inside mask artwork
-        // it plays no part at all.
+        // Guide artwork belongs to its own timeline's editing (marked, never drawn in output,
+        // and never shown inside a nested symbol or mask artwork).
         let is_guide = layer.kind == LayerKind::Guide;
         // The camera layer holds the camera, not artwork (ADR 0027).
-        if !layer.visible || matches!(layer.kind, LayerKind::Folder | LayerKind::Camera) || (is_guide && cx.masks.is_some()) || (has_folders && tl.hidden_by_folder(index)) {
+        if !layer.visible || matches!(layer.kind, LayerKind::Folder | LayerKind::Camera) || (is_guide && (cx.masks.is_some() || cx.depth > 0)) || (has_folders && tl.hidden_by_folder(index)) {
             continue;
         }
         let (clip, masks) = match (cx.masks, layer.kind) {
@@ -1237,7 +1265,7 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             let len = sym.timeline.frame_count();
             let local = match (sym.kind, &child) {
                 // A graphic keeps step with this timeline: loop mode and first frame apply.
-                (SymbolKind::Graphic, _) => loop_mode.local_frame(frame.saturating_sub(kf_start), *first_frame, len),
+                (SymbolKind::Graphic, _) => loop_mode.local_frame(frame.saturating_sub(graphic_start(layer, frame, kf_start, el.id, *symbol)), *first_frame, len),
                 // In the player, movie clips and buttons are where it has them.
                 (SymbolKind::MovieClip, Some(c)) => c.state.clip_frame(&c.path, len),
                 (SymbolKind::Button, Some(c)) => c.state.button_frame(&c.path, len),

@@ -2,6 +2,77 @@
 
 ## Unreleased
 
+* **Fourth outside batch** (M8, ADR 0143; backlog P-008, P-009, P-012, P-017, P-021, P-022,
+  P-036, P-042, P-045, P-050, P-057). Fourteen pull requests by Yusuf Mantam (YusufMntm), merged
+  with their commits and listed below (#708, #709, #710, #716, #737, #738, #739, #768, #769,
+  #770, #771, #772, #776, #778), with these fixes on top:
+  * **Auto Keyframe past a layer's end starts blank**, as drawing there does without it: the
+    toggle copies what a frame shows, and that frame shows nothing. The guide says what the
+    toggle does not key (a marquee or Lasso cut, a group opened for editing) and that it is off
+    again at the next start.
+  * **One row of buttons under the frames**: Auto Keyframe, then Undo and Redo. In a narrow
+    timeline Undo and Redo give way first, so the toggle's state stays in sight.
+  * From #716, which brought no entry of its own: a movie clip carried across keyframes plays
+    the sound on the frame it reaches (#711).
+  * `parity.md`: Selection is done (the marquee preference it listed as missing is
+    `view.select_touching`), the summary counts are those of the rows, and the Headless cells
+    of the rows this touched are filled.
+  * **Guide layers inside a symbol stay inside the symbol** (#761, reported by T3rragon): plain
+    and motion-guide layers on a symbol's timeline no longer show or answer clicks on a parent
+    timeline's stage; they appear only while editing that symbol (including edit-in-place, on the
+    edited instance alone) and still steer guided tweens inside it.
+  * **Sound playback and scrubbing stay inside the symbol being edited** (#762, reported by T3rragon):
+    playing or scrubbing inside a symbol now plays only that symbol's own timeline (and symbols
+    nested inside it) at its own frame, instead of playing the scene's sounds underneath.
+  * **Graphic symbols on an armature layer: Looping, First frame and Swap Symbol** (#696). Selecting
+    a symbol instance that is part of an armature now shows **Symbol** (**Swap…**) in Properties and,
+    for graphic symbols, **Looping** and **First frame** (`element.set_loop` — on every pose
+    keyframe, or from the playhead with `keyframe: true` — and `element.swap_symbol` now edit the
+    member in place in one undo step, keeping poses and bone bindings intact). Graphic-symbol members
+    also play continuously across pose keyframes that share their looping instead of resetting their
+    frame offset at each pose.
+  * **Fallback text keeps bold and italic** (#754, reported by henok-ts): when a character missing
+    from the chosen font is found by searching installed fonts, AniCraft now picks that family's
+    matching bold or italic face instead of always using its regular face (falling back to regular
+    only when the family has no matching face).
+  * **Selected and IME composition text is readable in every theme** (#765, reported by JoeBut):
+    highlighted text and Input Method Editor preedit characters in text fields now use the
+    palette's main text colour over the selection highlight instead of the accent colour.
+  * **Lottie export keeps slow-starting eases after a hold as Bézier keys** (#757, reported by
+    henok-ts): when a held property starts moving gently with a slow-starting ease (such as Quad In,
+    Cubic In or Back In), Lottie export no longer swallows the ease's first frame into the hold and
+    breaks the motion into extra keys.
+  * **Animated GIFs can export with a clear stage** (#536): turn off **Stage colour as background**
+    for the Animated GIF in Publish Settings, or pass `background: false` to `file.export_gif`.
+    Each frame clears the one before it, and soft edges are cut at half their strength, since a
+    GIF pixel is either clear or opaque. By default the stage colour stays behind the artwork.
+  * **WebM video can be exported with a clear stage** (#753, reported by henok-ts):
+    `file.export_video` takes `background: false` (default `true`), which renders without the
+    stage colour and encodes VP9 `.webm` with an alpha channel (`yuva420p`, `alpha_mode=1`). MP4
+    and MOV refuse it before any work, and Publish Settings > Video has a **Stage colour as
+    background** check box. A failed or cancelled export now leaves an existing file in place.
+  * **View Only the Active Layer stays on the layer you turned it on for** (#685): picking or
+    dragging other layers no longer changes which rows show. Clicking the button with another
+    layer or folder active moves the view there; clicking it with the shown layer active shows
+    every row again.
+  * **A first-use hint that a fill and its outline are separate pieces** (#343, backlog P-017):
+    the first time a click with the Selection tool takes one piece of merged drawing that has
+    others joined to it, the status bar says that a double-click selects them all. It is said
+    once; a preference remembers it.
+  * **Moving artwork leaves a faint ghost and hides the selection box** (#592, #586, backlog P-057):
+    dragging a selection with the Selection tool, Free Transform (by its body), Subselection or Edit
+    Multiple Frames now keeps a faint picture of the artwork at its press position underneath the
+    live artwork until you let go, and hides the selection box, raw
+    selection stipple and Free Transform handles while the button is held. Symbol instances and
+    groups show a small unfilled circle at their transformation point while moving; scale, rotate
+    and skew handle drags keep their box.
+  * **Undo and Redo buttons on the timeline** (#369, backlog P-050): the timeline's bottom bar now
+    has **Undo** and **Redo** icon buttons at the left of the frame scrollbar, named for the step
+    they will undo or redo (with their shortcut) and dimmed when there is nothing to undo or redo.
+  * **Auto Keyframe toggle on the timeline** (#766, requested by wcloudd): with it on, editing
+    artwork on a frame that isn't a keyframe first makes a keyframe there, as F6 does, so earlier
+    frames stay as they were. One undo step; off by default (`timeline.toggle_auto_keyframe`).
+    Past a layer's last keyframe the new keyframe starts blank, as without the toggle.
 * **Opening Lottie animations** (backlog P-062, ADR 0146; a user request). **File › Open…**
   opens a Lottie `.json` or dotLottie `.lottie` file as a new, unsaved document (`file.open`):
   layers in their order with their names and the frames they show, shapes with their fills,

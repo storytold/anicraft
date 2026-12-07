@@ -436,6 +436,10 @@ pub struct Session {
     /// Whether the rulers, grid and guides show and snap (ADR 0076): the editor's, not the
     /// document's.
     pub aids: ViewAids,
+    /// Auto Keyframe: when on, editing artwork on a non-keyframe frame of a regular layer first
+    /// inserts a keyframe there (like F6), leaving earlier frames unchanged. Editor state, off by
+    /// default, never saved in the document or undone.
+    pub auto_keyframe: bool,
     /// The style new text gets (the last one used).
     pub text_style: cmds_text::TextStyle,
     history: History,
@@ -608,6 +612,7 @@ impl Session {
             imported: None,
             style: ToolStyle::default(),
             aids: ViewAids::default(),
+            auto_keyframe: false,
             text_style: cmds_text::TextStyle::default(),
             history: History::default(),
             gesture: None,
@@ -731,6 +736,7 @@ impl Session {
     /// Replaces the document (new/open), clearing history.
     pub fn replace_document(&mut self, doc: Document, path: Option<PathBuf>) {
         let style = std::mem::take(&mut self.style);
+        let auto_keyframe = self.auto_keyframe;
         let rev = self.revision;
         let budget = self.history.budget_bytes;
         let clipboard = std::mem::take(&mut self.clipboard);
@@ -749,6 +755,7 @@ impl Session {
         self.clipboard = clipboard;
         self.plugins = plugins;
         self.style = style;
+        self.auto_keyframe = auto_keyframe;
         self.revision = rev + 1;
         self.path = path;
         self.history.budget_bytes = budget;
@@ -771,6 +778,7 @@ impl Session {
         use std::mem::swap;
         swap(&mut self.style, &mut from.style);
         swap(&mut self.aids, &mut from.aids);
+        swap(&mut self.auto_keyframe, &mut from.auto_keyframe);
         swap(&mut self.text_style, &mut from.text_style);
         swap(&mut self.clipboard, &mut from.clipboard);
         swap(&mut self.frame_clipboard, &mut from.frame_clipboard);
@@ -1279,7 +1287,8 @@ impl Session {
         }
         let space = self.layer_space(self.layer);
         let tl = self.timeline();
-        if let Some(l) = tl.layer(self.layer) {
+        let mut hidden = false;
+        if let Some((i, l)) = tl.layers.iter().enumerate().find(|(_, l)| l.id == self.layer) {
             if l.kind == LayerKind::Folder {
                 return Err(EngineError::State(format!("'{}' is a folder; pick a layer inside it to draw on", l.name)));
             }
@@ -1292,21 +1301,26 @@ impl Session {
             if tl.locked_by_folder(l.id) {
                 return Err(EngineError::State(format!("layer '{}' is in a locked folder", l.name)));
             }
+            hidden = !l.visible || tl.hidden_by_folder(i);
         }
         // Through the fields, not `layer_mut`, so `motion_edit` can be set below.
-        let (scene, active) = (self.scene, self.layer);
+        let (scene, active, auto_key) = (self.scene, self.layer, self.auto_keyframe && !hidden);
         let layer = crate::editing::edited_mut(&mut self.doc, scene, &self.editing)?.layer_mut(active).ok_or_else(|| EngineError::State(format!("no layer with id {}", active.0)))?;
         if layer.locked {
             return Err(EngineError::State(format!("layer '{}' is locked", layer.name)));
         }
         // Inside a motion tween edits key properties, never the timeline.
-        let needs_key = match layer.keyframe_at(frame) {
-            None => true,
-            Some(k) => k.motion.is_none() && k.tween.is_some() && k.start != frame,
+        let (needs_key, copy) = match layer.keyframe_at(frame) {
+            // Past the layer's end the frame shows nothing, so the keyframe starts blank, with
+            // Auto Keyframe on as with it off: the toggle copies what a frame shows, and a copy
+            // of the last keyframe here would put artwork on a frame that had none.
+            None => (true, false),
+            Some(k) if k.motion.is_some() => (false, false),
+            Some(k) if k.start == frame => (false, false),
+            Some(k) if k.tween.is_some() || auto_key => (true, true),
+            Some(_) => (false, false),
         };
         if needs_key {
-            // Inside a tween: capture the tweened state. On an empty frame: start blank.
-            let copy = layer.keyframe_at(frame).is_some();
             cmds_timeline::insert_keyframe_at(layer, frame, copy)?;
         }
         let idx = layer.keyframe_index_at(frame).ok_or_else(|| EngineError::State("no keyframe at the playhead".into()))?;
@@ -1325,18 +1339,33 @@ impl Session {
 
     /// Selected elements in the editable keyframe (copy-on-write: only these are cloned).
     pub(crate) fn selected_elements_mut(&mut self) -> Result<Vec<&mut Element>> {
+        self.selected_elements_in_mut(KeyEdit::Artwork)
+    }
+
+    /// Selected elements in the editable keyframe for `what` (copy-on-write: only these are
+    /// cloned).
+    pub(crate) fn selected_elements_in_mut(&mut self, what: KeyEdit) -> Result<Vec<&mut Element>> {
         let sel: std::collections::HashSet<ElementId> = self.selection.on(self.layer).into_iter().collect();
         if sel.is_empty() {
             return Err(EngineError::State("nothing is selected".into()));
         }
-        let kf = self.editable_keyframe()?;
+        let kf = self.editable_keyframe_in(what)?;
         Ok(kf.elements_mut_where(|id| sel.contains(&id)))
     }
 
+    /// [`Session::selected_elements_mut`] at the playhead for instance properties (`element.set_loop`
+    /// with `keyframe: true`): unlike [`Session::selected_props_mut`], on an armature layer this
+    /// edits only the current pose keyframe so earlier frames keep what they showed.
+    pub(crate) fn selected_props_here_mut(&mut self) -> Result<Vec<&mut Element>> {
+        let on_armature = self.timeline().layer(self.layer).is_some_and(|l| l.kind == LayerKind::Armature);
+        self.selected_elements_in_mut(if on_armature { KeyEdit::Pose } else { KeyEdit::Artwork })
+    }
+
     /// [`Session::selected_elements_mut`] for the properties an instance keeps however it is
-    /// placed (colour effect, blending, filters). On an armature layer (ADR 0084) the selected
-    /// members are edited in place on every pose of the armature, so the property holds as the
-    /// armature moves and the bones and poses are untouched; elsewhere, as any edit.
+    /// placed (colour effect, blending, filters, looping, swapped symbol). On an armature layer
+    /// (ADR 0084) the selected members are edited in place on every pose of the armature, so the
+    /// property holds as the armature moves and the bones and poses are untouched; elsewhere, as
+    /// any edit.
     pub(crate) fn selected_props_mut(&mut self) -> Result<Vec<&mut Element>> {
         let on_armature = self.timeline().layer(self.layer).is_some_and(|l| l.kind == LayerKind::Armature);
         if !on_armature {

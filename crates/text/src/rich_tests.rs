@@ -299,6 +299,80 @@ fn letters_the_face_lacks_come_from_a_fallback_face() {
     assert_eq!(set(&f, "Test Latin", "abc 123", None).fallbacks, Vec::<String>::new());
 }
 
+/// Issue #754: wide-search fallback faces keep the run's weight and slant when the chosen family
+/// has matching faces, fall back to Regular when it doesn't, and cache per `(char, bold, italic)`.
+#[test]
+fn fallback_keeps_bold_and_italic_from_the_matched_family() {
+    const ETHIOPIC: &str = "\u{1230}\u{120b}\u{121d}";
+    let styled_fonts = || {
+        Fonts::from_faces([
+            testfont::styled_font("Test Latin", LATIN, 500, false, false),
+            testfont::styled_font("Test Latin", LATIN, 600, true, false),
+            testfont::styled_font("Test Latin", LATIN, 550, false, true),
+            testfont::styled_font("Test Latin", LATIN, 650, true, true),
+            testfont::styled_font("Test Ethiopic", ETHIOPIC, 500, false, false),
+            testfont::styled_font("Test Ethiopic", ETHIOPIC, 900, true, false),
+            testfont::styled_font("Test Ethiopic", ETHIOPIC, 700, false, true),
+            testfont::styled_font("Test Ethiopic", ETHIOPIC, 1000, true, true),
+        ])
+    };
+    let lay_styled = |f: &Fonts, family: &str, text: &str, bold: bool, italic: bool| {
+        let runs = [Run { chars: usize::MAX, style: RunStyle { family: family.into(), size: 20.0, bold, italic, ..RunStyle::default() } }];
+        f.layout_rich(&RichText { text, runs: &runs, paragraphs: &[], width: None }, true).unwrap()
+    };
+    let ethiopic_advance = |l: &Layout, index: u32| l.glyphs.iter().find(|g| g.index == index).unwrap().advance;
+
+    let f = styled_fonts();
+    let mut advances = Vec::new();
+    for (bold, italic) in [(false, false), (false, true), (true, false), (true, true)] {
+        let l = lay_styled(&f, "Test Latin", "ab \u{1230}\u{120b}\u{121d}", bold, italic);
+        let direct = lay_styled(&f, "Test Ethiopic", ETHIOPIC, bold, italic);
+        assert_eq!((l.missing, boxes(&l), l.fallbacks.clone()), (0, 0, vec!["Test Ethiopic".to_string()]));
+        assert_eq!(ethiopic_advance(&l, 3), ethiopic_advance(&direct, 0), "bold={bold} italic={italic} uses the same face as an explicit run");
+        advances.push(ethiopic_advance(&l, 3));
+    }
+    assert!(advances[0] < advances[1] && advances[1] < advances[2] && advances[2] < advances[3], "regular < italic < bold < bold-italic: {advances:?}");
+
+    // Cache remembers (char, bold, italic) separately regardless of which weight runs first.
+    let f_bold_first = styled_fonts();
+    let bold_first = lay_styled(&f_bold_first, "Test Latin", "a\u{1230}", true, false);
+    let reg_second = lay_styled(&f_bold_first, "Test Latin", "a\u{1230}", false, false);
+    assert!(ethiopic_advance(&bold_first, 1) > ethiopic_advance(&reg_second, 1));
+
+    // Mixed regular and bold runs in one block pick each run's face and name the family once.
+    let mixed_runs = [
+        Run { chars: 2, style: RunStyle { family: "Test Latin".into(), size: 20.0, bold: false, ..RunStyle::default() } },
+        Run { chars: 2, style: RunStyle { family: "Test Latin".into(), size: 20.0, bold: true, ..RunStyle::default() } },
+    ];
+    let mixed = f.layout_rich(&RichText { text: "a\u{1230}b\u{1230}", runs: &mixed_runs, paragraphs: &[], width: None }, true).unwrap();
+    assert_eq!((mixed.missing, boxes(&mixed), mixed.fallbacks.clone()), (0, 0, vec!["Test Ethiopic".to_string()]));
+    assert!(ethiopic_advance(&mixed, 3) > ethiopic_advance(&mixed, 1), "bold run falls back to bold while regular run stays regular");
+
+    // A family with only Regular still serves bold and italic requests without missing glyphs.
+    let regular_only = Fonts::from_faces([
+        testfont::styled_font("Test Latin", LATIN, 500, false, false),
+        testfont::styled_font("Test Latin", LATIN, 600, true, false),
+        testfont::styled_font("Only Regular", ETHIOPIC, 600, false, false),
+    ]);
+    for (bold, italic) in [(true, false), (false, true)] {
+        let l = lay_styled(&regular_only, "Test Latin", "a\u{1230}", bold, italic);
+        assert_eq!((l.missing, boxes(&l), l.fallbacks.clone()), (0, 0, vec!["Only Regular".to_string()]));
+    }
+
+    // When a family's Bold face lacks a character its Regular face has, that character still falls back to Regular.
+    let partial_bold = Fonts::from_faces([
+        testfont::styled_font("Test Latin", LATIN, 500, false, false),
+        testfont::styled_font("Test Latin", LATIN, 600, true, false),
+        testfont::styled_font("Partial Ethiopic", "\u{1230}\u{120b}", 500, false, false),
+        testfont::styled_font("Partial Ethiopic", "\u{120b}", 900, true, false),
+    ]);
+    let only_in_reg = lay_styled(&partial_bold, "Test Latin", "a\u{1230}", true, false);
+    let in_bold = lay_styled(&partial_bold, "Test Latin", "a\u{120b}", true, false);
+    assert_eq!((only_in_reg.missing, boxes(&only_in_reg), only_in_reg.fallbacks.clone()), (0, 0, vec!["Partial Ethiopic".to_string()]));
+    assert_eq!((in_bold.missing, boxes(&in_bold), in_bold.fallbacks.clone()), (0, 0, vec!["Partial Ethiopic".to_string()]));
+    assert!(ethiopic_advance(&in_bold, 1) > ethiopic_advance(&only_in_reg, 1), "character present in Bold uses Bold; character only in Regular falls back to Regular");
+}
+
 /// From outside PR #40: a mark its letter's face lacks takes the letter along to a face with
 /// both, so the two are shaped together.
 #[test]

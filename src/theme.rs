@@ -783,7 +783,14 @@ fn restyle(ctx: &egui::Context, t: Tokens) {
     v.faint_bg_color = t.panel_alt;
     v.override_text_color = Some(t.text);
     v.selection.bg_fill = t.accent_dim;
-    v.selection.stroke = Stroke::new(2.0, t.accent);
+    // Selected text (and, on Windows, IME preedit composition text) is drawn in
+    // `selection.stroke.color` over `selection.bg_fill`, and a focused `TextEdit` uses the same
+    // stroke for its outline (#765): `t.text` meets >= 4.5:1 on both `t.accent_dim` and `t.field`
+    // in every built-in and user palette.
+    v.selection.stroke = Stroke::new(2.0, t.text);
+    v.text_cursor.stroke = Stroke::new(2.0, t.text);
+    v.ime_composition.active_underline_stroke = Stroke::new(2.0, t.text);
+    v.ime_composition.inactive_underline_stroke = Stroke::new(1.0, t.text_dim);
     v.hyperlink_color = t.accent_text;
     v.window_stroke = Stroke::new(1.0, t.border);
     v.window_shadow = depth(10, 28, t.window_shadow);
@@ -1319,6 +1326,10 @@ pub fn dock_drop() -> Color32 {
 /// How strongly a button's hit area is laid over the artwork (ADR 0057): enough to see where the
 /// pointer finds the button, light enough to see the state under it.
 pub const HIT_AREA_ALPHA: f32 = 0.35;
+
+/// Opacity of the faint picture left behind at the press position while a selection is dragged
+/// (#586, #592): clear enough to align against, faint enough to stay behind the live artwork.
+pub const MOVE_GHOST_ALPHA: f32 = 0.30;
 
 /// The tint and opacity a button's hit area is drawn in (ADR 0057).
 pub fn hit_area() -> (anicraft_engine::doc::Rgba, f32) {

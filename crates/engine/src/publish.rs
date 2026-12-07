@@ -34,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Publish Settings",
             menu: "",
             shortcut: None,
-            params: "{profile? (a whole profile, as publish.settings_get returns it), format? (html | gif | apng | webp | video | lottie | sprite_sheet | png_sequence | png | svg | audio), enabled?, output? (relative to the document's folder; {name} is the document's name), and that format's options: title, sound, fit (html); from, to, scale, loop (gif); from, to, scale, loop (true, false or how many times it plays; 0: forever), background (apng, webp); from, to, scale, audio (video); from, to, background (lottie); from, to, scale, columns, padding, background (sprite_sheet); from, to, scale, background (png_sequence); frame, scale, background (png); frame (svg); from, to, rate, bits (audio). from/to/frame are movie frames, null for the movie's ends}",
+            params: "{profile? (a whole profile, as publish.settings_get returns it), format? (html | gif | apng | webp | video | lottie | sprite_sheet | png_sequence | png | svg | audio), enabled?, output? (relative to the document's folder; {name} is the document's name), and that format's options: title, sound, fit (html); from, to, scale, loop, background (gif); from, to, scale, loop (true, false or how many times it plays; 0: forever), background (apng, webp); from, to, scale, audio, background (video); from, to, background (lottie); from, to, scale, columns, padding, background (sprite_sheet); from, to, scale, background (png_sequence); frame, scale, background (png); frame (svg); from, to, rate, bits (audio). from/to/frame are movie frames, null for the movie's ends}",
             mutates: true,
             run: settings_set,
         },
@@ -203,6 +203,7 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
                 let n = range_params(&mut p, g.range, last);
                 p.insert("scale".into(), json!(g.scale));
                 p.insert("loop".into(), json!(g.looping));
+                p.insert("background".into(), json!(g.background));
                 ("file.export_gif", n, vec![out])
             }
             PublishFormat::Apng | PublishFormat::Webp => {
@@ -221,6 +222,7 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
                 let n = range_params(&mut p, v.range, last);
                 p.insert("scale".into(), json!(v.scale));
                 p.insert("audio".into(), json!(v.audio));
+                p.insert("background".into(), json!(v.background));
                 if crate::vfs::in_memory() {
                     skip = Some("video is made with ffmpeg, which a web browser can't run".to_string());
                 }
@@ -561,9 +563,9 @@ pub fn settings_json(doc: &Document, path: Option<&Path>) -> Value {
 fn option_keys(f: PublishFormat) -> &'static [&'static str] {
     match f {
         PublishFormat::Html => &["title", "sound", "fit"],
-        PublishFormat::Gif => &["from", "to", "scale", "loop"],
+        PublishFormat::Gif => &["from", "to", "scale", "loop", "background"],
         PublishFormat::Apng | PublishFormat::Webp => &["from", "to", "scale", "loop", "background"],
-        PublishFormat::Video => &["from", "to", "scale", "audio"],
+        PublishFormat::Video => &["from", "to", "scale", "audio", "background"],
         PublishFormat::Lottie => &["from", "to", "background"],
         PublishFormat::SpriteSheet => &["from", "to", "scale", "columns", "padding", "background"],
         PublishFormat::PngSequence => &["from", "to", "scale", "background"],
@@ -646,6 +648,7 @@ fn apply(prof: &mut PublishProfile, f: PublishFormat, p: &Value) -> Result<()> {
             set_range(&mut g.range, p)?;
             set_scale(&mut g.scale, p)?;
             set_bool(&mut g.looping, p, "loop")?;
+            set_bool(&mut g.background, p, "background")?;
         }
         PublishFormat::Apng | PublishFormat::Webp => {
             let (range, scale, plays, background) = match f {
@@ -664,6 +667,7 @@ fn apply(prof: &mut PublishProfile, f: PublishFormat, p: &Value) -> Result<()> {
             set_range(&mut v.range, p)?;
             set_scale(&mut v.scale, p)?;
             set_bool(&mut v.audio, p, "audio")?;
+            set_bool(&mut v.background, p, "background")?;
         }
         PublishFormat::Lottie => {
             set_range(&mut prof.lottie.range, p)?;

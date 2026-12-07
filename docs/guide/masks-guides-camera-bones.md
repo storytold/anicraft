@@ -59,7 +59,8 @@ HTML.
 ## Guide layers
 
 A **guide** layer holds artwork that helps you draw, such as a layout sketch, a grid or safe
-areas. It shows on the stage but never in Test Movie or an export. Right-click a layer and
+areas. It shows on the stage while you are editing its own timeline, never through a symbol
+instance on a parent stage and never in Test Movie or an export. Right-click a layer and
 choose **Guide** to make it one, and choose it again to turn it back into a normal layer.
 
 The built-in templates use a locked guide layer for their layout guides.
@@ -236,8 +237,9 @@ Select a bone to see **Properties › Bone**:
   first.
 
 Selecting a bone also selects the instance it moves. Properties then shows that instance's
-**Colour effect**, and for movie clips and buttons its **Blending** and **Filters**. Change
-them there, and the instance keeps the look in every pose, while its bone still places it.
+**Colour effect**, **Symbol** (**Swap…**), for graphic symbols its **Looping** and **First frame**,
+and for movie clips and buttons its **Blending** and **Filters**. Change them there, and the
+instance keeps the change in every pose, while its bone still places it.
 
 Springs never change your poses: AniCraft works out the swing from how the armature moves up
 to each frame, so jumping to a frame shows exactly what playing to it shows. Each swing fades

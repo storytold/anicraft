@@ -264,6 +264,9 @@ fn a_movie_clip_plays_its_sounds_on_a_loop_from_when_it_appeared() {
     // A 3-frame clip held by two keyframes in a row (same instance): it carries on across them.
     let d = nested(SymbolKind::MovieClip, 3, &[(0, 1, ev.clone())], &[(1, 4, LoopMode::Loop, 0, 90), (5, 3, LoopMode::Loop, 0, 90)], 100);
     assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![1000, 4000, 7000]);
+    // The clip frame it reaches at the second keyframe is entered, so its sound starts (#711).
+    let d = nested(SymbolKind::MovieClip, 6, &[(0, 3, None), (3, 1, ev.clone())], &[(0, 3, LoopMode::Loop, 0, 90), (3, 3, LoopMode::Loop, 0, 90)], 100);
+    assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![3000]);
     // A different instance on the second keyframe starts again.
     let d = nested(SymbolKind::MovieClip, 3, &[(0, 1, ev)], &[(1, 4, LoopMode::Loop, 0, 90), (5, 3, LoopMode::Loop, 0, 91)], 100);
     assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![1000, 4000, 5000]);
@@ -369,6 +372,83 @@ fn frame_times_follow_the_frame_rate_exactly() {
     assert_eq!(frame_start(1, 29.97, 48_000), 1602);
     assert_eq!(frame_start(30_000, 30.0, 48_000), 48_000_000, "computed from the frame number: no drift");
     assert_eq!(frame_start(5, f32::NAN, 24), 5);
+}
+
+#[test]
+fn timeline_voices_stays_scoped_to_one_symbol_and_its_nested_symbols() {
+    // Scene has a stream sound; symbol A has none; symbol B has its own stream sound at frame 2;
+    // symbol C nests symbol B at frame 1; button D has an Over sound and is nested in symbol A.
+    let mut d = doc_with(&[(0, 6, with(SoundSync::Stream, 1, false))], vec![ramp_sound(7, 6000), ramp_sound(8, 4000)]);
+    let sym_b_sound = Some(FrameSound { sync: SoundSync::Stream, ..FrameSound::new(SoundId(8)) });
+    let mut lb = Layer::new(LayerId(20), "b");
+    lb.keyframes = keys(&[(0, 2, None), (2, 3, sym_b_sound)]);
+    let sym_b = SymbolId(60);
+    d.library.push(Arc::new(Symbol { linkage: None, scale_grid_kept: None, scale_grid: None, id: sym_b, name: "B".into(), kind: SymbolKind::Graphic, timeline: Timeline { layers: vec![Arc::new(lb)] } }));
+
+    let mut ld = Layer::new(LayerId(21), "btn");
+    ld.keyframes = keys(&[(0, 1, None), (1, 1, with(SoundSync::Event, 1, false))]);
+    let sym_d = SymbolId(61);
+    d.library.push(Arc::new(Symbol { linkage: None, scale_grid_kept: None, scale_grid: None, id: sym_d, name: "Btn".into(), kind: SymbolKind::Button, timeline: Timeline { layers: vec![Arc::new(ld)] } }));
+
+    let inst = |id, symbol| {
+        Arc::new(Element {
+            id: ElementId(id),
+            name: String::new(),
+            transform: Default::default(),
+            color: Default::default(),
+            kind: ElementKind::Symbol { symbol, loop_mode: LoopMode::Loop, first_frame: 0, blend: Default::default(), filters: Vec::new(), events: Vec::new(), pivot: None },
+        })
+    };
+
+    let mut la = Layer::new(LayerId(22), "a");
+    let mut ka = Keyframe::new(0, 4);
+    ka.elements.push(inst(100, sym_d));
+    la.keyframes = vec![Arc::new(ka)];
+    let sym_a = SymbolId(62);
+    d.library.push(Arc::new(Symbol { linkage: None, scale_grid_kept: None, scale_grid: None, id: sym_a, name: "A".into(), kind: SymbolKind::Graphic, timeline: Timeline { layers: vec![Arc::new(la)] } }));
+
+    let mut lc = Layer::new(LayerId(23), "c");
+    let mut kc = Keyframe::new(1, 4);
+    kc.elements.push(inst(101, sym_b));
+    lc.keyframes = vec![Arc::new(Keyframe::new(0, 1)), Arc::new(kc)];
+    let sym_c = SymbolId(63);
+    d.library.push(Arc::new(Symbol { linkage: None, scale_grid_kept: None, scale_grid: None, id: sym_c, name: "C".into(), kind: SymbolKind::Graphic, timeline: Timeline { layers: vec![Arc::new(lc)] } }));
+
+    // Symbol A has no sounds of its own (only a nested button, which does not sound in timeline playback).
+    let tl_a = &d.symbol(sym_a).unwrap().timeline;
+    assert!(!timeline_has_sounds(&d, tl_a) && !timeline_has_streams(&d, tl_a));
+    assert!(timeline_voices(&d, tl_a, 8000).is_empty(), "scene sound does not bleed into silent symbol");
+
+    // Symbol B plays only its own stream starting at its own frame 2 (not the scene's frame 0 stream).
+    let tl_b = &d.symbol(sym_b).unwrap().timeline;
+    assert!(timeline_has_sounds(&d, tl_b) && timeline_has_streams(&d, tl_b));
+    assert_eq!(spans(&timeline_voices(&d, tl_b, 8000)), vec![(VoiceKind::Stream, 2000, 5000)]);
+
+    // Symbol C includes nested symbol B's stream shifted by B's placement inside C (frame 1 + 2 = 3).
+    let tl_c = &d.symbol(sym_c).unwrap().timeline;
+    assert!(timeline_has_sounds(&d, tl_c) && timeline_has_streams(&d, tl_c));
+    assert_eq!(spans(&timeline_voices(&d, tl_c, 8000)), vec![(VoiceKind::Stream, 3000, 5000)]);
+
+    // Editing the button itself hears the button's own Over sound on frame 1.
+    let tl_d = &d.symbol(sym_d).unwrap().timeline;
+    assert!(timeline_has_sounds(&d, tl_d) && !timeline_has_streams(&d, tl_d));
+    assert_eq!(timeline_voices(&d, tl_d, 8000).len(), 1);
+}
+
+#[test]
+fn an_armature_members_loop_enters_its_frames_again_at_a_pose_keyframe() {
+    let ev = with(SoundSync::Event, 1, false);
+    // A 3-frame looping graphic on pose keyframes 0 and 3 of an armature layer runs on across them
+    // (ADR 0084): its frame 0, reached again at 3, plays its sound again.
+    let armature = |mut d: Document| {
+        Arc::make_mut(&mut d.timeline_mut(0).layers[0]).kind = LayerKind::Armature;
+        d
+    };
+    let d = armature(nested(SymbolKind::Graphic, 3, &[(0, 1, ev.clone()), (1, 2, None)], &[(0, 3, LoopMode::Loop, 0, 90), (3, 3, LoopMode::Loop, 0, 90)], 100));
+    assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![0, 3000]);
+    // A single frame held across the pose keyframe is entered once.
+    let d = armature(nested(SymbolKind::Graphic, 3, &[(0, 1, ev), (1, 2, None)], &[(0, 3, LoopMode::SingleFrame, 0, 90), (3, 3, LoopMode::SingleFrame, 0, 90)], 100));
+    assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![0]);
 }
 
 fn trimmed(sync: SoundSync, repeat: u32, looping: bool, a: u64, b: Option<u64>, offset: u64) -> Option<FrameSound> {

@@ -158,6 +158,9 @@ pub struct Prefs {
     pub recent: anicraft_engine::cmds_recent::RecentFiles,
     /// Show the start screen when AniCraft starts without a document to open (ADR 0059).
     pub start_screen: bool,
+    /// The status bar has said once that a click with the Selection tool takes one piece of raw
+    /// artwork and a double-click the pieces joined to it (#343).
+    pub pieces_hint_shown: bool,
     /// Brushes of your own (ADR 0068), for the Brush and the Paint Brush.
     #[serde(deserialize_with = "lenient_brushes")]
     pub brushes: anicraft_engine::brush_library::BrushLibrary,
@@ -259,6 +262,7 @@ impl Default for Prefs {
             publish_presets: Default::default(),
             recent: Default::default(),
             start_screen: true,
+            pieces_hint_shown: false,
             brushes: Default::default(),
             brush_tool: None,
             paint_brush_tool: None,

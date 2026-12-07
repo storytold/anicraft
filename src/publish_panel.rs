@@ -480,6 +480,7 @@ fn options(app: &mut App, ui: &mut egui::Ui, f: PublishFormat) {
             range_row(app, ui, f, p.gif.range);
             scale_row(app, ui, f, p.gif.scale);
             check(app, ui, f, "loop", p.gif.looping, tr!("Loop"), tr!("Off: it plays once and stops on the last frame"));
+            check(app, ui, f, "background", p.gif.background, tr!("Stage colour as background"), tr!("Off: transparent, with hard edges"));
         }
         PublishFormat::Apng | PublishFormat::Webp => {
             let (range, scale, plays, background) = if f == PublishFormat::Apng { (p.apng.range, p.apng.scale, p.apng.plays, p.apng.background) } else { (p.webp.range, p.webp.scale, p.webp.plays, p.webp.background) };
@@ -492,6 +493,15 @@ fn options(app: &mut App, ui: &mut egui::Ui, f: PublishFormat) {
             range_row(app, ui, f, p.video.range);
             scale_row(app, ui, f, p.video.scale);
             check(app, ui, f, "audio", p.video.audio, tr!("Include sound"), tr!("The movie's sounds: Opus in WebM, AAC in MP4"));
+            check(app, ui, f, "background", p.video.background, tr!("Stage colour as background"), tr!("Off: transparent (.webm only)"));
+            let output = match &app.publish.output_edit {
+                Some((g, v)) if *g == f => v.as_str(),
+                _ => p.video.output.as_str(),
+            };
+            let is_webm = publish::resolve(f, output, "name").is_ok_and(|r| r.extension().is_some_and(|e| e.eq_ignore_ascii_case("webm")));
+            if !p.video.background && !is_webm {
+                form_note(ui, FORM_LABEL_DIALOG, text(Type::Caption, tr!("Transparent video needs a .webm output; MP4 has no alpha here.")).color(T.error));
+            }
             form_note(ui, FORM_LABEL_DIALOG, text(Type::Caption, tr!("End the name in .webm (VP9) or .mp4 (H.264). AniCraft uses the ffmpeg on this computer.")));
         }
         PublishFormat::Lottie => {
