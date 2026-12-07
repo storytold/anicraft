@@ -674,6 +674,9 @@ pub struct App {
     pub tabs: crate::tabs::Tabs,
     /// The window may close: every document's unsaved changes were saved or given up.
     pub allow_close: bool,
+    /// Saved paths to reopen after a surface stall. Recovery copies are already flushed.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) reopen_after_surface_stall: Option<Vec<PathBuf>>,
     /// The file dialog a command asked for (command, parameter, title, file name), shown at the
     /// end of the frame, and the open dialog's answer to come.
     #[cfg(not(target_arch = "wasm32"))]
@@ -1016,6 +1019,8 @@ impl App {
             show_shortcuts: false,
             tabs: crate::tabs::Tabs::new(placeholder),
             allow_close: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            reopen_after_surface_stall: None,
             #[cfg(not(target_arch = "wasm32"))]
             file_request: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -5124,6 +5129,8 @@ impl eframe::App for App {
     /// A clean exit (saved, or the user chose Don't Save) removes this session's recovery
     /// copy; otherwise the work is written once more and offered at the next start.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::gpu_watch::finished_window();
         // The Test Movie window's place, for next time (ADR 0062).
         crate::test_movie::remember_place(self);
         // And the floating panels' windows (ADR 0075).
@@ -5131,6 +5138,14 @@ impl eframe::App for App {
         // Every open document (ADR 0112): unsaved work nobody decided about is kept for the
         // next start.
         let clean = self.allow_close || self.shot.is_some();
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(files) = self.reopen_after_surface_stall.take() {
+            crate::tabs::finish_graphics_checkpoints(self);
+            crate::startup::ask_reopen(files);
+        } else {
+            crate::tabs::finish_all(self, clean);
+        }
+        #[cfg(target_arch = "wasm32")]
         crate::tabs::finish_all(self, clean);
         #[cfg(not(target_arch = "wasm32"))]
         if crate::platform::stable_services_allowed() {
@@ -5147,6 +5162,10 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if frame.wgpu_render_state().is_some() {
+            crate::gpu_watch::check_device();
+        }
         // Stage work on the window's device is submitted only while this frame runs (ADR 0105).
         let _in_frame = crate::gpu_stage::in_frame(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
@@ -5166,6 +5185,10 @@ impl eframe::App for App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         crate::plugin_export_ui::start_browse(self, frame, ui.ctx());
+        #[cfg(not(target_arch = "wasm32"))]
+        if frame.wgpu_render_state().is_some() {
+            crate::gpu_watch::prepare_paint(self);
+        }
         #[cfg(target_arch = "wasm32")]
         let _ = frame;
     }
