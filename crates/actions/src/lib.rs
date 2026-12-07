@@ -91,6 +91,22 @@ impl Target {
     }
 }
 
+/// A path a script can use for one instance.
+///
+/// `down` is the instance names from the timeline the script is on, outer first. `from_main` is
+/// the named instances from the main timeline to that one, when every step of the way was opened
+/// from a named instance. A relative path is `down` alone. An absolute path starts at the main
+/// timeline (`root`, the same word [`Target::segments`] reads) and then `from_main` and `down`.
+pub fn instance_path(from_main: &[&str], down: &[&str], absolute: bool) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    if absolute {
+        parts.push("root");
+        parts.extend_from_slice(from_main);
+    }
+    parts.extend_from_slice(down);
+    parts.join(".")
+}
+
 impl std::fmt::Display for Target {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         if self.is_this() { f.write_str("this") } else { f.write_str(self.0.trim()) }
@@ -776,6 +792,35 @@ mod tests {
         }
         assert!(valid_instance_name("hero_mc") && valid_instance_name("$x") && !valid_instance_name("root") && !valid_instance_name(""));
         assert!(!valid_instance_name(&"a".repeat(65)));
+    }
+
+    #[test]
+    fn an_instance_path_keeps_name_order_and_an_absolute_one_starts_at_the_main_timeline() {
+        let down = ["ball_mc", "wheel_mc"];
+        let rel = instance_path(&[], &down, false);
+        let abs = instance_path(&[], &down, true);
+        let ball = rel.find("ball_mc").expect("the outer name");
+        let wheel = rel.find("wheel_mc").expect("the inner name");
+        assert!(ball < wheel, "{rel}");
+        assert!(rel.split('.').all(|s| s != "root" && s != "_root"), "{rel}");
+        assert!(abs.starts_with("root.") && abs.ends_with(rel.as_str()), "{abs} should carry the relative path");
+        // The way here from the main timeline is only on the absolute path, and it comes first.
+        let from = ["clip"];
+        let nested = instance_path(&from, &down, true);
+        let nested_rel = instance_path(&from, &down, false);
+        assert_eq!(nested_rel, rel, "a relative path stays on this timeline");
+        assert!(nested.starts_with("root."));
+        let (clip_at, ball_at, wheel_at) = (nested.find("clip"), nested.find("ball_mc"), nested.find("wheel_mc"));
+        assert!(clip_at < ball_at && ball_at < wheel_at, "{nested}");
+        // What the player accepts: absolute begins at the main timeline, relative is only names.
+        let abs_target = Target::new(nested);
+        let abs_segs = abs_target.segments().expect("absolute path");
+        assert!(matches!(abs_segs.first(), Some(Seg::Root)));
+        assert!(abs_segs.iter().filter(|s| matches!(s, Seg::Child(_))).count() > down.len());
+        let rel_target = Target::new(rel);
+        let rel_segs = rel_target.segments().expect("relative path");
+        assert!(rel_segs.iter().all(|s| matches!(s, Seg::Child(_))));
+        assert!(instance_path(&[], &[], false).is_empty());
     }
 
     #[test]

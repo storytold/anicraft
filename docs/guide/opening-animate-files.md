@@ -64,7 +64,7 @@ objects and groups stay objects.
 ## Scripts
 
 Every frame script comes across as it was written, in the language the file's publish settings
-name (usually ActionScript 3.0). Open them in the Actions panel's Script view (**F9**).
+name (usually ActionScript 3.0). Open them in the Actions panel (**F9**): choose a keyframe in its Scripts tree.
 
 * Scripts in the ActionScript 3.0 subset AniCraft runs (timeline control, buttons, variables,
   `if` and loops, functions, keyboard and enter-frame listeners, text fields) **play in Test
@@ -111,7 +111,7 @@ These come across, but look a little different from Animate, and the report coun
 * **Rare forms of Animate's own media storage.** Animate often keeps a library image or sound
   only in its own data format. Lossless bitmaps and uncompressed 16-bit sounds in that format
   come across, like media kept as PNG, JPEG, WAV, Ogg or MP3. Forms not yet seen in real files
-  (other pixel formats, uncompressed or JPEG-backed bitmaps, compressed or 8-bit sounds) are
+  (other pixel formats, uncompressed or JPEG-backed bitmaps, compressed sounds) are
   listed by name, with why, instead of guessed at. AniCraft opens up to 256 million pixels of
   images from one file, whatever their format; bitmaps beyond it are named in the report.
 * Sounds in formats AniCraft doesn't decode (AIFF, compressed WAV such as ADPCM, FLAC, AAC);

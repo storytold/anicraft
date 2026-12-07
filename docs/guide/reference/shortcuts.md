@@ -75,6 +75,10 @@ This page is generated from the editor's shortcut map, so it always matches the 
 | Paste in Place | Ctrl+Shift+V | ⇧⌘V |
 | Edit Symbols | Ctrl+E | ⌘E |
 | Find and Replace | Ctrl+F | ⌘F |
+| Indent Lines | Ctrl+\] | ⌘\] |
+| Outdent Lines | Ctrl+\[ | ⌘\[ |
+| Toggle Comment | Ctrl+/ | ⌘/ |
+| Duplicate Line | Ctrl+Alt+D | ⌥⌘D |
 
 ## View
 
@@ -90,6 +94,8 @@ This page is generated from the editor's shortcut map, so it always matches the 
 | Guides › Lock Guides | Ctrl+Alt+; | ⌥⌘; |
 | Guides › Snap to Guides | Ctrl+Shift+; | ⇧⌘; |
 | Guides › Edit Guides… | Ctrl+Alt+Shift+G | ⌥⇧⌘G |
+| Pin Script | Ctrl+Shift+= | ⇧⌘= |
+| Unpin Script | Ctrl+Shift+- | ⇧⌘- |
 | Fit Stage in Window | Ctrl+2 | ⌘2 |
 | Onion Skin On / Off | Alt+Shift+O | ⌥⇧O |
 | Select All Frames | Ctrl+Alt+A | ⌥⌘A |

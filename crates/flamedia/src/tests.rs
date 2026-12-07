@@ -167,12 +167,12 @@ fn unobserved_variants_are_refused_not_guessed() {
 
 #[test]
 fn xfl_sound_formats_read() {
-    assert_eq!(SoundFormat::from_xfl("44kHz 16bit Stereo"), Ok(SoundFormat { rate: 44_100, channels: 2 }));
-    assert_eq!(SoundFormat::from_xfl("44kHz 16bit Mono"), Ok(SoundFormat { rate: 44_100, channels: 1 }));
-    assert_eq!(SoundFormat::from_xfl(" 22kHz  16bit mono "), Ok(SoundFormat { rate: 22_050, channels: 1 }));
-    assert_eq!(SoundFormat::from_xfl("11kHz 16bit Stereo"), Ok(SoundFormat { rate: 11_025, channels: 2 }));
-    assert_eq!(SoundFormat::from_xfl("5kHz 16bit Mono"), Ok(SoundFormat { rate: 5_512, channels: 1 }));
-    assert_eq!(SoundFormat::from_xfl("44kHz 8bit Stereo"), Err(DatError::Unsupported("8-bit sound data".into())));
+    assert_eq!(SoundFormat::from_xfl("44kHz 16bit Stereo"), Ok(SoundFormat { rate: 44_100, channels: 2, bits: 16 }));
+    assert_eq!(SoundFormat::from_xfl("44kHz 16bit Mono"), Ok(SoundFormat { rate: 44_100, channels: 1, bits: 16 }));
+    assert_eq!(SoundFormat::from_xfl(" 22kHz  16bit mono "), Ok(SoundFormat { rate: 22_050, channels: 1, bits: 16 }));
+    assert_eq!(SoundFormat::from_xfl("11kHz 16bit Stereo"), Ok(SoundFormat { rate: 11_025, channels: 2, bits: 16 }));
+    assert_eq!(SoundFormat::from_xfl("5kHz 16bit Mono"), Ok(SoundFormat { rate: 5_512, channels: 1, bits: 16 }));
+    assert_eq!(SoundFormat::from_xfl("44kHz 8bit Stereo"), Ok(SoundFormat { rate: 44_100, channels: 2, bits: 8 }));
     for bad in ["", "44kHz", "44kHz 16bit", "96kHz 16bit Stereo", "44kHz 24bit Stereo", "44kHz 16bit Quad", "44kHz 16bit Stereo extra", "44 16bit Stereo"] {
         assert!(matches!(SoundFormat::from_xfl(bad), Err(DatError::Unsupported(_))), "{bad:?}");
     }
@@ -180,11 +180,11 @@ fn xfl_sound_formats_read() {
 
 #[test]
 fn legacy_sound_format_bytes_read() {
-    assert_eq!(SoundFormat::from_legacy(0x0f), Ok(SoundFormat { rate: 44_100, channels: 2 }));
-    assert_eq!(SoundFormat::from_legacy(0x0e), Ok(SoundFormat { rate: 44_100, channels: 1 }));
-    assert_eq!(SoundFormat::from_legacy(0x0a), Ok(SoundFormat { rate: 22_050, channels: 1 }));
-    assert_eq!(SoundFormat::from_legacy(0x03), Ok(SoundFormat { rate: 5_512, channels: 2 }));
-    assert_eq!(SoundFormat::from_legacy(0x0d), Err(DatError::Unsupported("8-bit sound data".into())));
+    assert_eq!(SoundFormat::from_legacy(0x0f), Ok(SoundFormat { rate: 44_100, channels: 2, bits: 16 }));
+    assert_eq!(SoundFormat::from_legacy(0x0e), Ok(SoundFormat { rate: 44_100, channels: 1, bits: 16 }));
+    assert_eq!(SoundFormat::from_legacy(0x0a), Ok(SoundFormat { rate: 22_050, channels: 1, bits: 16 }));
+    assert_eq!(SoundFormat::from_legacy(0x03), Ok(SoundFormat { rate: 5_512, channels: 2, bits: 16 }));
+    assert_eq!(SoundFormat::from_legacy(0x0d), Ok(SoundFormat { rate: 44_100, channels: 2, bits: 8 }));
     assert!(matches!(SoundFormat::from_legacy(0x2f), Err(DatError::Unsupported(s)) if s.contains("codec 2")));
 }
 
@@ -194,11 +194,11 @@ fn pcm(samples: &[i16]) -> Vec<u8> {
 
 #[test]
 fn a_sound_is_checked_and_becomes_a_lossless_wav() {
-    let stereo = SoundFormat { rate: 44_100, channels: 2 };
+    let stereo = SoundFormat { rate: 44_100, channels: 2, bits: 16 };
     let data = pcm(&[0, 1, -1, 32_767, -32_768, 3468]);
     let s = decode_sound(&data, stereo, Some(3)).unwrap();
     assert_eq!(s.frames, 3);
-    assert_eq!(s.samples().collect::<Vec<_>>(), [0, 1, -1, 32_767, -32_768, 3468]);
+    assert_eq!(s.samples(), [0, 1, -1, 32_767, -32_768, 3468]);
     let wav = s.to_wav().unwrap();
     assert_eq!(&wav[..4], b"RIFF");
     assert_eq!(&wav[8..16], b"WAVEfmt ");
@@ -210,19 +210,27 @@ fn a_sound_is_checked_and_becomes_a_lossless_wav() {
     assert_eq!(u32::from_le_bytes(wav[40..44].try_into().unwrap()), 12);
     assert_eq!(&wav[44..], &data[..]);
 
-    let mono = SoundFormat { rate: 44_100, channels: 1 };
+    let mono = SoundFormat { rate: 44_100, channels: 1, bits: 16 };
     assert_eq!(decode_sound(&data, mono, None).unwrap().frames, 6);
+
+    // 8-bit unsigned PCM widens cleanly to 16-bit signed PCM WAV.
+    let pcm8 = SoundFormat { rate: 11_025, channels: 1, bits: 8 };
+    let s8 = decode_sound(&[0, 128, 255], pcm8, Some(3)).unwrap();
+    assert_eq!(s8.frames, 3);
+    assert_eq!(s8.samples(), [-32_768, 0, 32_512]);
+    let wav8 = s8.to_wav().unwrap();
+    assert_eq!(u32::from_le_bytes(wav8[40..44].try_into().unwrap()), 6);
 }
 
 #[test]
 fn a_sound_of_the_wrong_length_or_shape_is_refused() {
-    let stereo = SoundFormat { rate: 44_100, channels: 2 };
+    let stereo = SoundFormat { rate: 44_100, channels: 2, bits: 16 };
     let data = pcm(&[1, 2, 3, 4]);
     assert_eq!(decode_sound(&data, stereo, Some(3)), Err(DatError::LengthMismatch { expected: 12, found: 8 }));
     assert_eq!(decode_sound(&data[..7], stereo, None), Err(DatError::Damaged("the sound doesn't hold whole sample frames")));
     assert_eq!(decode_sound(&[], stereo, None), Err(DatError::Empty));
     assert_eq!(decode_sound(&[], stereo, Some(0)), Err(DatError::Empty));
-    assert!(decode_sound(&data, SoundFormat { rate: 44_100, channels: 3 }, None).is_err());
+    assert!(decode_sound(&data, SoundFormat { rate: 44_100, channels: 3, bits: 16 }, None).is_err());
     assert!(matches!(decode_sound(&data, stereo, Some(u64::MAX)), Err(DatError::LengthMismatch { .. })));
     for n in 0..data.len() {
         let _ = decode_sound(&data[..n], stereo, Some(2));

@@ -486,6 +486,15 @@ fn hostile_input_never_panics_and_ends_quickly() {
     for _ in 0..5_000 {
         let n = rng.next() as usize % 80;
         let src: String = (0..n).map(|_| rng.pick(&PIECES)).collect();
+        // The editor's colouring reads the same soup: spans meet, cover it all and sit on characters.
+        let mut at = 0;
+        for span in highlight::spans(&src) {
+            assert!(span.start == at && span.end > span.start && src.is_char_boundary(span.end), "{src:?}: {span:?}");
+            at = span.end;
+        }
+        assert_eq!(at, src.len(), "{src:?}: colouring covers every byte");
+        // Formatting token soup must never panic and must end quickly.
+        let _ = format(&src, &Options::default());
         if let Ok(c) = compile(&src) {
             compiled += 1;
             // What compiles runs, within its fuel, whatever it is.
@@ -499,7 +508,10 @@ fn hostile_input_never_panics_and_ends_quickly() {
     for _ in 0..1_000 {
         let n = rng.next() as usize % 200;
         let bytes: Vec<u8> = (0..n).map(|_| rng.next() as u8).collect();
-        let _ = compile(&String::from_utf8_lossy(&bytes));
+        let text = String::from_utf8_lossy(&bytes);
+        let _ = highlight::spans(&text);
+        let _ = compile(&text);
+        let _ = format(&text, &Options::default());
     }
     assert!(compiled > 0, "some soup should compile (empty scripts at least)");
     assert!(t0.elapsed().as_secs_f32() < 20.0, "fuzzing took {:?}", t0.elapsed());
@@ -625,3 +637,11 @@ fn scripts_set_html_text_limits_and_listen_for_changes() {
     assert!(err("this.htmlText = \"x\";").2.contains("isn't a text field"));
 }
 
+
+#[test]
+fn formatting_a_deeply_nested_script_stays_small() {
+    // 60,000 opening braces once asked for gigabytes of indentation.
+    let deep = "{".repeat(60_000);
+    let out = format(&deep, &Options::default());
+    assert!(out.len() < deep.len() * 600, "{} bytes for {} braces", out.len(), deep.len());
+}

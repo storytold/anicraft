@@ -884,6 +884,7 @@ pub(crate) struct InstSpec {
     /// (style, A mul, A add, R mul, R add, G mul, G add, B mul, B add, percent, tint RGBA)
     color: (u8, [i16; 8], i16, [u8; 4]),
     blend: u8,
+    filters: Vec<Vec<u8>>,
     flag: u8,
     persistent: Vec<(&'static str, &'static str)>,
 }
@@ -899,6 +900,7 @@ impl Default for InstSpec {
             loop_mode: 0,
             color: (0, [256, 0, 256, 0, 256, 0, 256, 0], 0, [255, 255, 255, 255]),
             blend: 1,
+            filters: Vec::new(),
             flag: 0,
             persistent: Vec::new(),
         }
@@ -1090,7 +1092,16 @@ impl Ar {
                 self.string(v);
             }
         }
-        self.out.extend_from_slice(&[0, 0, spec.blend, 0, 0]);
+        if spec.filters.is_empty() {
+            self.out.extend_from_slice(&[0, 0, spec.blend, 0, 0]);
+        } else {
+            self.out.extend_from_slice(&[0, 1]);
+            self.i32(spec.filters.len() as i32);
+            for f in &spec.filters {
+                self.out.extend_from_slice(f);
+            }
+            self.out.extend_from_slice(&[spec.blend, 0, 0]);
+        }
     }
 }
 
@@ -1628,6 +1639,17 @@ fn media_that_does_not_decode_is_reported_by_name_and_its_uses_are_counted() {
 }
 
 #[test]
+fn the_documents_script_language_is_kept_when_no_keyframe_has_a_script() {
+    // #714: the language was only stamped on frame scripts, so a file without any came in as
+    // ActionScript 3.0 and the next script typed into it was in the wrong language.
+    let bytes = write(&[("Contents", media_contents()), ("P 1 1", one_frame_stream(&rectangle_body())), ("Symbol 9", one_frame_stream(&rectangle_body()))]);
+    let (doc, _) = super::doc::import(&bytes).expect("opens");
+    let scripts = doc.timelines().flat_map(|tl| tl.layers.iter()).flat_map(|l| l.keyframes.iter()).filter(|k| k.script.as_ref().is_some_and(|s| s.source().is_some())).count();
+    assert_eq!(scripts, 0, "the file holds no frame script");
+    assert_eq!(doc.script_language, anicraft_doc::Language::ActionScript1or2, "its publish setting says ActionScript 2");
+}
+
+#[test]
 fn a_document_with_media_cut_short_or_damaged_anywhere_never_panics() {
     let page = media_page();
     let contents = media_contents();
@@ -1715,4 +1737,309 @@ fn bitmaps_past_the_pixel_budget_are_left_out_by_their_header_and_named() {
     let (doc, report) = super::doc::import_limited(&bytes, usize::MAX, usize::MAX, 1).expect("opens");
     assert!(doc.bitmaps.is_empty());
     assert_eq!(report.names.get("bitmaps past the import's pixel budget (left out)").map(Vec::len), Some(1), "{:?}", report.names);
+}
+
+#[test]
+fn multi_scene_and_large_library_media_class_references_import() {
+    let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(|c| c.to_le_bytes()).collect() };
+    let mut c = synthetic_contents();
+    // Second scene via MFC class reference (`01 80 17` + "Page 2" + label "Scene 2").
+    c.extend_from_slice(&[0x01, 0x80, 0x17, 0x06]);
+    c.extend_from_slice(&utf16("Page 2"));
+    c.extend_from_slice(&[0xFF, 0xFE, 0xFF, 0x07]);
+    c.extend_from_slice(&utf16("Scene 2"));
+    // A bitmap referenced via MFC class index >= 256 (0x8183) with Flash 8 flags (0x107) and pre-payload marker 0.
+    c.extend_from_slice(&[0x83, 0x81, 0x06, 0x07]);
+    c.extend_from_slice(&utf16("Media 2"));
+    c.extend(cstr("hero.png"));
+    c.extend(9u16.to_le_bytes());
+    c.extend(cstr("hero.png"));
+    c.extend(1_300_000_000u32.to_le_bytes());
+    c.extend(identity((0, 0), (0x5A00_0009, 0x91)));
+    c.extend(0u32.to_le_bytes());
+    c.extend(0x0107u32.to_le_bytes()); // Export for ActionScript flag
+    c.push(0);
+    for _ in 0..3 {
+        c.extend(cstr(""));
+    }
+    c.push(0);
+    c.extend(2u32.to_le_bytes());
+    for _ in 0..2 {
+        c.extend(cstr(""));
+    }
+    c.extend([0; 8]);
+    c.extend(1u32.to_le_bytes());
+    c.extend(0u32.to_le_bytes());
+    c.extend(u32::MAX.to_le_bytes());
+    c.push(0);
+    c.extend(cstr(""));
+    c.push(0);
+    c.extend(0u32.to_le_bytes()); // Flash 8 pre-payload marker = 0
+    c.extend([0x03, 0x01, 0x32, 0x01, 0, 0, 0, 0]);
+
+    // Verify `media_at` decoded the Flash 8 tail (flags 0x0107 + pre-payload marker 0) and set `kind`.
+    let (items, _) = super::library::media_items(&c, |_| true);
+    let media2 = items.iter().find(|i| i.stream == "Media 2").expect("Media 2 item found");
+    assert_eq!(media2.kind, Some(super::library::MediaKind::Bitmap), "tail must decode kind without falling back to payload sniffing");
+
+    let bitmap = bitmap_payload(2, 1, &[255, 255, 0, 0, 128, 128, 128, 128]);
+    let bytes = write(&[
+        ("Contents", c),
+        ("P 1 1", synthetic_page()),
+        ("Page 2", synthetic_page()),
+        ("Symbol 9", one_frame_stream(&rectangle_body())),
+        ("Media 2", bitmap),
+    ]);
+    let (doc, _) = super::doc::import(&bytes).expect("multi-scene + media ref imports");
+    assert_eq!(doc.scenes.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Scene 1", "Scene 2"]);
+    assert_eq!(doc.bitmaps.len(), 1);
+    assert_eq!(doc.bitmaps[0].name, "hero.png");
+}
+
+struct FilterBase {
+    enabled: bool,
+    color: [u8; 4],
+    distance: f32,
+    blur_x: f32,
+    blur_y: f32,
+    angle_deg: f32,
+    inner: bool,
+    knockout: bool,
+    quality: u32,
+    strength_pct: u32,
+    hide_object: bool,
+}
+
+impl Default for FilterBase {
+    fn default() -> Self {
+        FilterBase {
+            enabled: true,
+            color: [0, 0, 0, 255],
+            distance: 5.0,
+            blur_x: 5.0,
+            blur_y: 5.0,
+            angle_deg: 45.0,
+            inner: false,
+            knockout: false,
+            quality: 1,
+            strength_pct: 100,
+            hide_object: false,
+        }
+    }
+}
+
+fn drop_shadow_base_bytes(f: &FilterBase) -> Vec<u8> {
+    let mut b = vec![0x04, 0x01];
+    b.extend_from_slice(&u32::from(f.enabled).to_le_bytes());
+    b.extend_from_slice(&f.color);
+    b.extend_from_slice(&f.distance.to_le_bytes());
+    b.extend_from_slice(&f.blur_x.to_le_bytes());
+    b.extend_from_slice(&f.blur_y.to_le_bytes());
+    b.extend_from_slice(&f.angle_deg.to_radians().to_le_bytes());
+    b.extend_from_slice(&u32::from(f.inner).to_le_bytes());
+    b.extend_from_slice(&u32::from(f.knockout).to_le_bytes());
+    b.extend_from_slice(&f.quality.to_le_bytes());
+    b.extend_from_slice(&f.strength_pct.to_le_bytes());
+    b.extend_from_slice(&u32::from(f.hide_object).to_le_bytes());
+    b
+}
+
+fn filter_drop_shadow(f: &FilterBase) -> Vec<u8> {
+    let mut b = vec![0x00];
+    b.extend_from_slice(&drop_shadow_base_bytes(f));
+    b
+}
+
+fn filter_blur(enabled: bool, blur_x: f32, blur_y: f32, quality: u32) -> Vec<u8> {
+    let mut b = vec![0x01, 0x03];
+    b.extend_from_slice(&drop_shadow_base_bytes(&FilterBase { enabled, color: [255; 4], blur_x, blur_y, quality, ..FilterBase::default() }));
+    b
+}
+
+fn filter_glow(f: &FilterBase) -> Vec<u8> {
+    let mut b = vec![0x02, 0x03];
+    b.extend_from_slice(&drop_shadow_base_bytes(f));
+    b
+}
+
+fn filter_bevel(f: &FilterBase, highlight: [u8; 4], side: u32) -> Vec<u8> {
+    let mut b = vec![0x03, 0x03];
+    b.extend_from_slice(&drop_shadow_base_bytes(f));
+    b.extend_from_slice(&highlight);
+    b.extend_from_slice(&side.to_le_bytes());
+    b
+}
+
+fn filter_adjust_color(enabled: bool, brightness: f32, contrast: f32, saturation: f32, hue: f32) -> Vec<u8> {
+    let mut b = vec![0x06, 0x01, 0x01];
+    b.extend_from_slice(&u32::from(enabled).to_le_bytes());
+    for v in [brightness, contrast, saturation, hue] {
+        b.extend_from_slice(&v.to_le_bytes());
+    }
+    b
+}
+
+#[test]
+fn filtered_instances_decode_their_filters_blend_modes_and_button_settings() {
+    use anicraft_doc::{BlendMode, ElementKind, Filter, FilterSide, Rgba};
+
+    let filters = vec![
+        filter_drop_shadow(&FilterBase {
+            color: [0, 0, 255, 255],
+            distance: 6.0,
+            blur_x: 8.0,
+            blur_y: 4.0,
+            angle_deg: 90.0,
+            inner: true,
+            quality: 2,
+            strength_pct: 150,
+            hide_object: true,
+            ..FilterBase::default()
+        }),
+        filter_blur(false, 12.0, 6.0, 3),
+        filter_glow(&FilterBase {
+            color: [255, 0, 0, 255],
+            blur_x: 10.0,
+            blur_y: 10.0,
+            knockout: true,
+            quality: 1,
+            strength_pct: 430,
+            ..FilterBase::default()
+        }),
+        filter_bevel(
+            &FilterBase { distance: 3.0, blur_x: 5.0, blur_y: 5.0, angle_deg: 55.0, quality: 3, strength_pct: 160, ..FilterBase::default() },
+            [255, 255, 255, 255],
+            2,
+        ),
+        filter_adjust_color(true, 25.0, -40.0, 100.0, -162.0),
+    ];
+
+    let mut w = Ar::new();
+    w.page(|w| {
+        w.layer("fx", 0, None, |w| {
+            w.frame(&[], &FrameSpec { duration: 1, ..FrameSpec::default() }, |w| {
+                w.instance(&InstSpec { class: "CPicButton", blend: 8, filters, ..InstSpec::default() });
+                // Button extras right after the filtered instance's blend + 2 bytes.
+                w.out.push(0x0B);
+                w.out.extend_from_slice(&[0; 16]);
+                w.string("");
+                w.out.push(0);
+                w.string("glow_btn");
+                w.i32(0);
+            });
+        });
+    });
+
+    let bytes = write(&[("Contents", synthetic_contents()), ("P 1 1", w.out), ("Symbol 9", one_frame_stream(&rectangle_body()))]);
+    let (doc, report) = super::doc::import(&bytes).expect("imports");
+    assert!(!report.skipped.contains_key("filters and blend modes on filtered instances (left out)"), "{:?}", report.skipped);
+    assert_eq!(report.kept.get("filters"), Some(&5));
+
+    let e = &doc.scenes[0].timeline.layers[0].keyframes[0].elements[0];
+    assert_eq!(e.name, "glow_btn");
+    let ElementKind::Symbol { blend, filters, .. } = &e.kind else { panic!("expected symbol instance: {:?}", e.kind) };
+    assert_eq!(*blend, BlendMode::Add);
+    assert_eq!(filters.len(), 5);
+
+    assert!(filters[0].enabled);
+    let Filter::DropShadow { blur_x, blur_y, strength, quality, angle, distance, color, inner, knockout, hide_object } = filters[0].filter else {
+        panic!("expected DropShadow: {:?}", filters[0]);
+    };
+    assert_eq!((blur_x, blur_y, quality, distance, inner, knockout, hide_object), (8.0, 4.0, 2, 6.0, true, false, true));
+    assert!((strength - 1.5).abs() < 1e-4 && (angle - 90.0).abs() < 1e-3);
+    assert_eq!(color, Rgba::new(0.0, 0.0, 1.0, 1.0));
+
+    assert!(!filters[1].enabled);
+    assert_eq!(filters[1].filter, Filter::Blur { blur_x: 12.0, blur_y: 6.0, quality: 3 });
+
+    assert!(filters[2].enabled);
+    let Filter::Glow { blur_x, blur_y, strength, quality, color, inner, knockout } = filters[2].filter else {
+        panic!("expected Glow: {:?}", filters[2]);
+    };
+    assert_eq!((blur_x, blur_y, quality, color, inner, knockout), (10.0, 10.0, 1, Rgba::new(1.0, 0.0, 0.0, 1.0), false, true));
+    assert!((strength - 4.3).abs() < 1e-4);
+
+    assert!(filters[3].enabled);
+    let Filter::Bevel { blur_x, blur_y, strength, quality, angle, distance, shadow_color, highlight_color, side, knockout } = filters[3].filter else {
+        panic!("expected Bevel: {:?}", filters[3]);
+    };
+    assert_eq!((blur_x, blur_y, quality, distance, side, knockout), (5.0, 5.0, 3, 3.0, FilterSide::Full, false));
+    assert!((strength - 1.6).abs() < 1e-4 && (angle - 55.0).abs() < 1e-3);
+    assert_eq!((shadow_color, highlight_color), (Rgba::BLACK, Rgba::WHITE));
+
+    assert!(filters[4].enabled);
+    assert_eq!(filters[4].filter, Filter::AdjustColor { brightness: 25.0, contrast: -40.0, saturation: 100.0, hue: -162.0 });
+}
+
+#[test]
+fn unknown_filter_kinds_are_reported_and_siblings_still_place() {
+    use anicraft_doc::{BlendMode, ElementKind};
+
+    let mut w = Ar::new();
+    w.page(|w| {
+        w.layer("fx", 0, None, |w| {
+            w.frame(&[], &FrameSpec { duration: 1, ..FrameSpec::default() }, |w| {
+                // Unknown filter kind 0x04 (GradientGlow) with arbitrary body bytes.
+                w.instance(&InstSpec { blend: 3, filters: vec![vec![0x04, 0x01, 0x02, 0x03, 0x04]], ..InstSpec::default() });
+                // Next sibling instance with a known filter and Multiply blend must still decode.
+                // It is a graphic, which those versions give no filters: the list is read (so what
+                // follows it is found) and then left out and reported, not attached.
+                w.instance(&InstSpec { blend: 3, filters: vec![filter_blur(true, 4.0, 4.0, 1)], ..InstSpec::default() });
+            });
+        });
+    });
+
+    let bytes = write(&[("Contents", synthetic_contents()), ("P 1 1", w.out), ("Symbol 9", one_frame_stream(&rectangle_body()))]);
+    let (doc, report) = super::doc::import(&bytes).expect("imports");
+    assert_eq!(report.skipped.get("filters and blend modes on filtered instances (left out)"), Some(&1), "{:?}", report.skipped);
+
+    let els = &doc.scenes[0].timeline.layers[0].keyframes[0].elements;
+    assert_eq!(els.len(), 2, "both instances placed");
+    let ElementKind::Symbol { filters: f0, .. } = &els[0].kind else { panic!("symbol 0") };
+    assert!(f0.is_empty());
+    let ElementKind::Symbol { blend: b1, filters: f1, .. } = &els[1].kind else { panic!("symbol 1") };
+    assert_eq!(*b1, BlendMode::Multiply);
+    assert!(f1.is_empty(), "a graphic instance takes no filters: {f1:?}");
+    assert_eq!(report.skipped.get("filters on graphic instances (left out)"), Some(&1), "{:?}", report.skipped);
+}
+
+#[test]
+fn truncated_or_hostile_filter_payloads_never_panic() {
+    let mut w = Ar::new();
+    w.page(|w| {
+        w.layer("fx", 0, None, |w| {
+            w.frame(&[], &FrameSpec { duration: 1, ..FrameSpec::default() }, |w| {
+                w.instance(&InstSpec {
+                    blend: 4,
+                    filters: vec![
+                        filter_drop_shadow(&FilterBase { distance: 4.0, ..FilterBase::default() }),
+                        filter_adjust_color(true, 10.0, 20.0, 30.0, 40.0),
+                    ],
+                    ..InstSpec::default()
+                });
+            });
+        });
+    });
+    let page = w.out;
+    for cut in 0..page.len() {
+        let bytes = write(&[("Contents", synthetic_contents()), ("P 1 1", page[..cut].to_vec()), ("Symbol 9", one_frame_stream(&rectangle_body()))]);
+        assert!(super::doc::import(&bytes).is_ok(), "cut at {cut}");
+    }
+
+    // Hostile count (0xFFFF_FFFF) must be refused cleanly without allocating.
+    let mut hostile = Ar::new();
+    hostile.page(|w| {
+        w.layer("fx", 0, None, |w| {
+            w.frame(&[], &FrameSpec { duration: 1, ..FrameSpec::default() }, |w| {
+                w.instance(&InstSpec { filters: vec![vec![0xFF; 4]], ..InstSpec::default() });
+            });
+        });
+    });
+    // Overwrite the filter count u32 (1) right before the 0xFF bytes with u32::MAX.
+    if let Some(pos) = hostile.out.windows(8).position(|win| win == [1, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0xFF]) {
+        hostile.out[pos..pos + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    }
+    let bytes = write(&[("Contents", synthetic_contents()), ("P 1 1", hostile.out), ("Symbol 9", one_frame_stream(&rectangle_body()))]);
+    let (_, report) = super::doc::import(&bytes).expect("hostile count handled cleanly");
+    assert_eq!(report.skipped.get("filters and blend modes on filtered instances (left out)"), Some(&1), "{:?}", report.skipped);
 }

@@ -67,6 +67,7 @@ pub enum Dialog {
     PublishSettings,
     PublishProgress,
     FindReplace,
+    ScriptFind,
     BrushLibrary,
     ConvertSymbol,
     NewSymbol,
@@ -91,10 +92,11 @@ pub enum Dialog {
     ManageSavedCommands,
     Palette,
     CloseUnsaved,
+    InsertInstancePath,
 }
 
 impl Dialog {
-    pub const ALL: [Dialog; 32] = [
+    pub const ALL: [Dialog; 34] = [
         Dialog::Preferences,
         Dialog::Shortcuts,
         Dialog::Licenses,
@@ -103,6 +105,7 @@ impl Dialog {
         Dialog::PublishSettings,
         Dialog::PublishProgress,
         Dialog::FindReplace,
+        Dialog::ScriptFind,
         Dialog::BrushLibrary,
         Dialog::ConvertSymbol,
         Dialog::NewSymbol,
@@ -127,6 +130,7 @@ impl Dialog {
         Dialog::ManageSavedCommands,
         Dialog::Palette,
         Dialog::CloseUnsaved,
+        Dialog::InsertInstancePath,
     ];
 
     /// The id its window is drawn under (`egui::Window::id`), for the ones that are windows.
@@ -140,6 +144,7 @@ impl Dialog {
             Dialog::PublishSettings => "publish_settings",
             Dialog::PublishProgress => "publish_progress",
             Dialog::FindReplace => "find_replace",
+            Dialog::ScriptFind => "script_find",
             Dialog::BrushLibrary => "brush_library",
             Dialog::ConvertSymbol => "convert_symbol",
             Dialog::NewSymbol => "new_symbol",
@@ -158,6 +163,7 @@ impl Dialog {
             Dialog::ManageWorkspaces => "manage_workspaces",
             Dialog::SaveAsCommand => "save_as_command",
             Dialog::ManageSavedCommands => "manage_saved_commands",
+            Dialog::InsertInstancePath => "insert_instance_path",
             Dialog::Updates | Dialog::PluginSettings | Dialog::AudioKeys | Dialog::LipSync | Dialog::Palette | Dialog::CloseUnsaved => return None,
         })
     }
@@ -173,6 +179,7 @@ impl Dialog {
             Dialog::PublishSettings => "exporting-and-publish.md#publish-settings",
             Dialog::PublishProgress => "exporting-and-publish.md#publish",
             Dialog::FindReplace => "workspace.md#find-and-replace",
+            Dialog::ScriptFind => "interactivity.md#finding-text-in-every-script",
             Dialog::BrushLibrary => "drawing.md#the-brush",
             Dialog::ConvertSymbol | Dialog::NewSymbol => "symbols-and-library.md#making-a-symbol",
             Dialog::ShapeEdges => "drawing.md#lines-to-fills-expanding-and-softening-fills",
@@ -195,6 +202,7 @@ impl Dialog {
             Dialog::ManageSavedCommands => "saved-commands.md#managing-saved-commands",
             Dialog::Palette => "workspace.md#the-command-palette",
             Dialog::CloseUnsaved => "getting-started.md#save-your-work",
+            Dialog::InsertInstancePath => "interactivity.md#insert-an-instance-path",
         }
     }
 }

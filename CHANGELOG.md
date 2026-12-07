@@ -2,6 +2,44 @@
 
 ## Unreleased
 
+* **The Actions panel is a script editor** (M8, ADR 0143, ADR 0144; backlog P-062). An outside
+  series by rcoenen, merged as a batch with fixes on top.
+  * **The panel is the script tree and the code** (#751, #742; rcoenen): every keyframe that
+    holds a script, an action list or a plug-in entry is in a tree on the left (scenes, then
+    symbols; arrows, Enter and Alt+F9 from the keyboard), and the code fills the rest, with a
+    location label and a line and column readout. A button's or movie clip's events are now in
+    Properties when the instance is selected, and a keyframe's no-code action list or plug-in
+    entry in **Properties › Frame actions**.
+  * **Syntax colouring** in every theme (#741; rcoenen).
+  * **The script language belongs to the document** (#717; rcoenen; Fixes #714): one of
+    ActionScript 3.0 or ActionScript 1.0 & 2.0 for every script, set in Properties › Document or
+    Publish Settings (`script.set_language`). Files from before open as they did.
+  * **Typing aids** (#773; rcoenen): brackets and quotes close, Return keeps the indent, Tab and
+    Shift+Tab indent and outdent; **Edit › Indent Lines**, **Outdent Lines**, **Toggle Comment**
+    and **Duplicate Line** (`script.indent`, `script.outdent`, `script.toggle_comment`,
+    `script.duplicate_line`). They act on the script the panel shows, and say so when none is.
+  * **Find and replace** in the open script, with match case, whole word and regular
+    expressions (#779; rcoenen; `script.find_in`, `script.find_next`, `script.find_prev`,
+    `script.replace_in`), and across every frame script (#774; rcoenen; **Edit › Find in
+    Scripts**, `script.find`, `script.replace_all`, one undo step). Finding costs one pass over
+    each script and stops at 100,000 matches, saying there are more.
+  * **Pinned scripts** (#780; rcoenen): Pin keeps a script open in a tab of its own while the
+    timeline's selection moves (`script.pin`, `script.unpin`, `script.unpin_all`). A pin whose
+    keyframe is cleared says so; it never shows the script of the keyframe before it.
+  * **Insert Instance Path** (#775; rcoenen): the named movie clips and buttons a script can
+    reach, as a relative or absolute path at the caret (`script.insert_instance_path`).
+  * **Format a script** (#740; rcoenen; `script.format`, no button yet): block indentation,
+    spacing and one statement per line. A script is rewritten only when the result compiles to
+    the same program; otherwise it is left as it was, and the command says so.
+  * **Actions** (F9) in a frame's right-click menu (#715; rcoenen).
+
+* **Legacy `.fla` files, more of them** (backlog P-039; rcoenen). Multi-scene files and large
+  libraries open with every scene and their bitmaps and sounds (#697). Flash 8 filters (drop
+  shadow, blur, glow, bevel, adjust colour) and blend modes on movie clip and button instances
+  and on text come in with the file, on the instance (#699); gradient glow and gradient bevel
+  are still reported as left out. The import summary names fonts that aren't on this computer
+  (#700). 8-bit PCM sounds in `.fla` and `.xfl` files play (#701).
+
 * **Opening Lottie animations** (backlog P-062, ADR 0146; a user request). **File › Open…**
   opens a Lottie `.json` or dotLottie `.lottie` file as a new, unsaved document (`file.open`):
   layers in their order with their names and the frames they show, shapes with their fills,

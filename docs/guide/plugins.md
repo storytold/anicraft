@@ -169,9 +169,10 @@ scale. It never changes the document, so the stage and every export stay as you 
 To use one:
 
 1. Install it as above.
-2. Select a keyframe and open the Actions panel (**Window › Actions**, **F9**).
-3. Set **Type** to **Plug-in**, choose the plug-in, and pick its **Entry** point if it has
-   several.
+2. Select a keyframe and find **Properties › Frame actions**.
+3. Set **Runs** to **Plug-in entry** (offered once a frame-script plug-in is installed), choose
+   the plug-in, and pick its **Entry** point if it has several. Setting **Runs** to **Code**
+   goes back to a script.
 4. Test the movie with **Control › Test Movie** (**Ctrl+Enter**). Messages from the script appear
    in the Output panel.
 

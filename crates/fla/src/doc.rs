@@ -14,11 +14,11 @@
 //! classic and shape tweens with their eases and hints, frame sounds with their sync, repeats
 //! and envelope, frame scripts kept as written (never run here), instance handlers reported.
 //!
-//! What isn't decoded yet — a movie clip's component settings, filters, bitmap fills — is left
-//! out and counted in the report; a timeline that doesn't decode at all falls back to the
+//! What isn't decoded yet — a movie clip's component settings, gradient filters, bitmap fills —
+//! is left out and counted in the report; a timeline that doesn't decode at all falls back to the
 //! structure-only reading (layer names, a symbol's first shape).
 
-use crate::archive::{self, Graph, InstanceClass, Node};
+use crate::archive::{self, FilterKindRec, FilterRec, Graph, InstanceClass, Node};
 use crate::cfb::Compound;
 use crate::library::{self, ItemId, MediaKind};
 use crate::shape;
@@ -26,9 +26,9 @@ use crate::report::{ImportError, Report};
 use crate::text::Faces;
 use anicraft_doc::ColorTransform;
 use anicraft_doc::{
-    Bitmap, BitmapId, BlendMode, ColorEffect, CustomEase, Document, EaseGroup, Easing, Element, ElementId, ElementKind, EnvelopePoint, FrameScript, FrameSound, Keyframe,
-    Language, Layer, LayerId, LayerKind, LibraryEntry, LibraryItem as DocItem, LoopMode, Paint, Rgba, Scene, Shape, ShapeHint, Sound, SoundEffect, SoundId, SoundSync, SourceScript,
-    Stage, Symbol, SymbolId, SymbolKind, Timeline, Tween, TweenKind,
+    Bitmap, BitmapId, BlendMode, ColorEffect, CustomEase, Document, EaseGroup, Easing, Element, ElementId, ElementKind, EnvelopePoint, Filter, FilterEntry, FilterSide,
+    FrameScript, FrameSound, Keyframe, Language, Layer, LayerId, LayerKind, LibraryEntry, LibraryItem as DocItem, LoopMode, Paint, Rgba, Scene, Shape, ShapeHint, Sound,
+    SoundEffect, SoundId, SoundSync, SourceScript, Stage, Symbol, SymbolId, SymbolKind, Timeline, Tween, TweenKind,
 };
 use anicraft_geom::{FillRule, Path, Vec2};
 use anicraft_text::Fonts;
@@ -184,6 +184,7 @@ pub(crate) fn import_limited(data: &[u8], max_converted: usize, max_edges: usize
         // As the XFL importer: ActionScript 3.0 unless the file says otherwise.
         _ => Language::ActionScript3,
     };
+    doc.script_language = language;
     let mut streams_left = (data.len() as u64).saturating_mul(2);
     let (bitmaps, sounds) = media(&file, &contents, &folders, &mut doc, &mut report, &mut streams_left, max_pixels);
     // Symbols first, so instances can refer to any of them.
@@ -663,9 +664,10 @@ fn element(graph: &Graph, n: usize, ctx: &mut Ctx, out: &mut Vec<Arc<Element>>, 
             }
         }
         Some(Node::Text(t)) => {
-            // Charged by its characters as well: laying a text out costs by its length, and
-            // references may place one long record many times over.
-            if !spend_n(ctx, t.runs.iter().map(|r| r.text.len()).sum()) {
+            // Charged by its characters and filters as well: laying a text out and converting
+            // its filter list cost by their lengths, and references may place one record many times.
+            let cost = t.runs.iter().map(|r| r.text.len()).sum::<usize>().saturating_add(t.filters.len());
+            if !spend_n(ctx, cost) {
                 return;
             }
             let id = ElementId(ctx.doc.alloc_id());
@@ -814,7 +816,7 @@ fn instance(inst: &archive::InstanceRec, ctx: &mut Ctx) -> Option<Element> {
         14 => BlendMode::HardLight,
         _ => BlendMode::Normal,
     };
-    if inst.filters != 0 {
+    if inst.filters_skipped {
         ctx.report.skip("filters and blend modes on filtered instances (left out)");
     } else if inst.extras_skipped {
         ctx.report.skip(match inst.class {
@@ -823,6 +825,21 @@ fn instance(inst: &archive::InstanceRec, ctx: &mut Ctx) -> Option<Element> {
         });
     } else if inst.track_as_menu {
         ctx.report.skip("button track-as-menu settings (left out)");
+    }
+    // Flash 8 to CS4 put filters on movie clips, buttons and text only, and so does our model
+    // (the filter commands list and remove them there): a list on a graphic instance is left
+    // out and said, not attached where nothing could show or remove it.
+    let on_graphic = inst.class == InstanceClass::Graphic && !inst.filters.is_empty();
+    if on_graphic {
+        ctx.report.skip("filters on graphic instances (left out)");
+    }
+    let filters: Vec<FilterEntry> = if on_graphic || (!inst.filters.is_empty() && !spend_n(ctx, inst.filters.len())) {
+        Vec::new()
+    } else {
+        inst.filters.iter().map(filter_entry).collect()
+    };
+    for _ in &filters {
+        ctx.report.keep("filters");
     }
     // Older documents put handlers (`on (release) { … }`) on instances; only frame scripts
     // have a place yet (as in the XFL importer).
@@ -839,7 +856,7 @@ fn instance(inst: &archive::InstanceRec, ctx: &mut Ctx) -> Option<Element> {
         name: String::new(),
         transform: m,
         color: color_effect(&inst.color),
-        kind: ElementKind::Symbol { symbol, loop_mode, first_frame: u32::from(inst.first_frame).min(MAX_FRAME), blend, filters: Vec::new(), events: Vec::new(), pivot },
+        kind: ElementKind::Symbol { symbol, loop_mode, first_frame: u32::from(inst.first_frame).min(MAX_FRAME), blend, filters, events: Vec::new(), pivot },
     };
     let name = inst.name.trim();
     if !name.is_empty() {
@@ -851,6 +868,56 @@ fn instance(inst: &archive::InstanceRec, ctx: &mut Ctx) -> Option<Element> {
     }
     ctx.report.keep("symbol instances");
     Some(e)
+}
+
+/// Maps one decoded Flash 8–CS4 filter record into the document model, sanitised to finite,
+/// in-range values (as the XFL importer does).
+pub(crate) fn filter_entry(rec: &FilterRec) -> FilterEntry {
+    let rgba = |[r, g, b, a]: [u8; 4]| Rgba::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0);
+    let quality = |q: u32| q.min(u32::from(u8::MAX)) as u8;
+    let strength = |s: u32| s as f32 / 100.0;
+    let filter = match rec.kind {
+        FilterKindRec::DropShadow { color, distance, blur_x, blur_y, angle, inner, knockout, quality: q, strength: s, hide_object } => Filter::DropShadow {
+            blur_x,
+            blur_y,
+            strength: strength(s),
+            quality: quality(q),
+            angle: angle.to_degrees(),
+            distance,
+            color: rgba(color),
+            inner,
+            knockout,
+            hide_object,
+        },
+        FilterKindRec::Blur { blur_x, blur_y, quality: q } => Filter::Blur { blur_x, blur_y, quality: quality(q) },
+        FilterKindRec::Glow { color, blur_x, blur_y, inner, knockout, quality: q, strength: s } => Filter::Glow {
+            blur_x,
+            blur_y,
+            strength: strength(s),
+            quality: quality(q),
+            color: rgba(color),
+            inner,
+            knockout,
+        },
+        FilterKindRec::Bevel { shadow_color, highlight_color, distance, blur_x, blur_y, angle, knockout, quality: q, strength: s, side } => Filter::Bevel {
+            blur_x,
+            blur_y,
+            strength: strength(s),
+            quality: quality(q),
+            angle: angle.to_degrees(),
+            distance,
+            shadow_color: rgba(shadow_color),
+            highlight_color: rgba(highlight_color),
+            side: match side {
+                1 => FilterSide::Outer,
+                2 => FilterSide::Full,
+                _ => FilterSide::Inner,
+            },
+            knockout,
+        },
+        FilterKindRec::AdjustColor { brightness, contrast, saturation, hue } => Filter::AdjustColor { brightness, contrast, saturation, hue },
+    };
+    FilterEntry { filter: filter.sanitized(), enabled: rec.enabled }
 }
 
 /// An instance's colour effect by its style, as the XFL importer reads Animate's.
@@ -1001,6 +1068,29 @@ fn pages(contents: &[u8]) -> Result<Vec<Page>, ImportError> {
         out.push(Page { stream, label });
         // On from where the label ends as stored (its UTF-16 units, not its UTF-8 length).
         from = name_end + after_name + end;
+    }
+    // Subsequent scenes in a multi-scene legacy .fla reference the CDocumentPage class by its
+    // MFC class tag (`01 80 17` + stream name `"Page <n>"` / `"P <n> …"` + `ff fe ff` label).
+    if !out.is_empty() {
+        let mut seen: std::collections::HashSet<String> = out.iter().map(|p| p.stream.clone()).collect();
+        let mut i = from;
+        while i + STREAM_NAME_PREFIX.len() + 2 <= contents.len() {
+            if contents.get(i..i + 2) == Some(&STREAM_NAME_PREFIX[..])
+                && contents.get(i + 2) == Some(&0x17)
+                && let Some((stream, after)) = marked_string(contents, i + 2, 0x17)
+                && (stream.starts_with("Page ") || stream.starts_with("P "))
+                && !seen.contains(&stream)
+            {
+                let to = (after + 64).min(contents.len());
+                if let Some((label, end)) = (after..to).find_map(|j| after_marker(contents, j)) {
+                    seen.insert(stream.clone());
+                    out.push(Page { stream, label });
+                    i = end;
+                    continue;
+                }
+            }
+            i += 1;
+        }
     }
     Ok(out)
 }

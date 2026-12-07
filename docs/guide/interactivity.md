@@ -34,17 +34,30 @@ without a name. Dynamic and input text fields take an instance name too (see
 Open it with **Window › Actions** (**F9**). It floats beside your work and edits live: every
 change is one undo step. Keyframes with actions or a script show a small "a" on the timeline.
 
-It has two tabs: **Frame**, for what a keyframe does, and the instance tab, for what the
-selected button or movie clip does on events.
+The panel is the **Scripts** tree on the left and the keyframe's code on the right: a short
+location label (layer and frame, as `Actions:1`, with the scene when the movie has several, or
+the symbol you are inside), a toolbar row, the code filling the rest of the panel, and a line and
+column readout under it. What it shows follows the timeline and the tree: click a keyframe on the
+timeline, or a row in the tree. There are no pickers to choose a timeline or a keyframe, and the
+script language isn't set here: it is the document's, changed in **Properties › Document** or
+in **Publish Settings**. In a narrow panel the tree sits above the code.
 
-### Actions on a keyframe
+What a button or movie clip does on events is in **Properties**, not in this panel (see
+[Events on a button or movie clip](#events-on-a-button-or-movie-clip)).
+
+### Actions on a keyframe, without code
 
 1. Click the frame on the timeline. It needs a keyframe: press **F7** for a blank keyframe or
    **F6** for a keyframe if there isn't one. Many people keep actions on a layer of their own
-   called "Actions".
-2. Open the **Frame** tab. The **Timeline** menu says whose frames you are editing: the scene's
-   main timeline, or any movie clip in the Library.
-3. Leave **Type** on **Actions** and press **Add action**.
+   called "Actions". Scripts, action lists and plug-in entries on any keyframe of the document
+   are in the tree; to edit frames of a movie clip, enter it (double-click it, or choose its
+   row in the tree).
+2. In **Properties › Frame actions**, set **Runs** to **Action list**. The list editor opens
+   there; the Actions panel shows what the keyframe runs, read-only, where the code would be.
+   (**Plug-in entry** is offered too when a frame-script plug-in is installed; see
+   [Plug-ins](plugins.md).)
+3. Press **Add action**. Set **Runs** back to **Code** to write a script instead: the list is
+   removed. Both switches are one undo step.
 4. Pick the action and fill in its settings. Targets, frames, labels and scenes come from menus
    built from your document, so you rarely type anything.
 
@@ -70,8 +83,8 @@ panel says so.
 ### Events on a button or movie clip
 
 1. Select one button or movie clip instance on the stage. (A graphic can't have events; change
-   its symbol's **Type** in Properties first.)
-2. Open the instance tab in the Actions panel, or press **Actions…** in Properties.
+   its symbol's **Type** in Properties first.) An input text field has one event, **On change**.
+2. In **Properties**, open the **Events** section.
 3. Press **Add event** and choose one:
 
 | Event | When it fires |
@@ -133,9 +146,59 @@ window, it floats inside the editor and says why.
 
 ## Frame scripts in ActionScript 3.0
 
-Animate documents often carry ActionScript on their frames, and you can write your own. In the
-Actions panel's **Frame** tab, set **Type** to **Script**. The script view has line numbers, a
-**Language** menu and edits live; a burst of typing undoes in one step.
+Animate documents often carry ActionScript on their frames, and you can write your own. Select
+a keyframe and type in the Actions panel: an empty keyframe shows the editor, and the first line
+you type keeps the script. The editor has line numbers and colours the code, and edits live; a
+burst of typing undoes in one step. Typing `(` `[` `{` or a quote inserts the closing character
+after the caret, and typing that closer again moves past it. Return keeps the line's indent;
+between `{` and `}` it opens an indented line and leaves the closing brace on the line below.
+Tab indents the selected lines, or inserts spaces when the caret is on one line, and Shift+Tab
+outdents. **Edit › Indent Lines**, **Outdent Lines**, **Toggle Comment** and **Duplicate Line**
+do the same (`script.indent`, `script.outdent`, `script.toggle_comment`, `script.duplicate_line`),
+and each of those is its own undo step. Toggle Comment puts `//` at the start of the line.
+Escape leaves the editor, so the next Tab can move to another control. Text you paste is
+inserted as it is. Under the editor, **Line 3 of 20, Col 7** says where the caret is.
+
+The script language belongs to the whole document, as in Animate: every script in it is
+ActionScript 3.0, or every one is ActionScript 1.0 & 2.0. Change it in **Properties › Document**
+or **Publish Settings** (**Script language**), not here. An imported Animate document keeps the
+language its publish settings name, even if it has no scripts yet, and scripts pasted from
+another document take this document's language.
+
+Beside the editor, the **Scripts** tree lists every keyframe in the document that holds a script,
+an action list or a plug-in entry (a row says which when it isn't code):
+each scene in order, then a **Symbols** group with a sub-group for each symbol that has scripts,
+whether or not it is placed on a stage. A row reads layer, frame number and the frame's label if it
+has one; layers run top of the stack first, then frames ascending. Rows appear and go as you type or
+clear scripts and as you rename layers, labels and scenes. Choose a row, by click or with **Enter**,
+to open that scene or enter that symbol, move the playhead, select the frame and show the script
+in the editor. The highlighted row follows the timeline when you move by other means. With the
+keyboard, **Tab** enters the tree on one row; **Up** and **Down** move between rows, **Left** and
+**Right** fold and unfold a group (or go to the group, or into it), **Enter** shows the script and
+moves into the editor, and **Alt+F9** moves the keyboard between the tree and the editor. In a narrow panel the tree
+sits above the editor. The same places are listed by `script.list` and reached by `find.goto`
+from the CLI and MCP.
+
+### Insert an instance path
+
+Above the code, **Insert Instance Path** opens a window of the named movie clips and buttons this timeline can reach, including instances nested inside a named movie clip. **Relative** is a path from this timeline, such as `ball_mc.wheel_mc`. **Absolute** starts at the main timeline, such as `root.ball_mc.wheel_mc`. Click a row, or press **Enter**, and that path is written at the caret. A selection is replaced. It is one undo step. The arrow keys move through the list, and **Esc** closes the window and returns to the editor. On a keyframe that has no script yet, inserting a path keeps one, the same as typing the first line. `script.insert_instance_path` lists the same tree for scripts and assistants; writing the text is `script.set`.
+
+### Keeping scripts open
+
+Above the editor, the first tab, **Following frame**, always shows the script at the timeline's
+selection. Press **Pin** (**Ctrl+Shift+=**) to keep the current script open: it gets a tab of its
+own, named with the scene or symbol, layer and frame it lives in, and it stays on that keyframe
+while you move the playhead, pick another layer, or enter and leave a symbol. Pin several to work
+between them; pinning a script that is already pinned brings its tab forward instead of adding a
+second one. Each tab keeps its own caret and scroll, so going back to a tab puts you where you
+were typing.
+
+Press **Unpin** on a tab, or **Pin** while its tab is in front, to close it; **Unpin All** closes
+every pinned tab (**Ctrl+Shift+-** unpins the one in front). Edits in a pinned tab save to that
+tab's keyframe, not to the frame selected on the timeline. If a pinned script's keyframe, layer,
+scene or symbol is deleted, the tab says so and can be closed; if the keyframe is changed to an
+action list or a plug-in entry, the tab shows what it runs instead of code. Pinning is view state:
+it is not saved in the document and is not an undo step.
 
 ```actionscript
 stop();
@@ -153,6 +216,45 @@ function onPlay(e:MouseEvent):void {
 Above the code, the panel says either **Runs in Test Movie and the HTML canvas export**, or
 **Doesn't run** with each problem, its line and its column. Click a problem to put the cursor
 there; lines with problems are marked by their numbers.
+
+### Finding and replacing in the open script
+
+With the keyboard in the code, **Cmd/Ctrl+F** opens a find bar above the editor; **Edit › Find
+in Script** does the same from the menu. Type what to find: every match is highlighted in the
+code as you type, the current one is set apart, and the bar says `Match 2 of 5` (or `No
+matches`). **Next** and **Previous** move between the matches and wrap round at the ends; Enter
+in the Find field is the same as Next.
+
+**Match case**, **Whole word** and **Regular expression** narrow or widen the search. A pattern
+runs in linear time and is size-limited, so no pattern can hang the editor, and one that isn't a
+pattern is reported in the bar rather than finding nothing.
+
+**Replace mode** adds the replacement field. **Replace** changes the current match and moves on
+to the next match; **Replace All** changes every match in the script in one undo step, and the
+bar and status bar say how many changed. With a regular expression, `$1` and `${name}` put back
+a group; without one, the replacement is inserted as written. A replacement that would make the
+script pass the size limit is refused whole, and a script left blank is cleared.
+
+**Find in Scripts** in the bar opens the window that searches every script (below). **Escape**
+closes the bar and puts the keyboard back in the code.
+
+### Finding text in every script
+
+**Edit › Find in Scripts** opens a window that searches the text of every frame script in the
+document: each scene, then each symbol in the Library, whether or not the symbol is on a stage.
+Action lists and plug-in entries are not included. Type what to find and choose **Find All**.
+**Match case** and **Whole word** narrow the list. Each result names the scene or symbol, the
+layer, the frame and the line. Choose a result to open that scene or symbol, move to the
+keyframe and show the script in the Actions panel.
+
+**Replace** is the text that takes the place of each match, and it is inserted as written.
+**Replace All** changes every match in one step. The status bar says how many changed, and one
+undo puts them all back. A script that would grow past the size limit is left as it is. Leave
+**Replace** empty to delete the matches; a script that becomes blank is removed.
+
+This window does not take regular expressions, remember earlier searches, stop a long search,
+or step through matches one at a time. For text outside scripts, and for those, use
+**Edit › Find and Replace**.
 
 ### What runs
 

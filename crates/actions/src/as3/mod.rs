@@ -26,11 +26,15 @@
 //! 3.0 language reference; no Adobe code. Everything is bounded: source length, token count,
 //! nesting depth, listeners and problems here; fuel, call depth and text length when it runs.
 
+pub mod highlight;
 pub mod ir;
 mod lex;
 mod lower;
+pub mod format;
 mod parse;
 pub mod run;
+
+pub use format::{Options, format, try_format};
 
 use ir::{Function, Ty};
 use serde::{Deserialize, Serialize};
