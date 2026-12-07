@@ -163,7 +163,8 @@ Tier 1 follows the decision above. Where the build refines it:
   yet. Test Movie says how many kept scripts don't run (once, not every time one passes), and
   the HTML canvas export lists them in its report.
 * **Not in tier 1:** scripts on instances, linkage on bitmaps and sounds, a document-wide
-  default language, syntax colouring, and exporting scripts back to XFL.
+  default language, syntax colouring, and exporting scripts back to XFL. (Later: the language
+  is the document's, one for every script, in [ADR 0143](0143-the-script-language-is-the-documents.md).)
 
 ## Tier 2 as built (2026-11-10)
 
