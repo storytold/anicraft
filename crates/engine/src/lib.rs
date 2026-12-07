@@ -1376,6 +1376,7 @@ impl Session {
         let sounds: Vec<Value> = self.doc.sounds.iter().map(|x| json!({"id": x.id.0, "name": x.name, "format": x.format.label(), "rate": x.rate, "channels": x.channels, "seconds": x.seconds()})).collect();
         cut.noted(json!({
             "stage": {"width": self.doc.stage.width, "height": self.doc.stage.height, "fps": self.doc.stage.fps, "background": self.doc.stage.background.to_hex()},
+            "script_language": self.doc.script_language.key(),
             "frames": self.frame_count(),
             "frame": self.frame,
             "scene": self.scene,

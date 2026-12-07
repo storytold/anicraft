@@ -226,6 +226,7 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
         copy.id = id;
         copy.name = s.doc.unique_name(None, &sym.name);
         map.timeline_in(&mut copy.timeline, 0);
+        anicraft_doc::normalize_timeline_script_language(&mut copy.timeline, s.doc.script_language);
         ids_past(&mut max_id, &copy);
         let here = Arc::new(copy);
         s.doc.library.push(here.clone());
@@ -245,7 +246,9 @@ fn same_document(s: &mut Session, c: &Carried) {
     for sym in &c.symbols {
         if s.doc.symbol(sym.id).is_none() {
             ids_past(&mut max_id, sym);
-            s.doc.library.push(sym.clone());
+            let mut copy = (**sym).clone();
+            anicraft_doc::normalize_timeline_script_language(&mut copy.timeline, s.doc.script_language);
+            s.doc.library.push(Arc::new(copy));
         }
     }
     for b in &c.bitmaps {
