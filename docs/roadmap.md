@@ -90,7 +90,7 @@ the changelog.
 | P-035 | The HTML page and Test Movie, complete: 9-slice, bent bitmaps, stream sounds after a go-to, links that click, masks in hit tests, scaling choices, a preloader; Test Movie full screen and zoom | Publishing, interactivity | M (splits) | | player |
 | P-036 | Publish formats: an animated SVG in one file (outside PR [#9](https://github.com/storytold/anicraft/issues/9)), SVG sequence and file name patterns in Publish Settings, JPEG, a texture atlas, publish settings read from Animate files, per-sound settings; one Export Image and one Export Animation dialog with the format and its options inside, in place of a menu item a format ([#537](https://github.com/storytold/anicraft/issues/537), [#528](https://github.com/storytold/anicraft/issues/528)); a transparent GIF (left from [#536](https://github.com/storytold/anicraft/issues/536)) | Publishing | M (splits) | | engine |
 | P-037 | More formats in: AIFF, FLAC and ADPCM WAV sounds; GIF, BMP, WebP bitmaps; numbered images as frames | Import | S each | craft-libs readers | audio, doc |
-| P-038 | Vectors from the clipboard of other drawing apps ([#62](https://github.com/storytold/anicraft/issues/62)); a choice in the Import dialog to match the stage to an SVG (the command has it, [#155](https://github.com/storytold/anicraft/issues/155)); layered Photoshop files | Import | M | | engine |
+| P-038 | Vectors from the clipboard of other drawing apps ([#62](https://github.com/storytold/anicraft/issues/62)); a choice in the Import dialog to match the stage to an SVG (the command has it, [#155](https://github.com/storytold/anicraft/issues/155)); layered Photoshop files, the rest: an import dialog, text and shape layers as objects, a file dropped on the window (they import as bitmaps now, outside PR [#782](https://github.com/storytold/anicraft/issues/782)) | Import | M | | engine |
 | P-039 | Binary `.fla` files, the rest: filters, movie clip component settings, bitmap fills and sound in and out points in Flash 8 to CS4 files (they open now, [ADR 0120](adr/0120-legacy-fla-compound-binary-import.md)); Flash MX 2004 and earlier ([#289](https://github.com/storytold/anicraft/issues/289)); a fixture of our own once its maker licenses one | Import | M | files of those versions that the clean-room standard allows | xfl |
 | P-040 | The Library across documents: another open document's Library, author-time shared items, Swap Bitmap for every use, linkage and compression on bitmaps and sounds, edit a bitmap outside; a panel of the artist's saved assets across documents with search and a preview ([#526](https://github.com/storytold/anicraft/issues/526): the reference app's stock assets are a service, a "won't do" in `parity.md`) | Symbols | M | | shell |
 | P-041 | Motion you can reuse: motion presets, copy and paste motion, Sync and Snap on classic tweens, an ease library shared between documents | Tweens | M | | timeline |
@@ -110,7 +110,7 @@ the changelog.
 | P-050 | Workspace leftovers: a document tab in its own window, the last session reopened, a Transform and an Info panel, Preview Mode, frame thumbnails, undo and redo buttons on the timeline ([#369](https://github.com/storytold/anicraft/issues/369)), file information | Workspace | S each | | shell |
 | P-051 | Extending AniCraft: plug-in formats in Publish, plug-in panels and tools, saved commands that ask for values, code snippets and completion in the Actions panel, a turntable plug-in ([#514](https://github.com/storytold/anicraft/issues/514)); a guide to writing a plug-in in a language that compiles to WebAssembly, for the people asking for extensions ([#608](https://github.com/storytold/anicraft/issues/608), [#607](https://github.com/storytold/anicraft/issues/607)) | Automation | M (splits) | | engine |
 | P-052 | Speed: GPU binning inside masks and groups, an image atlas, GPU exports, one outline cache for strokes, a benchmark runner in CI | (performance) | L | measured numbers | render |
-| P-053 | Platforms: a native menu bar on macOS, one running AniCraft taking a second document, self-update for portable copies; store listings need the person | Preferences | M | | platform |
+| P-053 | Platforms: one running AniCraft taking a second document, self-update for portable copies; store listings need the person. Done: the system menu bar on macOS (outside PR [#684](https://github.com/storytold/anicraft/issues/684)) | Preferences | M | | platform |
 | P-054 | Sound and data long tail: more mouth shapes, audio driving the camera and filters, an output device choice, data bindings that survive copy and paste, cell editing | Sound, automation | S each | | audio, engine |
 | P-055 | A first full translation and a translated guide | Preferences | M | storytold/craft-i18n | docs |
 | P-059 | AniCraft on Android tablets ([#677](https://github.com/storytold/anicraft/issues/677)) | Preferences, platforms | L, ADR | a product decision for the person: touch and pen input, a store, a build we can test | platform |
@@ -142,7 +142,7 @@ with `gh pr list --state open`). The states:
 * **declined**: we won't take it, and why.
 * **held**: we can't decide yet, and what we are waiting for.
 
-As of 2026-11-24 (46 open); the rows from [#634](https://github.com/storytold/anicraft/issues/634) on were added on 2026-11-27 with the third issue batch, which did not review the other pull requests opened since:
+As of 2026-11-24 (46 open); the rows from [#634](https://github.com/storytold/anicraft/issues/634) on were added on 2026-11-27 with the third issue batch, which did not review the other pull requests opened since; the ten rows from [#684](https://github.com/storytold/anicraft/issues/684) on were added on 2026-11-30 with the platform batch:
 
 | PR | What | Id | State | What it still needs, or what happened |
 |---|---|---|---|---|
@@ -234,6 +234,16 @@ As of 2026-11-24 (46 open); the rows from [#634](https://github.com/storytold/an
 | [#627](https://github.com/storytold/anicraft/issues/627) | The Hebrew interface and right-to-left layout | P-034 | **planned** | We want it, and its bidi through `craft-text` and its logical names for screen readers are the right parts. Not ready: it puts strings into visual order before egui sees them, and only where `theme::text` is used, so about 340 tooltips, 120 plain buttons and most painted text would read backwards beside text that reads right; a button labelled through `theme::text` gets the reversed string as its accessible name; a long label loses its start, not its end, when it is cut; text fields are untouched; only form rows, section headers and the menu bar mirror. It also reformats code it does not change, and declares Hebrew to macOS before a catalog exists (storytold/craft-i18n has no `he/anicraft.tsv`). Needs: one place every drawn string passes through (or egui's own bidi, which [localisation.md](localisation.md) waits for), a right-to-left pseudo-locale so the whole window can be screenshot and checked without a catalog, a list of what mirrors and what does not (the timeline and the stage should not), and an ADR. |
 | [#660](https://github.com/storytold/anicraft/issues/660) | Arrays of a symbol (line, grid, circle, spiral) that can become timeline animation | P-061 | **held** | Beyond parity: the reference app has no array panel, so whether AniCraft gets one is a product decision for the person, as with [#445](https://github.com/storytold/anicraft/issues/445). It is also not ready by its own account: playing an ordinary filtered motion tween shows two frames at once across stage tiles, which `main` does not do, and the cause is not found. 15,800 lines in 71 files, with changes to the stage tiles, the GPU renderer, recovery and motion-tween evaluation that every document passes through; those would each need to be a PR of their own, measured, before a panel is built on them. |
 | [#619](https://github.com/storytold/anicraft/issues/619) | A suite of some twenty features in one commit | P-027 and others | **planned, in parts** | One commit of 16,000 lines in 132 files, 212 commits behind `main`, can't be reviewed or merged whole, and its features share model changes (new fields on elements, shapes, strokes, keyframes and documents) that tie them together. Taken, by hand, with the author credited: Previous and Next Keyframe ([#51](https://github.com/storytold/anicraft/issues/51)), and the Frame Picker panel and effects on a layer and a keyframe, rebuilt with what the list under this table asks for ([ADR 0141](adr/0141-effects-on-a-layer-and-a-keyframe-and-the-frame-picker.md)). Each of the rest is welcome as a PR of its own, and what each needs is in the list under this table. |
+| [#684](https://github.com/storytold/anicraft/issues/684) | On macOS the menus are in the system menu bar, with the keys Mac apps use | P-053 | **merged, fixed** | Merged with its commits ([ADR 0145](adr/0145-the-platform-batch-of-outside-pull-requests.md)). Only macOS changes: the in-window bar is built by the same code as before on Windows and Linux. It uses `muda` directly, which `main` already builds through craft-ui; moving it to craft-libs' `craft-menu` is left for when that crate works without the craft-ui runtime. Its Mac keys are kept: ⇧⌘Z is Redo there, so Remove Transform has no default key on a Mac. |
+| [#767](https://github.com/storytold/anicraft/issues/767) | On macOS the status bar moves the window | P-053 | **merged** | Merged with its commits. |
+| [#695](https://github.com/storytold/anicraft/issues/695) | The timeline header fits at the default window size with the release fonts | P-012 | **merged** | Merged as it is. |
+| [#693](https://github.com/storytold/anicraft/issues/693) | Recover from a confirmed loss of the graphics device in a fresh process | P-001 | **merged, fixed** | Merged with its commits; [ADR 0135](adr/0135-restart-after-confirmed-gpu-device-loss.md) is accepted and [ADR 0092](adr/0092-surviving-gpu-failures-and-motion-editor-filter-tracks.md) keeps the stuck surface. Checked: every unsaved tab is written and waited for before the old process ends, saved tabs reopen, and a replacement never starts another. A real driver reset has still not been seen with it. |
+| [#784](https://github.com/storytold/anicraft/issues/784) | A test that a motion path keeps the pose of a sheared symbol | P-012 | **merged, fixed** | Merged with its commit. Cut on top to what `main` does (rules 27 and 28): the checks of a file version and of fields that only [#660](https://github.com/storytold/anicraft/issues/660) has are gone, and the skew limit is read from the property. |
+| [#782](https://github.com/storytold/anicraft/issues/782) | Photoshop files, with their layers, through Import to Stage ([#759](https://github.com/storytold/anicraft/issues/759)) | P-038 | **merged** | Merged by the lead on 2026-12-02, after its author added an allowance for the whole file and a report of what is left out. This batch adds its row in `parity.md`, the changelog entry and the credit. |
+| [#698](https://github.com/storytold/anicraft/issues/698) | A SWF exporter with ActionScript 1, 2 and 3 compilers | (beyond the backlog: `parity.md` has SWF publishing as "won't do") | **held** | See below the table. |
+| [#694](https://github.com/storytold/anicraft/issues/694) | A newer `harden-runner` in the workflows (dependabot) | (team, CI) | **planned** (team) | A workflow change merges in a PR of its own (AGENTS.md rule 17), when the team takes it. |
+| [#649](https://github.com/storytold/anicraft/issues/649) | Supervised nightlies on the `nightly-signer` branch | (team, CI) | **planned** (team) | The team's release work; a workflow change merges in a PR of its own (AGENTS.md rule 17). |
+| [#563](https://github.com/storytold/anicraft/issues/563) | The team's own runner for Linux jobs on `main` | (team, CI) | **planned** (team) | The team's infrastructure; a workflow change merges in a PR of its own (AGENTS.md rule 17). |
 
 What each part of [#619](https://github.com/storytold/anicraft/issues/619) needs, read against
 `main` on 2026-11-28 (nothing here was built: the commit no longer applies):
@@ -304,6 +314,31 @@ What each part of [#619](https://github.com/storytold/anicraft/issues/619) needs
   the script it answers with fixed joints and a confidence of 0.72 (rule 15); its panel names
   other projects' models; and it has no tests.
 
+Why [#698](https://github.com/storytold/anicraft/issues/698) is held, and what its author is asked (nothing of it was merged):
+
+* **It is beyond the backlog.** `parity.md` lists SWF publishing as "won't do" (the player is
+  retired and browsers block it), and [ADR 0013](adr/0013-actionscript.md) leaves compiling
+  ActionScript 3.0 unplanned. Taking both back is a product decision for the person, made before
+  12,000 lines and four crates arrive, not by the ADR inside the pull request, which marks itself
+  accepted. Its ADR number, 0135, is also the one [#693](https://github.com/storytold/anicraft/issues/693) holds; it gets a number of its own if
+  it comes back.
+* **Its provenance needs an account like [#478](https://github.com/storytold/anicraft/issues/478)'s** (`standards/clean-room.md`). The SWF
+  specification and the AVM2 overview that Adobe published are fine sources, and playing the
+  output in an open player as a black box is fine. What the description does not say: which
+  documents each of the four crates was written from, by edition and section; where the
+  ActionScript 1 and 2 language rules and the meaning of each opcode came from, as the
+  specification gives the bytecode and not the compiler; that no encoder, decompiler or player
+  source was read, by a person or by a tool used to write it (rule 23 names the GPL ones); and
+  the licence of the game file it was tried on.
+* **It is several pull requests in one** (rule 8): the `.fla` fixes of [#697](https://github.com/storytold/anicraft/issues/697), changes to the
+  document model, two compilers, the writer, a bridge to an outside compiler and the Publish
+  panel. The writer and the compilers are reusable codecs, which rule 9 puts in
+  storytold/craft-libs.
+* **If the person says yes,** the order would be: an ADR first; the writer in craft-libs, with
+  an allowance for the whole output and a report of everything left out; then the export
+  command with tests that read the file back against our own renderer; scripts last, each
+  compiler on its own.
+
 ## Feature requests and where they are
 
 Open issues that ask for a feature, by backlog id. "Delivered" means `main` has it and the issue
@@ -327,6 +362,7 @@ can close; the lead closes issues, not this page.
 | [#3](https://github.com/storytold/anicraft/issues/3), [#293](https://github.com/storytold/anicraft/issues/293) | ActionScript; older versions of it | P-031 |
 | [#45](https://github.com/storytold/anicraft/issues/45) | Hebrew interface | P-034 |
 | [#155](https://github.com/storytold/anicraft/issues/155), [#62](https://github.com/storytold/anicraft/issues/62) | Stage from an SVG; vector clipboard | P-038 |
+| [#759](https://github.com/storytold/anicraft/issues/759) | Photoshop files through Import to Stage | P-038 (outside PR [#782](https://github.com/storytold/anicraft/issues/782)) |
 | [#163](https://github.com/storytold/anicraft/issues/163) | Binary `.fla` files from Flash 8 to CS4 | delivered ([ADR 0120](adr/0120-legacy-fla-compound-binary-import.md)) |
 | [#289](https://github.com/storytold/anicraft/issues/289) | Files from Flash 5 | P-039 |
 | [#50](https://github.com/storytold/anicraft/issues/50) | Library preview and drag to the stage | delivered ([ADR 0050](adr/0050-library-management.md), [ADR 0053](adr/0053-library-drag-swap-bitmap-mixed-properties.md)) |

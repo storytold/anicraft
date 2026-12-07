@@ -248,6 +248,7 @@ dependencies = [
  "fmv-macos-events",
  "fontdb",
  "js-sys",
+ "muda",
  "pollster 1.0.1",
  "rfd",
  "serde",

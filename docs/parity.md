@@ -47,17 +47,17 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Video | 2 | 2 | 2 | 2 |
 | Interactivity and scripting | 6 | 4 | 5 | 3 |
 | Publishing and export | 11 | 2 | 3 | 7 |
-| Import formats | 7 | 3 | 6 | 2 |
+| Import formats | 7 | 4 | 5 | 2 |
 | Assets and sharing | 4 | 1 | 2 | 4 |
 | Accessibility | 4 | 2 | 1 | 0 |
 | Preferences and shortcuts | 6 | 2 | 0 | 1 |
 | Automation | 4 | 2 | 1 | 1 |
-| **All** | **217** | **56** | **49** | **27** |
+| **All** | **217** | **57** | **48** | **27** |
 
 The counts are of the rows below, so they weigh a small feature like a large one. The backlog,
 not this table, says what matters most.
 
-**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 18 yes, 1 no (window 1, os 0, engine-gap 0), 0 partial, 330 unknown.**
+**Headless ([RFC-0052](https://github.com/storytold/craft-contrib/blob/main/rfcs/0052-headless-reach.md)): 19 yes, 1 no (window 1, os 0, engine-gap 0), 0 partial, 329 unknown.**
 The **Headless** column at the end of each table says whether `anicraft-cli` and its MCP server (`anicraft-cli mcp`) can do the feature without the desktop window. An empty cell is `unknown`, the starting value. A row can be `yes` only when it cites a command id from the registry the CLI and the MCP server load (see the [command reference](guide/reference/commands.md)); the first rows are marked (a few more already cite ids, such as `align.match_width`, and can be checked next), and `yes` is never written without one. A checked row that isn't reachable says `no (<reach>)` or `partial (<reach>)`, where the reach is `window` (needs the desktop window, a dialog or the pointer), `os` (needs an OS or online service the engine doesn't wrap) or `engine-gap` (could be a command, isn't one yet). A `partial` row's notes also say which part a headless client can do. Update the counts here when you mark rows.
 
 ## Workspace and panels
@@ -449,7 +449,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | GIF (animated, as frames), BMP, WebP, TIFF | **missing**? | PNG and JPEG are read; no reader for the others was found (P-037). |
 | Image sequences as frames | **partial**? | Files dropped together are routed by type ([ADR 0059](adr/0059-files-from-the-desktop-recent-files-and-start-screen.md)); numbered files becoming successive keyframes was not verified (P-037). |
 | Illustrator files, with layers | **won't do** as such | A proprietary format. SVG and the vector clipboard (P-038) are the route. |
-| Photoshop files, with layers | **missing** | The layer format is documented publicly; a candidate through craft-libs (P-038). |
+| Photoshop files, with layers | **partial** | Import to Stage reads a `.psd` through craft-libs' `craft-psd` (outside PR [#782](https://github.com/storytold/anicraft/issues/782)): each layer with pixels becomes a bitmap on a layer of its own, with its name, place, visibility, opacity and mask; a file without layers comes in flattened. The whole file has an allowance, and the report names what was left out. Missing: an import dialog with choices, text and shape layers as editable objects, layer effects, `.psb`, and a `.psd` dropped on the window (P-038). | `yes` (`file.import`) |
 | Sound: WAV, MP3, Ogg | **done** | |
 | Sound: AIFF, FLAC, ADPCM WAV | **missing** | P-037. |
 | Video | **done** | See Video. |
