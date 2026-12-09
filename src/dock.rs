@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 pub enum Panel {
     Properties,
     Align,
+    Array,
     Colour,
     Library,
     MovieExplorer,
@@ -31,17 +32,20 @@ pub enum Panel {
     Swatches,
     /// The tools (ADR 0087): a slim bar on a side of the editor, or a panel like the others.
     Tools,
+    /// The frames of the selected graphic instance's symbol, to choose its first frame (ADR 0141).
+    FramePicker,
 }
 
 impl Panel {
     /// In the Window menu's order.
-    pub const ALL: [Panel; 13] = [Panel::Actions, Panel::Align, Panel::Colour, Panel::History, Panel::LayerDepth, Panel::Library, Panel::MotionEditor, Panel::MovieExplorer, Panel::Output, Panel::Properties, Panel::Swatches, Panel::Timeline, Panel::Tools];
+    pub const ALL: [Panel; 15] = [Panel::Actions, Panel::Align, Panel::Array, Panel::Colour, Panel::FramePicker, Panel::History, Panel::LayerDepth, Panel::Library, Panel::MotionEditor, Panel::MovieExplorer, Panel::Output, Panel::Properties, Panel::Swatches, Panel::Timeline, Panel::Tools];
 
     /// Its machine name, in the preferences (English, never translated).
     pub fn id(self) -> &'static str {
         match self {
             Panel::Properties => "properties",
             Panel::Align => "align",
+            Panel::Array => "array",
             Panel::Colour => "colour",
             Panel::Library => "library",
             Panel::MovieExplorer => "movie_explorer",
@@ -53,7 +57,34 @@ impl Panel {
             Panel::Output => "output",
             Panel::Swatches => "swatches",
             Panel::Tools => "tools",
+            Panel::FramePicker => "frame_picker",
         }
+    }
+
+    /// The action that opens and closes it from the keyboard (#456): bindable in the shortcut
+    /// editor, shown beside its Window menu item.
+    pub fn action(self) -> &'static str {
+        match self {
+            Panel::Properties => "view.panel.properties",
+            Panel::Align => "view.panel.align",
+            Panel::Colour => "view.panel.colour",
+            Panel::Library => "view.panel.library",
+            Panel::MovieExplorer => "view.movie_explorer",
+            Panel::History => "view.panel.history",
+            Panel::LayerDepth => "view.panel.layer_depth",
+            Panel::Timeline => "view.panel.timeline",
+            Panel::MotionEditor => "view.panel.motion_editor",
+            Panel::Actions => "view.actions",
+            Panel::Output => "view.panel.output",
+            Panel::Swatches => "view.panel.swatches",
+            Panel::Tools => "view.panel.tools",
+            Panel::Array => "view.panel.array",
+            Panel::FramePicker => "view.panel.frame_picker",
+        }
+    }
+
+    pub fn from_action(id: &str) -> Option<Panel> {
+        Panel::ALL.into_iter().find(|p| p.action() == id)
     }
 
     pub fn from_id(id: &str) -> Option<Panel> {
@@ -65,6 +96,7 @@ impl Panel {
         match self {
             Panel::Properties => tr_noop!("Properties"),
             Panel::Align => tr_noop!("Align"),
+            Panel::Array => tr_noop!("Array"),
             Panel::Colour => tr_noop!("Colour"),
             Panel::Library => tr_noop!("Library"),
             Panel::MovieExplorer => tr_noop!("Movie Explorer"),
@@ -76,6 +108,7 @@ impl Panel {
             Panel::Output => tr_noop!("Output"),
             Panel::Swatches => tr_noop!("Swatches"),
             Panel::Tools => tr_noop!("Tools"),
+            Panel::FramePicker => tr_noop!("Frame Picker"),
         }
     }
 
@@ -86,10 +119,12 @@ impl Panel {
             Panel::Actions => [460.0, 520.0],
             Panel::Output => [520.0, 300.0],
             Panel::Align => [300.0, 140.0],
+            Panel::Array => [350.0, 620.0],
             Panel::Swatches => [300.0, 300.0],
             Panel::LayerDepth => [440.0, 260.0],
             // Two columns of tools.
             Panel::Tools => [MIN_FLOAT, 520.0],
+            Panel::FramePicker => [380.0, 440.0],
             _ => [320.0, 460.0],
         }
     }
@@ -686,6 +721,7 @@ fn default_home(p: Panel) -> Home {
     let (side, near) = match p {
         Panel::Properties => (Side::Right, Some(Panel::Align)),
         Panel::Align | Panel::Colour => (Side::Right, Some(Panel::Align)),
+        Panel::Array => (Side::Right, Some(Panel::Properties)),
         // Beside the Colour panel when it is open, as Animate tabs them together.
         Panel::Swatches => (Side::Right, Some(Panel::Colour)),
         Panel::Library | Panel::MovieExplorer => (Side::Right, Some(Panel::Library)),
@@ -695,9 +731,11 @@ fn default_home(p: Panel) -> Home {
         // Layer Depth opens as a tab beside the Library, under Properties, where it has the
         // width for its tracks.
         Panel::LayerDepth => (Side::Right, Some(Panel::Library)),
+        // The Frame Picker opens floating, beside the stage it poses (it docks like any other).
+        Panel::FramePicker => (Side::Right, Some(Panel::Library)),
         Panel::Tools => (Side::Left, None),
     };
-    Home { side, near, floating: p == Panel::Actions, beside: None, bar: p == Panel::Tools }
+    Home { side, near, floating: matches!(p, Panel::Actions | Panel::FramePicker), beside: None, bar: p == Panel::Tools }
 }
 
 // ----- workspaces ---------------------------------------------------------------------------------
@@ -716,7 +754,7 @@ pub fn built_in(key: &str) -> Option<Layout> {
         // Today's layout: Properties, Align, Library with the Movie Explorer, History on the
         // right; the timeline and the Motion Editor below the stage.
         "essentials" => Layout {
-            right: zone(vec![Group::of(&[Panel::Properties], 6.4), Group::of(&[Panel::Align], 1.3), Group::of(&[Panel::Library, Panel::MovieExplorer], 3.2), Group::of(&[Panel::History], 1.4)], None),
+            right: zone(vec![Group::of(&[Panel::Properties], 5.8), Group::of(&[Panel::Align], 1.9), Group::of(&[Panel::Library, Panel::MovieExplorer], 3.2), Group::of(&[Panel::History], 1.4)], None),
             bottom: zone(vec![Group::of(&[Panel::Timeline, Panel::MotionEditor], 1.0)], None),
             ..Layout::default()
         },

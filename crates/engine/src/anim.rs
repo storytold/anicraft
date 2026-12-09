@@ -277,7 +277,7 @@ fn still(kind: Kind) -> Result<Encoded> {
 /// The shared container owns PNG chunks, CRCs and APNG sequence validation.
 /// Frame selection, compression and exact rational timing remain AniCraft policy.
 fn apng_file(w: u32, h: u32, plays: u32, frames: &[(&Encoded, (u16, u16))]) -> Result<Vec<u8>> {
-    use craft_apng_container::apng::Frame;
+    use craft_image_codecs::apng::Frame;
     // Bound the output by the already-compressed payloads plus exact framing.
     // Pixel/frame budgets are enforced before rendering, unchanged by this adapter.
     let budget = frames
@@ -298,7 +298,7 @@ fn apng_file(w: u32, h: u32, plays: u32, frames: &[(&Encoded, (u16, u16))]) -> R
             data: &f.data,
         })
         .collect();
-    craft_apng_container::apng::encode(w, h, plays, &frames, budget).map_err(|e| EngineError::Format(e.to_string()))
+    craft_image_codecs::apng::encode(w, h, plays, &frames, budget).map_err(|e| EngineError::Format(e.to_string()))
 }
 
 /// The animated WebP container is shared; frame selection, delta rectangles and timing
@@ -371,12 +371,13 @@ pub fn export(s: &mut Session, p: &Value, kind: Kind) -> Result<Value> {
     let mut shown: Vec<(u64, u64)> = Vec::new();
     let mut encoded: Vec<Encoded> = Vec::new();
     let mut prev: Option<Vec<u8>> = None;
+    let cut = crate::left_out::LeftOut::default();
     let frames: Vec<u32> = (from..=to).collect();
     for (b, chunk) in frames.chunks(batch).enumerate() {
         let images: Vec<Vec<u8>> = chunk
             .par_iter()
             .map(|&f| {
-                let (pm, _) = render(&anicraft_doc::evaluate(doc, f), &view)?;
+                let (pm, _) = render(&cut.evaluate(doc, f), &view)?;
                 crate::publish::tick(job, 1)?;
                 Ok(pm.to_rgba8())
             })
@@ -437,7 +438,7 @@ pub fn export(s: &mut Session, p: &Value, kind: Kind) -> Result<Value> {
         }
     };
     crate::vfs::write(&path, &bytes)?;
-    Ok(json!({
+    Ok(cut.noted(json!({
         "written": path.display().to_string(),
         "frames": n,
         "stored_frames": encoded.len(),
@@ -446,7 +447,7 @@ pub fn export(s: &mut Session, p: &Value, kind: Kind) -> Result<Value> {
         "height": h,
         "loop": plays,
         "ms": started.elapsed().as_millis() as u64,
-    }))
+    })))
 }
 
 #[cfg(test)]

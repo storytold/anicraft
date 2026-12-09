@@ -84,6 +84,51 @@ fn the_first_document_opened_takes_the_samples_place_and_the_next_gets_a_tab() {
     assert_eq!(app.tabs.len(), 2);
 }
 
+/// ADR 0009: an imported Animate file's tab and the window are named after it and marked as
+/// imported, while it stays untitled: Save As offers an `.anicraft` beside the original, opening
+/// the same file again shows its tab, and once saved it is the `.anicraft` document.
+#[test]
+fn an_import_is_named_after_its_animate_file_until_it_is_saved() {
+    let (ctx, mut app) = app();
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/xfl/tests/corpus");
+    let folder = corpus.join("primitives");
+    app.request("file.open", json!({"path": folder.display().to_string()}));
+    settle(&ctx, &mut app);
+    assert!(app.s.path.is_none(), "still untitled: Save never writes over the Animate file");
+    assert_eq!(names(&app), ["primitives"]);
+    let t = &infos(&app)[0];
+    assert_eq!(t.imported.as_deref(), Some(folder.as_path()));
+    assert_eq!(spoken(t), "primitives, imported");
+    assert_eq!(window_title(&app), "AniCraft — primitives (imported)");
+    assert_eq!(app.save_suggestion(), corpus.join("primitives.anicraft").display().to_string(), "beside the XFL folder");
+    // Reached through "..", it is still named after its folder.
+    let (_, mut other) = self::app();
+    other.request("file.open", json!({"path": folder.join("golden").join("..").display().to_string()}));
+    assert_eq!(names(&other), ["primitives"]);
+    // A new document is "Untitled": the import has a name of its own.
+    app.request("file.new", json!({}));
+    assert_eq!(names(&app), ["primitives", "Untitled"]);
+    assert_eq!(window_title(&app), "AniCraft — Untitled");
+    // Opening the same Animate file again shows its tab instead of importing it twice, and so
+    // does the .xfl in its folder: they are one document.
+    app.request("file.open", json!({"path": folder.display().to_string()}));
+    assert_eq!((app.tabs.len(), app.tabs.active()), (2, 0));
+    app.request("file.new", json!({}));
+    app.request("file.open", json!({"path": folder.join("primitives.xfl").display().to_string()}));
+    assert_eq!((app.tabs.len(), app.tabs.active()), (3, 0), "the .xfl shows the folder's tab");
+    assert_eq!(names(&app), ["primitives", "Untitled", "Untitled 2"]);
+    // Saved, it is the .anicraft document, no longer marked.
+    let dir = std::env::temp_dir().join(format!("anicraft-tabs-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let saved = dir.join("primitives.anicraft");
+    app.run("file.save", json!({"path": saved.display().to_string(), "confirm": true}));
+    assert_eq!(names(&app), ["primitives.anicraft", "Untitled", "Untitled 2"]);
+    assert!(infos(&app)[0].imported.is_none());
+    assert_eq!(window_title(&app), "AniCraft — primitives.anicraft");
+    assert_eq!(app.save_suggestion(), saved.display().to_string());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn switching_keeps_each_documents_undo_selection_playhead_and_view() {
     let (ctx, mut app) = app();
@@ -119,6 +164,78 @@ fn switching_keeps_each_documents_undo_selection_playhead_and_view() {
     // The untouched second.
     assert!(activate(&mut app, 1));
     assert_eq!((app.s.doc.stage.width, app.s.history_len(), app.view.fit), (640, 0, true));
+}
+
+#[test]
+fn history_picks_and_save_as_command_stay_with_their_document() {
+    let (_ctx, mut app) = app();
+    app.macros.test_folder = Some(std::env::temp_dir().join(format!("anicraft-tabs-picks-{}", std::process::id())));
+    three(&mut app);
+    // The second document has as long a history as the third, so the same numbers name steps
+    // in both.
+    assert!(activate(&mut app, 1));
+    for x in [10, 80] {
+        app.run("draw.rect", json!({"x": x, "y": 10, "w": 50, "h": 50}));
+    }
+    assert!(activate(&mut app, 2));
+    for x in [10, 80] {
+        app.run("draw.ellipse", json!({"x": x, "y": 10, "w": 50, "h": 50}));
+    }
+    crate::macros_ui::pick(&mut app, 0, false, false);
+    crate::macros_ui::pick(&mut app, 1, true, false);
+    crate::macros_ui::open_save(&mut app);
+    assert!(app.macros.save.is_some() && crate::macros_ui::picked(&mut app).len() == 2);
+    // Shown another document, nothing is picked there and nothing waits to be saved from it.
+    assert!(activate(&mut app, 1));
+    assert!(app.macros.save.is_none(), "Save As Command listed the other document's steps");
+    assert!(crate::macros_ui::picked(&mut app).is_empty(), "the other document's picks");
+}
+
+#[test]
+fn new_symbol_dialog_closes_when_another_document_is_shown() {
+    let (ctx, mut app) = app();
+    app.tabs.keep_first();
+    // First document has unsaved changes; second is shown and clean.
+    app.run("draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10}));
+    let first_symbols = app.s.doc.library.len();
+    app.perform("file.new", json!({}));
+    let second_symbols = app.s.doc.library.len();
+    assert_eq!(app.tabs.active(), 1);
+    assert!(infos(&app)[0].dirty);
+
+    // Tab switching is blocked while Create New Symbol is open on its own.
+    crate::new_symbol::open(&mut app);
+    assert!(app.new_symbol.is_some());
+    assert!(!activate(&mut app, 0));
+    assert_eq!(app.tabs.active(), 1);
+    assert!(app.new_symbol.is_some());
+
+    // Starting quit opens the close question (exempt from `busy`); switching to the dirty
+    // inactive document must clear the dialog so confirming it cannot add a symbol there.
+    quit(&mut app);
+    assert!(app.tabs.asking());
+    assert!(activate(&mut app, 0));
+    assert_eq!(app.tabs.active(), 0);
+    assert!(app.new_symbol.is_none(), "New Symbol dialog cleared once another document is shown");
+    answer(&mut app, Answer::Cancel);
+    frame(&ctx, &mut app, key(Key::Enter, Modifiers::NONE));
+    assert_eq!(app.s.doc.library.len(), first_symbols);
+    assert!(activate(&mut app, 1));
+    assert_eq!(app.s.doc.library.len(), second_symbols);
+
+    // Same for closing the dirty inactive tab directly.
+    crate::new_symbol::open(&mut app);
+    let first_id = infos(&app)[0].id;
+    close(&mut app, vec![first_id]);
+    assert!(app.tabs.asking());
+    assert!(activate(&mut app, 0));
+    assert_eq!(app.tabs.active(), 0);
+    assert!(app.new_symbol.is_none(), "New Symbol dialog cleared when close switches documents");
+    answer(&mut app, Answer::Cancel);
+    frame(&ctx, &mut app, key(Key::Enter, Modifiers::NONE));
+    assert_eq!(app.s.doc.library.len(), first_symbols);
+    assert!(activate(&mut app, 1));
+    assert_eq!(app.s.doc.library.len(), second_symbols);
 }
 
 #[test]
@@ -237,6 +354,77 @@ fn a_close_waits_while_the_system_save_panel_is_up() {
     settle(&ctx, &mut app);
     assert!(app.tabs.closing.is_none() && app.s.is_dirty(), "cancelled: the tab stays");
     assert_eq!(app.tabs.len(), 3);
+}
+
+#[test]
+fn quitting_with_a_nudge_in_the_same_input_pass_asks_about_unsaved_work() {
+    for native in [false, true] {
+        let (ctx, mut app) = app();
+        app.run("draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10})).unwrap();
+        app.run("modify.convert_to_symbol", json!({"name": "Nudge source"})).unwrap();
+        app.s.mark_saved();
+        settle(&ctx, &mut app);
+        let before = app.s.doc.clone();
+        let mut events = Vec::new();
+        if !native {
+            events.push(Event::Key { key: Key::Q, physical_key: None, pressed: true, repeat: false, modifiers: ctrl() });
+        }
+        events.push(Event::Key { key: Key::ArrowRight, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+        let mut pass = input(Modifiers::NONE, events);
+        if native {
+            app.shot = None;
+            pass.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+        }
+        let out = frame(&ctx, &mut app, pass);
+        assert!(app.s.is_dirty() && app.s.doc != before, "the nudge must reach the document");
+        assert!(!app.allow_close && app.tabs.asking(), "the new work must get a save decision (native={native})");
+        assert_eq!(asked_about(&app), ["Untitled"]);
+        let viewport = &out.viewport_output[&egui::ViewportId::ROOT];
+        assert!(!viewport.commands.contains(&egui::ViewportCommand::Close));
+        if native {
+            assert!(viewport.commands.contains(&egui::ViewportCommand::CancelClose));
+        }
+        answer(&mut app, Answer::Cancel);
+        settle(&ctx, &mut app);
+        assert!(app.s.is_dirty() && !app.allow_close && app.tabs.closing.is_none());
+    }
+}
+
+#[test]
+fn a_clean_quit_closes_once_without_a_save_question() {
+    let (ctx, mut app) = app();
+    app.s.mark_saved();
+    let out = frame(&ctx, &mut app, key(Key::Q, ctrl()));
+    assert!(app.allow_close && !app.tabs.asking());
+    assert!(out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Close));
+    quit(&mut app);
+    let out = frame(&ctx, &mut app, input(Modifiers::NONE, vec![]));
+    assert!(!out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Close));
+}
+
+#[test]
+fn quit_discard_covers_only_the_document_versions_in_the_question() {
+    for other_tab in [false, true] {
+        let (ctx, mut app) = app();
+        three(&mut app);
+        app.run("layer.new", json!({})).unwrap();
+        quit(&mut app);
+        settle(&ctx, &mut app);
+        assert_eq!(asked_about(&app), ["Untitled 3"]);
+        answer(&mut app, Answer::Discard);
+
+        if other_tab {
+            assert!(activate(&mut app, 1));
+        }
+        app.run("layer.new", json!({})).unwrap();
+        quit(&mut app);
+        settle(&ctx, &mut app);
+        assert!(!app.allow_close && app.tabs.asking());
+        assert_eq!(asked_about(&app), [if other_tab { "Untitled 2" } else { "Untitled 3" }]);
+        answer(&mut app, Answer::Discard);
+        settle(&ctx, &mut app);
+        assert!(app.allow_close && app.tabs.closing.is_none());
+    }
 }
 
 #[test]
@@ -390,8 +578,9 @@ fn autosave_and_recovery_cover_every_open_document() {
     let dir = std::env::temp_dir().join(format!("anicraft-tabs-recovery-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    // (A minute: a deadline for a save thread on a busy machine, not a time that is checked.)
     let wait = |saver_ids: &[String]| {
-        for _ in 0..200 {
+        for _ in 0..6000 {
             if saver_ids.iter().all(|id| recovery::document_path(&dir, id).exists()) {
                 return;
             }

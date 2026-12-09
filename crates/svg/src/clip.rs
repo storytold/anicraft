@@ -11,7 +11,10 @@
 //!   convex polygons (`anicraft_geom::clip`), else one is kept and the report counts it;
 //! * consecutive items with the same mask share one masked layer under one mask layer.
 
-use crate::{Builder, ImportedElement, ImportedLayer, ImportedMask, Item, PaintSpec, Report, Style, declarations, get, hidden, length, local, name_of, paint_spec, transform};
+use crate::{
+    Builder, ImportedElement, ImportedLayer, ImportedMask, Item, PaintSpec, Report, Style, declarations, get, hidden, length, local, name_of,
+    paint_spec, transform,
+};
 use anicraft_doc::{ElementKind, MaskMode, Paint, Rgba, Shape, Stroke};
 use anicraft_geom::clip::{clip_convex, convex_polygon};
 use anicraft_geom::{Affine, FillRule, Path, Rect, Vec2};
@@ -52,7 +55,7 @@ fn element_bounds(e: &ImportedElement) -> Rect {
 
 /// A fill-only shape for mask artwork (its colour doesn't matter: a mask is its fills' area).
 fn mask_part(name: String, path: Path, transform: Affine, rule: FillRule) -> ImportedElement {
-    let shape = Shape { path: Arc::new(path), fill: Some(Paint::Solid(Rgba::BLACK)), stroke: None, fill_rule: rule, merge: false, warp: None };
+    let shape = Shape { path: Arc::new(path), fill: Some(Paint::Solid(Rgba::BLACK)), stroke: None, fill_rule: rule, merge: false, warp: None, primitive: None };
     ImportedElement { name, transform, alpha: 1.0, kind: ElementKind::Shape(shape) }
 }
 
@@ -93,7 +96,16 @@ impl Region {
     /// paints: unstroked shapes are cut in their own space; stroked shapes, text and symbols
     /// reaching outside are kept whole (reported).
     fn intersect(&self, other: &Region, report: &mut Report) -> Rc<Region> {
-        let Some(poly) = &other.convex else { return Rc::new(Region { key: self.key.clone(), name: self.name.clone(), parts: self.parts.clone(), convex: self.convex.clone(), bounds: self.bounds, mode: self.mode }) };
+        let Some(poly) = &other.convex else {
+            return Rc::new(Region {
+                key: self.key.clone(),
+                name: self.name.clone(),
+                parts: self.parts.clone(),
+                convex: self.convex.clone(),
+                bounds: self.bounds,
+                mode: self.mode,
+            });
+        };
         if self.mode.is_soft() {
             let mut parts = Vec::with_capacity(self.parts.len());
             for p in &self.parts {
@@ -459,6 +471,11 @@ impl<'a> Builder<'a> {
                 _ => runs.push((region, vec![it.el])),
             }
         }
-        runs.into_iter().map(|(r, elements)| ImportedLayer { mask: r.map(|r| ImportedMask { name: r.name.clone(), elements: r.parts.clone(), mode: r.mode }), elements }).collect()
+        runs.into_iter()
+            .map(|(r, elements)| ImportedLayer {
+                mask: r.map(|r| ImportedMask { name: r.name.clone(), elements: r.parts.clone(), mode: r.mode }),
+                elements,
+            })
+            .collect()
     }
 }

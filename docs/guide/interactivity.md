@@ -171,8 +171,9 @@ there; lines with problems are marked by their numbers.
   `ROLL_OVER`, `ROLL_OUT`), `Event.ENTER_FRAME`, and `KeyboardEvent.KEY_DOWN` and `KEY_UP` on
   the stage with `e.keyCode` and the `Keyboard` constants; `removeEventListener`;
   `e.target` and `e.currentTarget`.
-* **Text fields**: set and read `.text`, use `appendText(…)`, and read `.length` on dynamic and
-  input text fields.
+* **Text fields**: set and read `.text` and `.htmlText` (formatted text), use `appendText(…)`,
+  read `.length`, set `.maxChars` and `.restrict`, and listen for `Event.CHANGE` on input text
+  fields. See [Text](text.md#formatted-text-from-a-script).
 * `trace(…)`, which writes to Output.
 
 Keys and frames, for a small game:
@@ -201,7 +202,8 @@ function onTick(e:Event):void {
 * Event bubbling, mouse listeners on the stage, and event fields such as `stageX` and
   `charCode`.
 * `getChildByName`, stage properties, sound and timers from scripts.
-* `Event.CHANGE` and other text field events, `htmlText` and text formatting from scripts.
+* Text field events other than `Event.CHANGE`, and text formatting from scripts other than
+  `htmlText`.
 * ActionScript 1.0 and 2.0, and scripts attached to instances in older documents.
 * `navigateToURL` and other calls that reach outside the movie are ignored and noted in Output.
 

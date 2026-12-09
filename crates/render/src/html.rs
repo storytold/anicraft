@@ -56,12 +56,36 @@ pub struct HtmlOptions {
     pub sound: bool,
     /// Scale the movie to fit the browser window (else it shows at its stage size).
     pub fit: bool,
+    /// Glyph outlines the page carries for text fields (ADR 0107): the caller reads them from
+    /// the fonts (this crate has none) for the characters fields ask to embed, where the
+    /// fonts' licences allow.
+    pub fonts: Vec<EmbeddedFace>,
 }
 
 impl Default for HtmlOptions {
     fn default() -> Self {
-        HtmlOptions { title: "AniCraft movie".into(), sound: true, fit: true }
+        HtmlOptions { title: "AniCraft movie".into(), sound: true, fit: true, fonts: Vec::new() }
     }
+}
+
+/// The em size [`EmbeddedFace`] outlines and advances are given at.
+pub const EMBED_EM: f32 = 1000.0;
+/// Most glyphs the page carries over all faces.
+pub const MAX_EMBEDDED_GLYPHS: usize = 16_384;
+
+/// One face's glyphs for the page (ADR 0107): the page draws a dynamic field's changed text
+/// with them when every character of a stretch is here, else with the browser's fonts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EmbeddedFace {
+    pub family: String,
+    pub bold: bool,
+    pub italic: bool,
+    /// The face's ascent and line height at [`EMBED_EM`].
+    pub ascent: f32,
+    pub line_height: f32,
+    /// Each character's advance and outline at [`EMBED_EM`] (the pen on the baseline at the
+    /// origin, y down).
+    pub glyphs: Vec<(char, f32, Arc<Path>)>,
 }
 
 /// Counts of what the export holds.
@@ -165,7 +189,11 @@ fn exact_color(c: Rgba) -> Value {
 /// An item's filters, on a symbol instance or on text (ADR 0099): `fx` the list, `fm` how far
 /// they reach together (stage pixels); filters switched off are left out (ADR 0091).
 fn filters_json(filters: &[anicraft_doc::FilterEntry], item: &mut Map<String, Value>) {
-    let on = anicraft_doc::active_filters(filters);
+    active_filters_json(&anicraft_doc::active_filters(filters), item);
+}
+
+/// [`filters_json`] for filters already picked out as the ones that draw (a layer's, ADR 0141).
+fn active_filters_json(on: &[anicraft_doc::Filter], item: &mut Map<String, Value>) {
     if !on.is_empty() {
         item.insert("fx".into(), Value::Array(on.iter().map(filter_json).collect()));
         item.insert("fm".into(), exact(on.iter().map(anicraft_doc::Filter::margin).sum::<f32>()));
@@ -576,6 +604,46 @@ impl<'a> Bake<'a> {
         if f.max_chars > 0 {
             o["mx"] = json!(f.max_chars.min(MAX_FIELD_CHARS as u32));
         }
+        // What `htmlText` reads and is read against (ADR 0107): the field's own style `st`
+        // and first paragraph's alignment `al`, exactly; the authored runs `rs` (`[characters,
+        // style]`) and paragraph alignments `ps` when the text has several; and `oc`, the
+        // actions its change event runs.
+        let align_key = |a: TextAlign| match a {
+            TextAlign::Left => "left",
+            TextAlign::Center => "center",
+            TextAlign::Right => "right",
+        };
+        let style = |s: &anicraft_doc::CharStyle| {
+            let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let mut st = json!({"f": s.font, "z": exact(s.size), "c": [b(s.color.r), b(s.color.g), b(s.color.b)]});
+            if s.bold {
+                st["b"] = json!(true);
+            }
+            if s.italic {
+                st["i"] = json!(true);
+            }
+            if s.underline {
+                st["u"] = json!(true);
+            }
+            if s.letter_spacing != 0.0 {
+                st["ls"] = exact(s.letter_spacing);
+            }
+            if !s.url.is_empty() {
+                st["url"] = json!(s.url);
+            }
+            st
+        };
+        o["st"] = style(&t.char_style());
+        o["al"] = json!(align_key(t.para_style().align));
+        if t.has_runs() {
+            o["rs"] = Value::Array(t.styled_runs().iter().map(|r| json!([r.chars, style(&r.style)])).collect());
+        }
+        if !t.paragraphs.is_empty() {
+            o["ps"] = Value::Array(t.paragraph_styles().iter().map(|q| json!(align_key(q.align))).collect());
+        }
+        if !f.on_change.is_empty() {
+            o["oc"] = actions(&f.on_change);
+        }
         // Authored text in several colours: its pieces, each in its colour (ADR 0085).
         if !t.fills.is_empty() {
             let pieces: Vec<Value> = t.fill_paths().iter().map(|(c, _, p)| json!([self.path(p), self.paint(&Paint::Solid(*c))])).collect();
@@ -785,11 +853,22 @@ impl<'a> Bake<'a> {
                 if layer.sound_gain() != 1.0 {
                     entry.insert("sg".into(), num(layer.sound_gain(), 10_000.0));
                 }
-                // The layer's opacity (its own times its folders'; ADR 0111): the page fades
-                // the layer as one group. Mask artwork ignores it.
-                let fade = tl.layer_opacity(index);
-                if fade < 1.0 - 1e-4 && layer.kind != LayerKind::Mask {
-                    entry.insert("o".into(), num(fade, 10_000.0));
+                // The layer's opacity (its own times its folders'; ADR 0111) and its effects
+                // with the keyframe's (ADR 0141), as the evaluator puts them together: the
+                // page draws the layer as one group with this fade (`o`), blend mode (`bl`)
+                // and filters (`fx`, `fm`), and colours its items by `lc`. Mask artwork
+                // ignores them all.
+                let look = if layer.kind == LayerKind::Mask { anicraft_doc::LayerLook::PLAIN } else { tl.layer_look(index, f) };
+                let grouped = look.grouped();
+                if look.alpha < 1.0 - 1e-4 {
+                    entry.insert("o".into(), exact(look.alpha));
+                }
+                if !look.blend.is_normal() {
+                    entry.insert("bl".into(), json!(look.blend.key()));
+                }
+                active_filters_json(&look.filters, &mut entry);
+                if let Some(c) = effect(&look.color) {
+                    entry.insert("lc".into(), c);
                 }
                 if layer.kind == LayerKind::Mask {
                     entry.insert("mk".into(), json!(slots.get(&layer.id.0).copied().unwrap_or(0)));
@@ -815,9 +894,15 @@ impl<'a> Bake<'a> {
                         self.element(el, layer, f, start, &mut items);
                     }
                 }
-                // (A faded layer with elements stays, drawing or not: it is a group in the
-                // evaluator's list, and the page's groups are numbered the same.)
-                if items.is_empty() && layer.kind != LayerKind::Mask && !(any && entry.contains_key("o")) {
+                // (A layer drawn as a group stays when it has elements, drawing or not: it is
+                // a group in the evaluator's list, and the page's groups are numbered the same.
+                // With no elements it is no group there, so its group keys go.)
+                if !any {
+                    for k in ["o", "bl", "fx", "fm"] {
+                        entry.remove(k);
+                    }
+                }
+                if items.is_empty() && layer.kind != LayerKind::Mask && !(any && grouped) {
                     continue;
                 }
                 entry.insert("e".into(), Value::Array(items));
@@ -880,8 +965,10 @@ impl<'a> Bake<'a> {
                         SoundSync::Stop => "stop",
                         SoundSync::Stream => "stream",
                     };
-                    // [sound, sync, repeat, loop, span, gain?, envelope?]: the layer's volume,
-                    // and the effect's points ([seconds, left, right]) over the time it is heard.
+                    // [sound, sync, repeat, loop, span, gain?, envelope?, part?]: the layer's
+                    // volume, the effect's points ([seconds, left, right]) over the time it is
+                    // heard, and the part of the sound it plays when that isn't all of it
+                    // ([in, out, offset into the first play], seconds; ADR 0140).
                     let mut entry = vec![json!(i), json!(sync), json!(fs.repeat.max(1)), json!(fs.looping), json!(k.duration.max(1))];
                     let env: Vec<Value> = match self.doc.sound(fs.sound) {
                         Some(s) if !fs.effect.is_none() => {
@@ -890,13 +977,20 @@ impl<'a> Bake<'a> {
                         }
                         _ => Vec::new(),
                     };
+                    let part = self.doc.sound(fs.sound).filter(|s| !fs.is_whole(s.frames)).map(|s| {
+                        let rate = f64::from(s.rate.max(1));
+                        let (first, len) = fs.window(s.frames);
+                        // To the sample: a rounded time could play one frame past the out point.
+                        json!([first as f64 / rate, (first + len) as f64 / rate, fs.offset(s.frames) as f64 / rate])
+                    });
                     let gain = tl.layers.get(index).map_or(1.0, |l| l.sound_gain());
-                    if gain != 1.0 || !env.is_empty() {
+                    if gain != 1.0 || !env.is_empty() || part.is_some() {
                         entry.push(num(gain, 10_000.0));
                     }
-                    if !env.is_empty() {
-                        entry.push(Value::Array(env));
+                    if !env.is_empty() || part.is_some() {
+                        entry.push(if env.is_empty() { Value::Null } else { Value::Array(env) });
                     }
+                    entry.extend(part);
                     snd.push(Value::Array(entry));
                 }
             }
@@ -1018,6 +1112,30 @@ pub fn movie(doc: &Document, opts: &HtmlOptions) -> Movie {
         "images": b.images,
         "sounds": b.sounds,
     });
+    let mut json = json;
+    // Embedded glyphs: `fonts` is a list of faces `{f: family, b, i, a: ascent, lh: line
+    // height, g: {character: [advance, path]}}`, sizes at 1000 px to the em.
+    let mut budget = MAX_EMBEDDED_GLYPHS;
+    let fonts: Vec<Value> = opts
+        .fonts
+        .iter()
+        .filter(|f| !f.glyphs.is_empty() && f.ascent.is_finite() && f.line_height.is_finite())
+        .map(|f| {
+            let mut g = Map::new();
+            for (ch, advance, outline) in f.glyphs.iter().filter(|g| g.1.is_finite()) {
+                if budget == 0 {
+                    break;
+                }
+                budget -= 1;
+                g.insert(ch.to_string(), json!([num(*advance, 100.0), b.path(outline)]));
+            }
+            json!({"f": f.family, "b": f.bold, "i": f.italic, "a": num(f.ascent, 100.0), "lh": num(f.line_height, 100.0), "g": g})
+        })
+        .collect();
+    if !fonts.is_empty() {
+        json["fonts"] = Value::Array(fonts);
+        json["paths"] = json!(b.path_d);
+    }
     let stats = HtmlStats {
         timelines: json["timelines"].as_array().map_or(0, Vec::len),
         frames,

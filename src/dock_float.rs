@@ -12,7 +12,7 @@ use crate::app::App;
 use crate::dock::{Float, Layout, Panel};
 use crate::dock_ui::{Act, Drag, Drawn, MENU_W, Over, Where, apply, end_drag, menu_button, panel_body, region, tab_row};
 use crate::theme::T;
-use egui::{Id, Rect, Sense, WidgetType, pos2, vec2};
+use egui::{Id, Rect, Sense, Role, pos2, vec2};
 
 /// Draws every floating window.
 pub fn floating(app: &mut App, ctx: &egui::Context) {
@@ -42,7 +42,7 @@ fn strip(app: &mut App, ui: &mut egui::Ui, f: &Float, layout: &Layout, anchor: b
     ui.horizontal(|ui| {
         // The grip: dragged, the whole window; clicked, the shown panel's menu.
         let (g, resp) = ui.allocate_exact_size(vec2(14.0, 24.0), Sense::click_and_drag());
-        a11y::control(ui, &resp, WidgetType::Button, tr!("Window grip: drag to dock this window"), None);
+        a11y::control(ui, &resp, Role::Button, tr!("Window grip: drag to dock this window"), None);
         a11y::focus_ring(ui, &resp);
         let colour = if resp.hovered() || resp.dragged() { T.icon_hot } else { T.text_faint };
         for i in -1..=1 {
@@ -108,7 +108,7 @@ fn float_body(app: &mut App, ui: &mut egui::Ui, f: &Float, layout: &Layout, anch
 /// Floating inside the editor: an egui window.
 fn inside(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, acts: &mut Vec<Act>) {
     let Some(p) = f.shown() else { return };
-    let id = Id::new(("dock_float", f.id));
+    let id = Id::unique(("dock_float", f.id));
     let title = crate::i18n::t(p.label());
     let mut open = true;
     let size = vec2(f.size[0], f.size[1]);
@@ -172,6 +172,17 @@ fn own_window(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, ac
                 ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
             }
         }
+        if class != egui::ViewportClass::EmbeddedWindow {
+            if !app.modal_open() && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Q)) {
+                crate::tabs::quit(app);
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
+            }
+            if app.array_quit_pending {
+                ui.disable();
+            }
+            crate::array_panel::escape(app, ui.ctx());
+            crate::array_panel::history_shortcut(app, ui.ctx());
+        }
         if class == egui::ViewportClass::EmbeddedWindow {
             // egui's own stand-in, with no window system under it (tests): already in a window.
             a11y::name_own_title_bar(ui, &title);
@@ -179,6 +190,10 @@ fn own_window(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, ac
         } else {
             let frame = egui::Frame::NONE.fill(T.panel).inner_margin(egui::Margin::same(6));
             egui::CentralPanel::default().frame(frame).show(ui, |ui| float_body(app, ui, f, layout, false, acts));
+        }
+        if class != egui::ViewportClass::EmbeddedWindow {
+            app.array_panel.finish_edit(ui.ctx());
+            crate::array_panel::remember_text_focus(ui.ctx());
         }
         // The app's shortcuts with Ctrl (⌘) or Alt still work over it (Undo, Save, Test Movie),
         // unless a text field has the keyboard.

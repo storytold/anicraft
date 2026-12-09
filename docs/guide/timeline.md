@@ -18,7 +18,9 @@ The timeline sits under the stage. From left to right, its header holds:
   Loop playback;
 * the onion skin buttons and their options menu;
 * the camera button;
-* the current frame number, the frame rate and the time at the playhead;
+* the current frame number and the frame rate, which are fields (click the frame number and
+  type a frame to go there, or drag it to scrub; a number past the end goes to the last
+  frame), and the time at the playhead;
 * the **Insert frame**, **Insert keyframe** and **Insert blank keyframe** buttons (a frame, a
   filled dot and a hollow dot, each with a plus), and a tween menu.
 
@@ -46,6 +48,25 @@ wheel.
 Clicking a layer's name makes it the active layer and selects its artwork, as you'd expect from
 Animate. Right-click a layer for a menu with nearly everything in this section.
 
+### Selecting several layers
+
+* **Ctrl**-click a layer's name to add it to the selected layers, or to take it out again.
+* **Shift**-click a name to select every layer from the active one to it. With the timeline
+  focused, **Shift+Up** and **Shift+Down** do the same one layer at a time.
+* Click a name without a key to go back to one layer.
+
+The selected layers are highlighted. Together they can be:
+
+* **moved**: drag any one of them by its name and they all go, landing together in the order
+  they had. Drop them on a folder to put them all inside;
+* **put in a new folder**: click the folder button under the list (or **Insert › Timeline › New
+  Folder**). The folder appears where the top one was, with the selected layers in it;
+* **deleted**: the delete button and **Modify › Timeline › Delete Layer** take them all, after
+  asking once if they hold artwork.
+
+Each of these is one undo step. The eye, the padlock and the other buttons on a row still act
+on that row alone, and the up and down buttons move the active layer.
+
 ### Show, lock and outline
 
 Each layer row has three toggles:
@@ -62,6 +83,12 @@ The eye, the padlock and the square **above the layer names** act on every layer
 Animate: one click hides, locks or outlines them all, and the next click brings them all back.
 When only some layers are hidden (or locked, or outlined), the first click makes them all alike.
 The camera layer is left alone.
+
+To work on one layer without the others' rows in the way, click the **View only the active
+layer** button beside the **Layers** heading (the one after the parenting view's): the timeline
+shows the active layer's row alone (or an active folder with the layers inside it), following you
+as you pick another layer (with the arrow keys or the stage). The other layers stay on the stage,
+and their settings are untouched. Click the button again to see every row.
 
 To give the frames more room, drag the line between the layer names and the frames to the left
 (or to the right for long layer names). Double-click the line to put it back. AniCraft remembers
@@ -86,6 +113,12 @@ once, the layer's name, whether it shows and is locked, its type (Normal, Mask, 
 or Guided), its outline colour, outlines, onion skin, opacity and height. **OK** applies
 everything as one undo step; **Cancel** changes nothing.
 
+With **several layers selected** (see [Selecting several layers](#selecting-several-layers))
+the window is for all of them. It shows the first layer's settings and says **mixed** beside a
+row where the layers differ. **OK** sets what you changed in the window on every selected
+layer, and leaves the rows you didn't touch as each layer had them. A name belongs to one
+layer, so the Name field is off.
+
 ### Layer opacity
 
 **Opacity** in Layer Properties sets how strongly a layer shows, from 0 to 100 %. For the usual
@@ -100,14 +133,43 @@ Layer opacity is part of your movie: you see it on the stage, in Test Movie and 
 export. (Animate's *Transparent* layer setting is only a view while you work; to see through
 a layer while tracing without changing the movie, use **View as Outlines** instead.)
 
-Layer Properties works on one layer at a time. Editing several layers at once isn't there yet.
+### Layer effects
+
+A layer can have a **colour effect**, a **blend mode** and **filters** of its own. They apply
+to everything the layer draws, together: a Glow on a layer glows around the layer's whole
+picture, and a blend mode blends that picture with the layers below.
+
+Click the layer, and in Properties open **Layer effects**. **Apply to** chooses how far the
+effects reach:
+
+* **Whole layer**: every frame of the layer.
+* **This keyframe**: only the keyframe at the playhead, for as long as it lasts. With a
+  classic or shape tween on it, the colour effect and the filters change smoothly into the next
+  keyframe's, so a layer can fade, blur or change colour over time. The blend mode stays the
+  first keyframe's.
+
+Both can be set on the same layer: the keyframe's effects apply first and the layer's on top.
+If both have a blend mode, the keyframe's is used.
+
+The rows are the ones an instance has (see [Colour effects](drawing.md#colour-effects) and
+[Filters and blend modes](drawing.md#filters-and-blend-modes)): drag filters to reorder them,
+switch one off with its eye, copy and paste them, and apply presets. **Remove Effects** clears
+all three.
+
+With several layers selected, a change applies to all of them, and a row where they differ says
+**mixed**.
+
+Layer effects are part of your movie: they show on the stage, in Test Movie and in every
+export. (Lottie has no filters, and its export report says so.) Folders, the camera layer, mask
+layers and guide layers take no effects. Effects in an Animate file aren't read yet.
 
 ### Folders
 
 Folders keep big timelines tidy.
 
 1. Click the folder button under the layer list, or choose **Insert › Timeline › New Folder**.
-   The folder appears above the active layer.
+   The folder appears above the active layer. With
+   [several layers selected](#selecting-several-layers) they go straight into it.
 2. Drag a layer by its name onto the folder to put it inside, or between two layers of an open
    folder. Drag it above or below a layer outside the folder to take it out again. (With the up
    and down buttons: move a layer in under the folder, and off either end to take it out.)
@@ -200,10 +262,11 @@ As in Animate, the keys keep you moving along the timeline:
 * **F6** or **F7** on a frame that is already a keyframe adds the new keyframe on the *next*
   frame and moves there, so you can draw, press **F6**, draw again, and so on. On any other
   frame they key the frame you're on.
-* With no frames selected (for example after scrubbing the playhead), **F5** adds a frame on
-  every layer that has frames at or after the playhead, so the layers stay in step. Layers that
-  end before the playhead are left alone. When no layer reaches the playhead, it lengthens the
-  layer you're on up to it.
+* With no frames selected (for example after clicking the frame ruler or dragging the
+  playhead), **F5** adds a frame on every layer that has frames at or after the playhead, so
+  the layers stay in step. Layers that end before the playhead are left alone. When no layer
+  reaches the playhead, it lengthens the layer you're on up to it. **Shift+F5** and
+  **Shift+F6** act on every layer there too; **F6** and **F7** key the layer you're on.
 * With a frame selected, the keys act on that frame's layer, and the selection moves with the
   playhead.
 * With several frames selected, **F6** makes every one of them a keyframe of what it showed, and
@@ -218,6 +281,9 @@ An empty frame shows a hint in **Properties › Frame**: press **F7** to start d
 * Click a frame to select it and move the playhead there.
 * **Shift**-click, or drag across frames, to select a range. A selection can span several
   layers.
+* Click the frame ruler, or drag the playhead, to deselect the frames, as in Animate: the
+  ruler isn't a frame of any one layer. **F5** then adds frames on every layer, until you
+  click a frame of one layer again.
 * **Ctrl+Alt+A** selects every frame.
 
 The frame keys, the header buttons and the right-click menu all act on the whole selection.
@@ -248,6 +314,40 @@ too. Pasting inserts the frames, as in Animate. Frames copied from several layer
 the layers below the one you paste into, and AniCraft creates any layers that are missing.
 Symbols travel with the frames, even into another document.
 
+### Reverse Frames
+
+**Modify › Timeline › Reverse Frames** (also in the frames' right-click menu) plays frames
+backwards. Select the frames to reverse; with no frames selected, the whole layer is reversed.
+
+* Drawings change places and keep the time each was held. If you select only the first frame
+  of a long last hold, that hold stays at the end: three drawings followed by a long pause
+  become the three drawings in reverse order, followed by the same pause. Select the whole
+  hold to move it to the front. This is where AniCraft differs from Animate on purpose.
+* Tweens run the other way, with their eases played backwards, so the motion is the same film
+  run in reverse. A selection that cuts a tween part-way grows to the keyframes at its ends.
+* An ordinary motion tween is reversed inside its own span, including its curves, path and
+  pinned anchors. If the range affects a motion tween with explicit path timing or exact affine
+  path evaluation, the whole command is refused. To reverse its artwork, use **Convert to
+  Frame-by-Frame Animation** first, or select frames that leave the tween out.
+* A keyframe moves whole, with its label, sound and frame script.
+
+### Convert to Frame-by-Frame Animation
+
+**Modify › Timeline › Convert to Frame-by-Frame Animation** turns the tween at the playhead
+(or every tween your selected frames touch) into keyframes, one per frame, each holding what
+that frame showed. It works on classic, shape and motion tweens and on tweened armature poses.
+Use it when you want to redraw a tween by hand. From the command line, `every` makes a
+keyframe every second or third frame instead ("on twos", "on threes").
+
+### Distribute to Keyframes
+
+Select several objects on one keyframe and choose **Modify › Timeline › Distribute to
+Keyframes** (or right-click them on the stage): each object gets a keyframe of its own, one
+frame after another, the bottom object first. It is a quick way to turn drawings made side by
+side, or a set of imported pictures, into an animation. Objects you didn't select stay on the
+first keyframe. If the keyframe is held for fewer frames than there are objects, frames are
+added and the keyframes after it move right; nothing is overwritten.
+
 ### Frame labels
 
 Give a keyframe a name in **Properties › Frame › Label**. Labels show on the timeline, and
@@ -269,9 +369,9 @@ To see the movie with its buttons and scripts working, use **Control › Test Mo
 
 ### Frame rate
 
-The header shows the frame rate. To change it, click an empty part of the stage so nothing is
-selected, then set **Properties › Document › Frame rate** (1 to 120 fps; fractional rates such
-as 29.97 work too).
+The header shows the frame rate. To change it, click it there and type a new one, or drag it
+(1 to 120 fps; fractional rates such as 29.97 work too). It is the same value as
+**Properties › Document › Frame rate**, which shows when nothing is selected.
 
 ### Zooming the frames
 

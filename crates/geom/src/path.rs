@@ -40,7 +40,9 @@ impl Path {
         use std::fmt::Write;
         let mut s = String::with_capacity(self.cmds.len() * 16);
         let pt = |s: &mut String, p: Vec2| {
-            let _ = write!(s, "{} {}", p.x, p.y);
+            // Non-finite values would be rejected by `from_svg`; write 0 so a save always reloads.
+            let f = |v: f32| if v.is_finite() { v } else { 0.0 };
+            let _ = write!(s, "{} {}", f(p.x), f(p.y));
         };
         for c in &self.cmds {
             match *c {
@@ -313,6 +315,126 @@ impl Path {
         p
     }
 
+    /// Ellipse centred at `(cx, cy)` built from eight cubic arcs (a node every 45 degrees,
+    /// starting at the right), as the Oval tool draws it.
+    pub fn ellipse8(cx: f32, cy: f32, rx: f32, ry: f32) -> Path {
+        // Control-arm length for a 45 degree arc: 4/3 * tan(pi / 16).
+        const K: f32 = 0.265_216_5;
+        const STEP: f32 = std::f32::consts::FRAC_PI_4;
+        let mut p = Path::new();
+        p.move_to(Vec2::new(cx + rx, cy));
+        for i in 0..8 {
+            let (s0, c0) = (i as f32 * STEP).sin_cos();
+            let (s1, c1) = ((i + 1) as f32 * STEP).sin_cos();
+            let end = if i == 7 { Vec2::new(cx + rx, cy) } else { Vec2::new(cx + rx * c1, cy + ry * s1) };
+            p.cubic_to(
+                Vec2::new(cx + rx * (c0 - K * s0), cy + ry * (s0 + K * c0)),
+                Vec2::new(cx + rx * (c1 + K * s1), cy + ry * (s1 - K * c1)),
+                end,
+            );
+        }
+        p.close();
+        p
+    }
+
+    /// The Rectangle Primitive's outline (ADR 0142): a rectangle whose corners each have their own
+    /// radius, clockwise from the top-left. A negative radius turns the corner inwards (a
+    /// quarter circle cut out of it). Each radius is held to half the shorter side.
+    pub fn corner_rect(x: f32, y: f32, w: f32, h: f32, radii: [f32; 4]) -> Path {
+        let (x, x1) = if w < 0.0 { (x + w, x) } else { (x, x + w) };
+        let (y, y1) = if h < 0.0 { (y + h, y) } else { (y, y + h) };
+        let most = ((x1 - x).min(y1 - y) * 0.5).max(0.0);
+        let (right, down, left, up) = (Vec2::new(1.0, 0.0), Vec2::new(0.0, 1.0), Vec2::new(-1.0, 0.0), Vec2::new(0.0, -1.0));
+        // Each corner, the way its edge arrives and the way the next one leaves.
+        let corners = [(Vec2::new(x1, y), right, down, radii[1]), (Vec2::new(x1, y1), down, left, radii[2]), (Vec2::new(x, y1), left, up, radii[3]), (Vec2::new(x, y), up, right, radii[0])];
+        let held = |r: f32| if r.is_finite() { r.clamp(-most, most) } else { 0.0 };
+        let mut p = Path::new();
+        let start = Vec2::new(x, y) + right * held(radii[0]).abs();
+        p.move_to(start);
+        let mut cur = start;
+        for (at, arrive, leave, r) in corners {
+            let r = held(r);
+            let a = r.abs();
+            let (from, to) = (at - arrive * a, at + leave * a);
+            // The last edge back to a square first corner is the one `close` draws.
+            if from.distance(cur) > 1e-6 && (a > 1e-6 || from.distance(start) > 1e-6) {
+                p.line_to(from);
+            }
+            if a > 1e-6 {
+                let k = a * KAPPA;
+                // Outwards the arc leaves along its edge; inwards it turns round the corner itself.
+                let (c1, c2) = if r > 0.0 { (from + arrive * k, to - leave * k) } else { (from + leave * k, to - arrive * k) };
+                p.cubic_to(c1, c2, to);
+            }
+            cur = to;
+        }
+        p.close();
+        p
+    }
+
+    /// The Oval Primitive's outline (ADR 0142): the part of the oval of `radii` round `centre` from `start` to `end`
+    /// degrees, clockwise on the screen from three o'clock, with a hole of `inner` (0 to 0.99
+    /// of the radius). Equal angles are the whole oval ([`Path::ellipse8`] when there is no
+    /// hole). `closed` joins a part's ends through the centre (or along the hole); otherwise
+    /// it is an open arc.
+    pub fn oval_part(centre: Vec2, radii: Vec2, start: f32, end: f32, inner: f32, closed: bool) -> Path {
+        let (cx, cy, rx, ry) = (centre.x, centre.y, radii.x, radii.y);
+        let ok = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let (start, end) = (ok(start).rem_euclid(360.0), ok(end).rem_euclid(360.0));
+        let inner = ok(inner).clamp(0.0, 0.99);
+        let sweep = (end - start).rem_euclid(360.0);
+        let whole = !(1e-3..=360.0 - 1e-3).contains(&sweep);
+        let at = |deg: f32, k: f32| {
+            let (s, c) = deg.to_radians().sin_cos();
+            Vec2::new(cx + rx * k * c, cy + ry * k * s)
+        };
+        // An arc of `sweep` degrees from `from` (either way round), in pieces of 45 at most.
+        let arc = |p: &mut Path, from: f32, sweep: f32, k: f32| {
+            let n = ((sweep.abs() / 45.0) - 1e-4).ceil().clamp(1.0, 8.0) as u32;
+            let step = (sweep / n as f32).to_radians();
+            let arm = 4.0 / 3.0 * (step / 4.0).tan();
+            for i in 0..n {
+                let (a0, a1) = (from.to_radians() + step * i as f32, from.to_radians() + step * (i + 1) as f32);
+                let ((s0, c0), (s1, c1)) = (a0.sin_cos(), a1.sin_cos());
+                p.cubic_to(
+                    Vec2::new(cx + rx * k * (c0 - arm * s0), cy + ry * k * (s0 + arm * c0)),
+                    Vec2::new(cx + rx * k * (c1 + arm * s1), cy + ry * k * (s1 - arm * c1)),
+                    if i + 1 == n { at(from + sweep, k) } else { Vec2::new(cx + rx * k * c1, cy + ry * k * s1) },
+                );
+            }
+        };
+        if whole {
+            let mut p = Path::ellipse8(cx, cy, rx, ry);
+            if inner > 0.0 {
+                // The hole runs the other way, so it is a hole under either fill rule.
+                p.move_to(at(0.0, inner));
+                arc(&mut p, 0.0, -360.0, inner);
+                p.close();
+            }
+            return p;
+        }
+        let mut p = Path::new();
+        p.move_to(at(start, 1.0));
+        arc(&mut p, start, sweep, 1.0);
+        match (closed, inner > 0.0) {
+            (true, true) => {
+                p.line_to(at(start + sweep, inner));
+                arc(&mut p, start + sweep, -sweep, inner);
+                p.close();
+            }
+            (true, false) => {
+                p.line_to(Vec2::new(cx, cy));
+                p.close();
+            }
+            (false, true) => {
+                p.move_to(at(start, inner));
+                arc(&mut p, start, sweep, inner);
+            }
+            (false, false) => {}
+        }
+        p
+    }
+
     /// The PolyStar tool's outline (ADR 0080): a regular polygon of `sides` corners, or a star of
     /// `sides` points whose inner corners are at [`star_inner_radius`] for `point_size`, centred
     /// at `(cx, cy)` with the first corner straight up.
@@ -420,6 +542,14 @@ impl Path {
     /// Flattens under `m` into polylines whose deviation from the true curve is at most
     /// `tolerance` (in output units). Non-finite points are dropped.
     pub fn flatten(&self, m: &Affine, tolerance: f32) -> Vec<Polyline> {
+        self.flatten_with(m, tolerance, |_| false)
+    }
+
+    /// [`Path::flatten`], except that a curve `chord` says yes to becomes one line to its end
+    /// point. `chord` is given the curve's control points under `m`, its start first (three for
+    /// a quadratic, four for a cubic); a curve lies inside their hull. For a caller that knows
+    /// where the shape of a curve can't matter (a renderer, far outside its surface).
+    pub fn flatten_with(&self, m: &Affine, tolerance: f32, chord: impl Fn(&[Vec2]) -> bool) -> Vec<Polyline> {
         let tol = if tolerance.is_finite() && tolerance > 1e-4 { tolerance } else { 0.1 };
         let mut out: Vec<Polyline> = Vec::new();
         let mut cur = Polyline::default();
@@ -456,7 +586,7 @@ impl Path {
                         push_finite(&mut cur.points, last);
                     }
                     let dd = (last - c1 * 2.0 + p).length();
-                    let n = segments(0.25 * dd, tol);
+                    let n = if chord(&[last, c1, p]) { 1 } else { segments(0.25 * dd, tol) };
                     for i in 1..=n {
                         let t = i as f32 / n as f32;
                         let mt = 1.0 - t;
@@ -471,7 +601,7 @@ impl Path {
                         push_finite(&mut cur.points, last);
                     }
                     let dd = (last - c1 * 2.0 + c2).length().max((c1 - c2 * 2.0 + p).length());
-                    let n = segments(0.75 * dd, tol);
+                    let n = if chord(&[last, c1, c2, p]) { 1 } else { segments(0.75 * dd, tol) };
                     for i in 1..=n {
                         let t = i as f32 / n as f32;
                         let mt = 1.0 - t;
@@ -619,6 +749,55 @@ mod tests {
         assert_eq!(polystar_corners(0.0, 0.0, 1.0, u32::MAX, false, 0.5).len(), POLYSTAR_MAX_SIDES as usize);
     }
 
+    /// Corner radii are each their own: a zero corner is the corner, a positive one stays
+    /// inside the rectangle and leaves the corner out, a negative one cuts further in.
+    #[test]
+    fn corner_rect_rounds_each_corner_its_own_way() {
+        let plain = Path::corner_rect(0.0, 0.0, 100.0, 60.0, [0.0; 4]);
+        assert_eq!(plain.cmds.len(), Path::rect(0.0, 0.0, 100.0, 60.0).cmds.len());
+        let p = Path::corner_rect(0.0, 0.0, 100.0, 60.0, [20.0, 0.0, -20.0, 500.0]);
+        let b = p.bounds();
+        assert_eq!((b.min, b.max), (Vec2::new(0.0, 0.0), Vec2::new(100.0, 60.0)));
+        let inside = |x: f32, y: f32| p.contains(Vec2::new(x, y), &Affine::IDENTITY, FillRule::NonZero);
+        assert!(!inside(2.0, 2.0), "the rounded top-left corner is cut");
+        assert!(inside(98.0, 2.0), "the square top-right corner is whole");
+        assert!(!inside(90.0, 50.0) && inside(78.0, 38.0), "the inverted corner cuts a quarter circle out");
+        assert!(!inside(5.0, 55.0) && inside(30.0, 30.0), "a radius past half the side is held to it");
+        // Every radius zero or not, the outline is one closed loop.
+        assert_eq!(p.cmds.iter().filter(|c| matches!(c, PathCmd::MoveTo(_))).count(), 1);
+        assert!(Path::corner_rect(0.0, 0.0, 10.0, 10.0, [f32::NAN, f32::INFINITY, -f32::INFINITY, 1.0]).bounds().max.is_finite());
+    }
+
+    /// The oval's parts: whole with no hole is the Oval tool's outline; a part runs clockwise
+    /// from its start angle; a hole is a hole; an open part has no closing edge.
+    #[test]
+    fn oval_part_draws_pies_rings_and_arcs() {
+        assert_eq!(Path::oval_part(Vec2::new(5.0, 6.0), Vec2::new(40.0, 20.0), 0.0, 0.0, 0.0, true), Path::ellipse8(5.0, 6.0, 40.0, 20.0));
+        assert_eq!(Path::oval_part(Vec2::new(5.0, 6.0), Vec2::new(40.0, 20.0), 90.0, 450.0, 0.0, true), Path::ellipse8(5.0, 6.0, 40.0, 20.0));
+        let inside = |p: &Path, x: f32, y: f32| p.contains(Vec2::new(x, y), &Affine::IDENTITY, FillRule::NonZero);
+        // The quarter from three o'clock to six o'clock (down is clockwise on the screen).
+        let pie = Path::oval_part(Vec2::new(0.0, 0.0), Vec2::new(50.0, 50.0), 0.0, 90.0, 0.0, true);
+        assert!(inside(&pie, 20.0, 20.0) && !inside(&pie, 20.0, -20.0) && !inside(&pie, -20.0, 20.0));
+        // The other three quarters.
+        let rest = Path::oval_part(Vec2::new(0.0, 0.0), Vec2::new(50.0, 50.0), 90.0, 0.0, 0.0, true);
+        assert!(!inside(&rest, 20.0, 20.0) && inside(&rest, 20.0, -20.0) && inside(&rest, -20.0, 20.0));
+        let ring = Path::oval_part(Vec2::new(0.0, 0.0), Vec2::new(50.0, 50.0), 0.0, 0.0, 0.5, true);
+        assert!(!inside(&ring, 0.0, 0.0) && inside(&ring, 40.0, 0.0));
+        assert!(!ring.contains(Vec2::ZERO, &Affine::IDENTITY, FillRule::EvenOdd));
+        let ring_part = Path::oval_part(Vec2::new(0.0, 0.0), Vec2::new(50.0, 50.0), 0.0, 90.0, 0.5, true);
+        assert!(!inside(&ring_part, 10.0, 10.0) && inside(&ring_part, 28.0, 28.0));
+        let arc = Path::oval_part(Vec2::new(0.0, 0.0), Vec2::new(50.0, 50.0), 0.0, 90.0, 0.0, false);
+        assert!(!arc.cmds.iter().any(|c| matches!(c, PathCmd::Close | PathCmd::LineTo(_))));
+        // Points of the arc are on the oval.
+        for pl in Path::oval_part(Vec2::new(0.0, 0.0), Vec2::new(50.0, 30.0), 10.0, 300.0, 0.0, false).flatten(&Affine::IDENTITY, 0.01) {
+            for q in pl.points {
+                let r = (q.x / 50.0).hypot(q.y / 30.0);
+                assert!((r - 1.0).abs() < 2e-3, "{q:?}: {r}");
+            }
+        }
+        assert!(Path::oval_part(Vec2::new(0.0, 0.0), Vec2::new(5.0, 5.0), f32::NAN, f32::INFINITY, f32::NAN, true).bounds().max.is_finite());
+    }
+
     #[test]
     fn rounded_rect_negative_size_matches_rect_bounds() {
         for (w, h) in [(-10.0, 10.0), (10.0, -10.0), (-10.0, -10.0)] {
@@ -626,6 +805,24 @@ mod tests {
             let e = Path::rect(0.0, 0.0, w, h).bounds();
             assert_eq!((b.min, b.max), (e.min, e.max), "w={w} h={h}");
         }
+    }
+
+    #[test]
+    fn non_finite_coordinates_round_trip_as_zero() {
+        let mut p = Path::default();
+        p.cmds.push(PathCmd::MoveTo(Vec2::new(0.0, 0.0)));
+        p.cmds.push(PathCmd::LineTo(Vec2::new(f32::INFINITY, 1.0)));
+        p.cmds.push(PathCmd::LineTo(Vec2::new(f32::NAN, f32::NEG_INFINITY)));
+        let json = serde_json::to_string(&p).unwrap();
+        let back: Path = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            back.cmds,
+            vec![
+                PathCmd::MoveTo(Vec2::new(0.0, 0.0)),
+                PathCmd::LineTo(Vec2::new(0.0, 1.0)),
+                PathCmd::LineTo(Vec2::new(0.0, 0.0)),
+            ]
+        );
     }
 
     #[test]

@@ -16,6 +16,7 @@ pub fn tool_topic(t: Tool) -> &'static str {
     match t {
         Tool::Select => "drawing.md#the-tools",
         Tool::Subselect => "drawing.md#editing-points-with-subselection",
+        Tool::Lasso => "drawing.md#the-lasso-tool",
         Tool::Transform => "drawing.md#transforming-artwork",
         Tool::Warp => "masks-guides-camera-bones.md#asset-warp",
         Tool::GradientTransform => "drawing.md#gradients-and-bitmap-fills",
@@ -25,6 +26,7 @@ pub fn tool_topic(t: Tool) -> &'static str {
         Tool::Pen => "drawing.md#the-pen",
         Tool::Text => "text.md#typing-text",
         Tool::Pencil | Tool::Rect | Tool::Oval | Tool::Star | Tool::Line => "drawing.md#drawing-shapes-and-lines",
+        Tool::RectPrimitive | Tool::OvalPrimitive => "drawing.md#rectangle-and-oval-primitives",
         Tool::Brush | Tool::PaintBrush => "drawing.md#the-brush",
         Tool::Eraser => "drawing.md#eraser",
         Tool::PaintBucket | Tool::InkBottle | Tool::Eyedropper => "drawing.md#paint-bucket-ink-bottle-and-eyedropper",
@@ -39,6 +41,7 @@ pub fn panel_topic(p: Panel) -> &'static str {
     match p {
         Panel::Properties => "workspace.md#properties",
         Panel::Align => "drawing.md#align-and-distribute",
+        Panel::Array => "drawing.md#arrays",
         Panel::Colour => "drawing.md#choosing-colours",
         Panel::Library => "symbols-and-library.md#the-library-panel",
         Panel::MovieExplorer => "workspace.md#the-movie-explorer",
@@ -49,6 +52,7 @@ pub fn panel_topic(p: Panel) -> &'static str {
         Panel::Actions => "interactivity.md#the-actions-panel",
         Panel::Output => "workspace.md#colour-and-output",
         Panel::Swatches => "drawing.md#swatches",
+        Panel::FramePicker => "symbols-and-library.md#the-frame-picker",
         Panel::Tools => "drawing.md#the-tools",
     }
 }
@@ -66,7 +70,9 @@ pub enum Dialog {
     FindReplace,
     BrushLibrary,
     ConvertSymbol,
+    NewSymbol,
     ShapeEdges,
+    TraceBitmap,
     LayerProperties,
     EditGrid,
     EditGuides,
@@ -89,7 +95,7 @@ pub enum Dialog {
 }
 
 impl Dialog {
-    pub const ALL: [Dialog; 30] = [
+    pub const ALL: [Dialog; 32] = [
         Dialog::Preferences,
         Dialog::Shortcuts,
         Dialog::Licenses,
@@ -100,7 +106,9 @@ impl Dialog {
         Dialog::FindReplace,
         Dialog::BrushLibrary,
         Dialog::ConvertSymbol,
+        Dialog::NewSymbol,
         Dialog::ShapeEdges,
+        Dialog::TraceBitmap,
         Dialog::LayerProperties,
         Dialog::EditGrid,
         Dialog::EditGuides,
@@ -135,7 +143,9 @@ impl Dialog {
             Dialog::FindReplace => "find_replace",
             Dialog::BrushLibrary => "brush_library",
             Dialog::ConvertSymbol => "convert_symbol",
+            Dialog::NewSymbol => "new_symbol",
             Dialog::ShapeEdges => "shape_edges",
+            Dialog::TraceBitmap => "trace_bitmap",
             Dialog::LayerProperties => "layer_props",
             Dialog::EditGrid => "edit_grid",
             Dialog::EditGuides => "edit_guides",
@@ -165,8 +175,9 @@ impl Dialog {
             Dialog::PublishProgress => "exporting-and-publish.md#publish",
             Dialog::FindReplace => "workspace.md#find-and-replace",
             Dialog::BrushLibrary => "drawing.md#the-brush",
-            Dialog::ConvertSymbol => "symbols-and-library.md#making-a-symbol",
+            Dialog::ConvertSymbol | Dialog::NewSymbol => "symbols-and-library.md#making-a-symbol",
             Dialog::ShapeEdges => "drawing.md#lines-to-fills-expanding-and-softening-fills",
+            Dialog::TraceBitmap => "images-and-sound.md#trace-bitmap",
             Dialog::LayerProperties => "timeline.md#layer-properties",
             Dialog::EditGrid | Dialog::EditGuides => "drawing.md#rulers-grid-and-guides",
             Dialog::Plugins => "plugins.md#managing-plug-ins",
@@ -195,12 +206,17 @@ pub const COMMAND_TOPICS: &[(&str, &str)] = &[
     ("actions.", "interactivity.md#the-actions-panel"),
     ("align.", "drawing.md#align-and-distribute"),
     ("arrange.", "drawing.md#stacking-order"),
+    ("array.", "drawing.md#arrays"),
     ("bone.", "masks-guides-camera-bones.md#bones-and-inverse-kinematics"),
     ("brush.", "drawing.md#the-brush"),
     ("camera.", "masks-guides-camera-bones.md#the-camera"),
     ("control.", "interactivity.md#test-movie"),
     ("desktop.", "getting-started.md#running-the-appimage"),
     ("doc.", "workspace.md#properties"),
+    ("data.", "data-driven-animation.md#binding-a-column-to-an-instance"),
+    ("data.bake", "data-driven-animation.md#baking-to-keyframes"),
+    ("data.import_table", "data-driven-animation.md#importing-a-table"),
+    ("data.set_key", "data-driven-animation.md#a-row-per-frame-or-a-row-per-time"),
     ("draw.", "drawing.md#drawing-shapes-and-lines"),
     ("ease.", "tweens.md#easing"),
     ("edit.", "drawing.md#clipboard-and-duplicates"),
@@ -212,6 +228,9 @@ pub const COMMAND_TOPICS: &[(&str, &str)] = &[
     ("file.new", "getting-started.md#the-start-screen"),
     ("file.export", "exporting-and-publish.md#exporting-one-format"),
     ("file.import", "images-and-sound.md#importing-images"),
+    ("file.import_video", "images-and-sound.md#importing-video"),
+    ("file.video_info", "images-and-sound.md#importing-video"),
+    ("layer.set_video", "images-and-sound.md#importing-video"),
     ("file.publish", "exporting-and-publish.md#publish"),
     ("file.recovery", "getting-started.md#autosave-and-crash-recovery"),
     ("filter.", "drawing.md#filters-and-blend-modes"),
@@ -220,12 +239,21 @@ pub const COMMAND_TOPICS: &[(&str, &str)] = &[
     ("instance.", "symbols-and-library.md#instance-properties"),
     ("layer.", "timeline.md#layers"),
     ("library.", "symbols-and-library.md#the-library-panel"),
+    ("library.new_symbol", "symbols-and-library.md#making-a-symbol"),
     ("macro.", "saved-commands.md#saving-steps-as-a-command"),
     ("modify.", "drawing.md#transforming-artwork"),
+    ("modify.convert_to_bitmap", "images-and-sound.md#convert-to-bitmap"),
     ("modify.convert_to_symbol", "symbols-and-library.md#making-a-symbol"),
     ("modify.expand_fill", "drawing.md#lines-to-fills-expanding-and-softening-fills"),
     ("modify.lines_to_fills", "drawing.md#lines-to-fills-expanding-and-softening-fills"),
+    ("modify.optimize", "drawing.md#smoothing-straightening-and-optimizing-curves"),
+    ("modify.smooth", "drawing.md#smoothing-straightening-and-optimizing-curves"),
+    ("modify.advanced_smooth", "drawing.md#smoothing-straightening-and-optimizing-curves"),
+    ("modify.advanced_straighten", "drawing.md#smoothing-straightening-and-optimizing-curves"),
+    ("modify.distort", "drawing.md#distort"),
     ("modify.soften_fill_edges", "drawing.md#lines-to-fills-expanding-and-softening-fills"),
+    ("modify.straighten", "drawing.md#smoothing-straightening-and-optimizing-curves"),
+    ("modify.trace_bitmap", "images-and-sound.md#trace-bitmap"),
     ("motion.", "tweens.md#motion-tweens"),
     ("paint.", "drawing.md#paint-bucket-ink-bottle-and-eyedropper"),
     ("path.", "drawing.md#editing-points-with-subselection"),
@@ -323,11 +351,11 @@ pub fn offer(app: &mut App, ctx: &egui::Context, subject: Subject) {
 
 /// The dialog drawn on `layer`, if it is one of ours.
 fn dialog_on(layer: egui::LayerId) -> Option<Dialog> {
-    Dialog::ALL.into_iter().find(|d| d.window_id().is_some_and(|w| layer.id == egui::Id::new(w)))
+    Dialog::ALL.into_iter().find(|d| d.window_id().is_some_and(|w| layer.id == egui::Id::unique(w)))
 }
 
 fn visible(ctx: &egui::Context, d: Dialog) -> bool {
-    d.window_id().is_some_and(|w| ctx.memory(|m| m.areas().is_visible(&egui::LayerId::new(egui::Order::Middle, egui::Id::new(w)))))
+    d.window_id().is_some_and(|w| ctx.memory(|m| m.areas().is_visible(&egui::LayerId::new(egui::Order::Middle, egui::Id::unique(w)))))
 }
 
 /// What F1 is about now. `pointer`: whether the pointer counts (not when the request comes from
@@ -340,12 +368,21 @@ pub fn subject(app: &App, ctx: &egui::Context, pointer: bool) -> Subject {
     if let Some(p) = &app.prompt {
         return Subject::Command(p.cmd.to_string());
     }
-    if app.convert.is_some() {
-        return Subject::Dialog(Dialog::ConvertSymbol);
+    if let Some(d) = &app.convert {
+        return match d.purpose {
+            crate::convert_symbol::Purpose::Symbol => Subject::Dialog(Dialog::ConvertSymbol),
+            crate::convert_symbol::Purpose::MotionTween { .. } => Subject::Topic("tweens.md#motion-tweens"),
+        };
+    }
+    if app.new_symbol.is_some() {
+        return Subject::Dialog(Dialog::NewSymbol);
     }
     // Expand Fill and Soften Fill Edges (ADR 0109).
     if app.shape_dialog.is_some() {
         return Subject::Dialog(Dialog::ShapeEdges);
+    }
+    if app.trace.is_some() {
+        return Subject::Dialog(Dialog::TraceBitmap);
     }
     // Convert Audio to Keyframes and Auto Lip-Sync (ADR 0114).
     if let Some(d) = &app.audio_keys {

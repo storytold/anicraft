@@ -211,6 +211,35 @@ pub fn menu_bar_keys() -> bool {
     keys_os() != Os::Mac
 }
 
+/// In a browser: whether the editor takes this key press from the browser, which would
+/// otherwise act on it (F5 reloads the page, Ctrl+R too, Ctrl+D bookmarks it, Alt+F opens the
+/// browser's menu). `bound` is every chord the editor acts on; `alt_menus` says Alt reaches the
+/// menu bar (ADR 0064).
+///
+/// A key is taken only when the editor uses it, so the browser keeps the rest (F12, Ctrl+T,
+/// Alt+D: the ways out of the page by keyboard). Plain typing keys are never taken (that would
+/// stop text reaching a text field), nor are cut, copy and paste, which arrive as the
+/// browser's clipboard events.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn claims_key(bound: &[(egui::Modifiers, egui::Key)], alt_menus: bool, pressed: egui::Modifiers, key: Option<egui::Key>) -> bool {
+    use egui::Key;
+    let Some(key) = key else {
+        // Alt by itself focuses the browser's own menu; here it focuses the editor's.
+        return alt_menus && pressed.alt && !pressed.ctrl && !pressed.command && !pressed.shift;
+    };
+    let chorded = pressed.ctrl || pressed.command || pressed.alt;
+    if chorded && !pressed.alt && matches!(key, Key::C | Key::X | Key::V) {
+        return false;
+    }
+    let function = matches!(key, Key::F1 | Key::F2 | Key::F3 | Key::F4 | Key::F5 | Key::F6 | Key::F7 | Key::F8 | Key::F9 | Key::F10 | Key::F11 | Key::F12);
+    if !chorded && !function {
+        return false;
+    }
+    // As egui matches a shortcut: extra Shift or Alt held still presses it. But a plain letter's
+    // binding (a tool key) is not a chord to take with Alt held: on a Mac that types a character.
+    bound.iter().any(|(m, k)| *k == key && (function || m.ctrl || m.command || m.alt) && pressed.matches_logically(*m))
+}
+
 pub fn set_mac_glyphs(available: bool) {
     MAC_GLYPHS.store(available, Ordering::Relaxed);
 }
@@ -299,11 +328,15 @@ pub fn portable_root_for(os: Os, exe: &Path, appimage: Option<&Path>, is_file: &
 /// Where this copy keeps its data, decided once at start.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Placement {
-    /// The portable data folder, when this copy is portable and the folder can be written.
+    /// The portable data folder, when this copy is portable and the folder can be written; the
+    /// Nightly profile root when this process was launched for one.
     pub portable: Option<PathBuf>,
     /// A portable copy whose data folder can't be written (a read-only disc or share): the
     /// folder and why. The user's settings folder is used instead, and Preferences says so.
     pub unwritable: Option<(PathBuf, String)>,
+    /// The Nightly profile the Launcher selected: every folder below is inside it (portable, so
+    /// [`config_dir_for`] returns it too) and nothing of stable's is read or written.
+    pub profile: Option<PathBuf>,
 }
 
 /// Whether `dir` can be made and written to (a small probe file, removed again).
@@ -321,8 +354,8 @@ fn writable(dir: &Path) -> Result<(), String> {
 pub fn placement_for(root: Option<&Path>, can_write: &dyn Fn(&Path) -> Result<(), String>) -> Placement {
     let Some(data) = root.map(|r| r.join(PORTABLE_DATA)) else { return Placement::default() };
     match can_write(&data) {
-        Ok(()) => Placement { portable: Some(data), unwritable: None },
-        Err(e) => Placement { portable: None, unwritable: Some((data, e)) },
+        Ok(()) => Placement { portable: Some(data), unwritable: None, profile: None },
+        Err(e) => Placement { portable: None, unwritable: Some((data, e)), profile: None },
     }
 }
 
@@ -335,6 +368,12 @@ pub fn placement() -> &'static Placement {
         return Placement::default();
         #[cfg(not(target_arch = "wasm32"))]
         {
+            // A Nightly profile replaces the portable and installed layouts wholesale: its root
+            // was validated before the first folder below was opened (`profile_root`, which also
+            // probed that it is writable), so nothing of stable's is consulted.
+            if let Some(root) = crate::launch_profile::current().root() {
+                return Placement { portable: Some(root.to_path_buf()), unwritable: None, profile: Some(root.to_path_buf()) };
+            }
             let Ok(exe) = std::env::current_exe() else { return Placement::default() };
             let root = portable_root_for(OS, &exe, appimage().as_deref(), &|p| p.is_file());
             placement_for(root.as_deref(), &writable)
@@ -387,6 +426,10 @@ pub fn config_dir_for(os: Os, portable: Option<&Path>, env: &dyn Fn(&str) -> Opt
 /// Where preferences, autosave, logs, plug-ins, templates and thumbnails live: the portable data
 /// folder, or the user's settings folder ([`config_dir_for`]).
 pub fn config_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    if let Some(d) = TEST_CONFIG_DIR.with(|d| d.borrow().clone()) {
+        return Some(d);
+    }
     config_dir_for(OS, placement().portable.as_deref(), &|k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from))
 }
 
@@ -492,8 +535,16 @@ pub fn recovery_dir_overridden() -> bool {
 
 #[cfg(test)]
 thread_local! {
+    /// A test's own settings folder (each test runs on its own thread, so no other sees it).
+    static TEST_CONFIG_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
     /// A test's own recovery folder (each test runs on its own thread, so no other sees it).
     static TEST_RECOVERY_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Points this test's apps at a settings folder of its own (`None`: back to none).
+#[cfg(test)]
+pub fn set_config_dir_for_tests(dir: Option<PathBuf>) {
+    TEST_CONFIG_DIR.with(|d| *d.borrow_mut() = dir);
 }
 
 /// Points this test's apps at a recovery folder of its own (`None`: back to none).
@@ -619,6 +670,7 @@ pub fn unavailable(cmd: &str) -> Option<&'static str> {
     }
     match cmd {
         "file.export_video" => Some(tr_noop!("Video export runs ffmpeg, which a web browser can't start: use the desktop app, or export an animated GIF or a PNG sequence")),
+        "file.import_video" | "file.video_info" | "layer.set_video" => Some(tr_noop!("Importing video runs ffmpeg, which a web browser can't start: use the desktop app, or import the frames as PNG images")),
         "plugin.install" | "plugin.remove" | "plugin.reload" => Some(tr_noop!("Plug-ins are installed into a folder on your computer: use the desktop app")),
         "desktop.integrate" | "desktop.remove" | "desktop.status" => Some(tr_noop!("The applications menu belongs to an AppImage on Linux: use the desktop app")),
         "file.save_as_template" => Some(tr_noop!("Your templates are kept in a folder on your computer: use the desktop app (the built-in templates work here)")),
@@ -689,13 +741,81 @@ pub fn plugins_dir() -> Option<PathBuf> {
 /// Linux desktop entry, AppStream and MIME package names, the Flatpak id and the macOS bundle id.
 pub const APP_ID: &str = "ai.storyteller.anicraft";
 
+/// The Nightly window identity: the Wayland app_id / X11 class and the Windows AUMID
+/// (`src/process_identity.rs`), so docks, taskbars and window rules keep Nightly apart from
+/// Stable. The package and bundle use `APP_ID_NIGHTLY` instead; they are two different strings.
+pub const APP_ID_NIGHTLY: &str = "ai.storyteller.anicraft.nightly-v1";
+
+/// The package, macOS bundle and Launcher identity of the Nightly flavor. The artifacts carry it
+/// (`packaging/nightly-common.sh`, `packaging/macos/nightly-lib.sh`, `nightly_plist.py`, the
+/// policy), not this binary, so it is kept here only beside the window id: two strings, never one.
+#[allow(dead_code)]
+pub const APP_ID_NIGHTLY_PACKAGE: &str = "ai.storyteller.anicraft.nightly";
+
+/// Which channel this process is: `Stable`, or the Nightly column selected before the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchIdentity {
+    Stable,
+    NightlyV1,
+}
+
+static IDENTITY: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Set once, before the first icon, window or folder is touched.
+pub fn select_identity(identity: LaunchIdentity) -> Result<(), String> {
+    let value = match identity {
+        LaunchIdentity::Stable => 1,
+        LaunchIdentity::NightlyV1 => 2,
+    };
+    IDENTITY
+        .compare_exchange(0, value, std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire)
+        .map(|_| ())
+        .map_err(|_| tr!("the window launch identity was already selected").into())
+}
+
+pub fn identity() -> LaunchIdentity {
+    if IDENTITY.load(std::sync::atomic::Ordering::Acquire) == 2 { LaunchIdentity::NightlyV1 } else { LaunchIdentity::Stable }
+}
+
+/// The window's app id for a channel: stable keeps its implicit one where Windows needs it.
+pub const fn app_id_for(identity: LaunchIdentity) -> &'static str {
+    match identity {
+        LaunchIdentity::Stable => APP_ID,
+        LaunchIdentity::NightlyV1 => APP_ID_NIGHTLY,
+    }
+}
+
+pub fn app_id() -> &'static str {
+    app_id_for(identity())
+}
+
+/// The name the window, the About box and the taskbar show. A product name, so it is not
+/// translated (the channel is said in text, never only in the art).
+pub const fn name_for(identity: LaunchIdentity) -> &'static str {
+    match identity {
+        LaunchIdentity::Stable => tr_noop!("AniCraft"),
+        LaunchIdentity::NightlyV1 => tr_noop!("AniCraft Nightly"),
+    }
+}
+
+pub fn name() -> &'static str {
+    name_for(identity())
+}
+
+/// Whether the services that belong to one installed copy may run: the updater, the control
+/// port, the agent link and the applications-menu entry. Nightly has none of them.
+pub fn stable_services_allowed() -> bool {
+    identity() == LaunchIdentity::Stable
+}
+
 /// Main-window chrome. Keep the native title bar on macOS so it cannot cover the egui menu row.
 /// Windows and Linux use their native frames too.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn viewport(b: egui::ViewportBuilder) -> egui::ViewportBuilder {
     // The Wayland app_id / X11 class: docks match it to the installed desktop entry
-    // (packaging/linux/ai.storyteller.anicraft.desktop) for the icon and the launcher.
-    chrome(OS, b.with_app_id(APP_ID).with_icon(app_icon()))
+    // (packaging/linux/ai.storyteller.anicraft.desktop) for the icon and the launcher. Nightly
+    // has its own id, so window rules and docks never group the two.
+    chrome(OS, b.with_app_id(app_id()).with_icon(app_icon()))
 }
 
 /// The window chrome for `os`. The egui menu row is ordinary window content, below the native
@@ -710,7 +830,7 @@ fn chrome(_os: Os, b: egui::ViewportBuilder) -> egui::ViewportBuilder {
 /// it with the editor, and the same icon. Native frames everywhere.
 pub fn secondary_window(b: egui::ViewportBuilder) -> egui::ViewportBuilder {
     #[cfg(not(target_arch = "wasm32"))]
-    return b.with_app_id(APP_ID).with_icon(app_icon());
+    return b.with_app_id(app_id()).with_icon(app_icon());
     #[cfg(target_arch = "wasm32")]
     b
 }
@@ -719,11 +839,19 @@ pub fn secondary_window(b: egui::ViewportBuilder) -> egui::ViewportBuilder {
 /// the tile on Apple's grid (with its transparent margin); elsewhere the full-bleed tile.
 #[cfg(not(target_arch = "wasm32"))]
 fn app_icon() -> egui::IconData {
-    #[cfg(target_os = "macos")]
-    let png: &[u8] = include_bytes!("../assets/app-icon/anicraft-macos-512.png");
-    #[cfg(not(target_os = "macos"))]
-    let png: &[u8] = include_bytes!("../assets/app-icon/hicolor/256x256/apps/ai.storyteller.anicraft.png");
-    eframe::icon_data::from_png_bytes(png).unwrap_or_default()
+    eframe::icon_data::from_png_bytes(icon_png(identity(), OS == Os::Mac)).unwrap_or_default()
+}
+
+/// The icon bytes for a channel and platform: the Nightly tiles keep the artwork and its Mac
+/// padding, with the deeper field (`assets/app-icon/README.md`).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn icon_png(identity: LaunchIdentity, macos: bool) -> &'static [u8] {
+    match (identity, macos) {
+        (LaunchIdentity::NightlyV1, true) => include_bytes!("../assets/app-icon/anicraft-nightly-1024.png"),
+        (LaunchIdentity::NightlyV1, false) => include_bytes!("../assets/app-icon/anicraft-nightly.png"),
+        (LaunchIdentity::Stable, true) => include_bytes!("../assets/app-icon/anicraft-macos-512.png"),
+        (LaunchIdentity::Stable, false) => include_bytes!("../assets/app-icon/hicolor/256x256/apps/ai.storyteller.anicraft.png"),
+    }
 }
 
 /// No extra inset is needed: the menu row sits below the native title bar.
@@ -977,26 +1105,41 @@ pub fn filters(cmd: &str) -> (&'static str, &'static [&'static str]) {
         "file.export_svg" => (tr_noop!("SVG image"), &["svg"]),
         "file.export_lottie" => (tr_noop!("Lottie animation"), &["json"]),
         "file.export_html" => (tr_noop!("Web page"), &["html", "htm"]),
-        "file.import" => (tr_noop!("Drawing, image or sound"), &["svg", "png", "jpg", "jpeg", "wav", "ogg", "mp3"]),
-        "file.import_to_library" => (tr_noop!("Sound, image or drawing"), &["wav", "ogg", "mp3", "png", "jpg", "jpeg", "svg"]),
+        "file.import" => (tr_noop!("Drawing, image or sound"), &["svg", "png", "jpg", "jpeg", "bmp", "webp", "gif", "psd", "wav", "wave", "ogg", "oga", "mp3"]),
+        "file.import_to_library" => (tr_noop!("Sound, image or drawing"), &["wav", "wave", "ogg", "oga", "mp3", "png", "jpg", "jpeg", "bmp", "webp", "gif", "svg"]),
         "file.export_audio" => (tr_noop!("WAV sound"), &["wav"]),
         "file.export_sprite_sheet" => (tr_noop!("PNG sprite sheet"), &["png"]),
         "file.export_video" => (tr_noop!("Video (WebM or MP4)"), &["webm", "mp4"]),
-        // Opening also imports .fla archives and .xfl packages.
-        "file.open" => (tr_noop!("Documents"), &["anicraft", "fla", "xfl"]),
+        // Whatever the ffmpeg on this computer reads (ADR 0116); these are the common ones.
+        "file.import_video" | "layer.set_video" => (tr_noop!("Video"), &["mp4", "mov", "m4v", "webm", "mkv", "avi", "mpg", "mpeg", "wmv", "flv", "ogv", "gif"]),
+        // Opening also imports .fla archives, .xfl packages and Lottie animations.
+        "file.open" => (tr_noop!("Documents"), &["anicraft", "fla", "xfl", "lottie", "json"]),
         "plugin.install" => (tr_noop!("WebAssembly plug-in"), &["wasm"]),
         "macro.run" | "macro.import" => (tr_noop!("Saved command"), &["json"]),
         "brush.preset_export" | "brush.preset_import" => (tr_noop!("Brush set"), &["json"]),
         "filter.preset_export" | "filter.preset_import" => (tr_noop!("Filter preset file"), &["json"]),
         "swatch.export" => (tr_noop!("Swatch file"), &["json"]),
         "swatch.import" => (tr_noop!("Swatch file or GIMP palette"), &["json", "gpl"]),
+        "data.import_table" => (tr_noop!("Data table (CSV, TSV or JSON)"), &["csv", "tsv", "tab", "txt", "json"]),
         _ => (tr_noop!("AniCraft document"), &["anicraft"]),
     }
 }
 
 /// Commands that read a file the user picks (the others write one, or a folder of them).
 pub fn reads_file(cmd: &str) -> bool {
-    matches!(cmd, "file.open" | "plugin.install" | "file.import" | "file.import_to_library" | "brush.preset_import" | "filter.preset_import" | "swatch.import" | "macro.run" | "macro.import")
+    matches!(cmd, "file.open" | "plugin.install" | "file.import" | "file.import_video" | "layer.set_video" | "file.import_to_library" | "brush.preset_import" | "filter.preset_import" | "swatch.import" | "data.import_table" | "macro.run" | "macro.import")
+}
+
+/// A save dialog's suggestion split into the folder it opens in and the name in its field: a
+/// full path ("/art/walk.anicraft", the file the document has or, for an import, beside the
+/// Animate file) opens in its folder when that exists; a bare name opens wherever the platform
+/// last did.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn split_suggestion(default_name: &str) -> (Option<PathBuf>, String) {
+    let path = std::path::Path::new(default_name);
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty() && d.is_dir()).map(std::path::Path::to_path_buf);
+    let name = path.file_name().map_or_else(|| default_name.to_string(), |n| n.to_string_lossy().into_owned());
+    (dir, name)
 }
 
 /// Shows the platform's own dialog (Windows common dialog, macOS panel, Linux XDG portal), with
@@ -1007,8 +1150,16 @@ pub fn file_dialog(cmd: &str, title: &str, default_name: &str) -> Option<PathBuf
     let (label, d) = (crate::i18n::t(label), rfd::FileDialog::new().set_title(title));
     match cmd {
         c if reads_file(c) => d.add_filter(label, exts).pick_file(),
-        "file.export_png_sequence" => d.pick_folder(),
-        _ => d.add_filter(label, exts).set_file_name(default_name).save_file(),
+        "file.export_png_sequence" | "file.export_svg_sequence" => d.pick_folder(),
+        _ => {
+            let (dir, name) = split_suggestion(default_name);
+            let d = d.add_filter(label, exts).set_file_name(name);
+            match dir {
+                Some(dir) => d.set_directory(dir),
+                None => d,
+            }
+            .save_file()
+        }
     }
 }
 
@@ -1048,8 +1199,16 @@ pub fn start_file_dialog(cmd: &str, title: &str, default_name: &str, window: &ef
         // rfd begins the sheet here, on the main thread, as AppKit needs.
         let answer: Answer = match cmd {
             c if reads_file(c) => Box::pin(d.add_filter(label, exts).pick_file()),
-            "file.export_png_sequence" => Box::pin(d.pick_folder()),
-            _ => Box::pin(d.add_filter(label, exts).set_file_name(default_name).save_file()),
+            "file.export_png_sequence" | "file.export_svg_sequence" => Box::pin(d.pick_folder()),
+            _ => {
+                let (dir, name) = split_suggestion(default_name);
+                let d = d.add_filter(label, exts).set_file_name(name);
+                Box::pin(match dir {
+                    Some(dir) => d.set_directory(dir),
+                    None => d,
+                }
+                .save_file())
+            }
         };
         let _ = sheet_tx.send(answer);
     }
@@ -1131,12 +1290,40 @@ pub fn picked_file() -> Option<Picked> {
     None
 }
 
+/// Files a command wrote: each one's path and bytes.
+pub type Written = Vec<(PathBuf, Vec<u8>)>;
+
 /// In a browser: offers each file a command saved or exported as a download.
 #[cfg_attr(not(target_arch = "wasm32"), allow(unused_variables))]
-pub fn deliver(files: Vec<(PathBuf, Vec<u8>)>) {
+pub fn deliver(files: Written) {
     #[cfg(target_arch = "wasm32")]
     for (path, data) in files {
         crate::web::download(&path, &data);
+    }
+}
+
+/// In a browser: what one command wrote, as one download. A single file goes as it is; several
+/// (a PNG or SVG sequence, a sprite sheet with its data, a publish) go in one ZIP, because a
+/// browser lets a page start only a few downloads in a row and silently drops the rest (Chrome
+/// kept 10 to 18 of a 48-frame sequence). The archive is named `name`, or after the folder the
+/// files share, or after the first file. When they don't fit a ZIP the files come back as they
+/// were, to send one by one after all, with why.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub fn as_one_download(files: Written, name: Option<&str>) -> (Written, Option<String>) {
+    use std::path::Component;
+    if files.len() < 2 {
+        return (files, None);
+    }
+    let folder = |p: &Path| match (p.components().next(), p.components().nth(1)) {
+        (Some(Component::Normal(f)), Some(_)) => Some(f.to_string_lossy().into_owned()),
+        _ => None,
+    };
+    let shared = files.first().and_then(|(p, _)| folder(p)).filter(|f| files.iter().all(|(p, _)| folder(p).as_ref() == Some(f)));
+    let first = files.first().and_then(|(p, _)| p.file_stem()).map(|s| s.to_string_lossy().into_owned());
+    let name = name.map(str::to_string).or(shared).or(first).filter(|n| !n.is_empty()).unwrap_or_else(|| "export".to_string()); // i18n-exempt: a file name
+    match anicraft_engine::publish::zip(&files) {
+        Ok(z) => (vec![(PathBuf::from(format!("{name}.zip")), z)], None),
+        Err(e) => (files, Some(e)),
     }
 }
 
@@ -1227,6 +1414,45 @@ pub fn pointer_feel(ctx: &egui::Context) {
 }
 
 #[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    /// The package and the window identities are deliberately two different strings: the Launcher
+    /// matches bundles and assets by the first, and docks, taskbars and window rules by the second.
+    #[test]
+    fn the_nightly_package_and_window_identities_are_distinct_and_leave_stable_alone() {
+        assert_eq!(APP_ID, "ai.storyteller.anicraft");
+        assert_eq!(APP_ID_NIGHTLY_PACKAGE, "ai.storyteller.anicraft.nightly");
+        assert_eq!(app_id_for(LaunchIdentity::Stable), APP_ID);
+        assert_eq!(app_id_for(LaunchIdentity::NightlyV1), APP_ID_NIGHTLY);
+        assert_ne!(APP_ID_NIGHTLY, APP_ID);
+        assert_ne!(APP_ID_NIGHTLY_PACKAGE, APP_ID_NIGHTLY);
+        assert!(APP_ID_NIGHTLY_PACKAGE.starts_with(APP_ID));
+        // The names differ too, so a window title or About pane always says the channel.
+        assert_eq!(name_for(LaunchIdentity::Stable), "AniCraft");
+        assert_eq!(name_for(LaunchIdentity::NightlyV1), "AniCraft Nightly");
+        // And the Nightly tiles are different art from stable's.
+        assert_ne!(icon_png(LaunchIdentity::NightlyV1, false), icon_png(LaunchIdentity::Stable, false));
+        assert_ne!(icon_png(LaunchIdentity::NightlyV1, true), icon_png(LaunchIdentity::Stable, true));
+        for identity in [LaunchIdentity::Stable, LaunchIdentity::NightlyV1] {
+            for macos in [false, true] {
+                assert!(eframe::icon_data::from_png_bytes(icon_png(identity, macos)).is_ok(), "{identity:?} {macos}");
+            }
+        }
+    }
+
+    /// A test binary runs its tests in one process, so the process-wide identity is only read
+    /// here (a test that selected Nightly would change what the other tests see).
+    #[test]
+    fn nothing_selects_a_profile_unless_main_does() {
+        assert_eq!(identity(), LaunchIdentity::Stable);
+        assert!(stable_services_allowed());
+        assert_eq!(app_id(), APP_ID);
+        assert_eq!(name(), "AniCraft");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1242,10 +1468,80 @@ mod tests {
         assert_eq!(menu_inset(), 0.0);
     }
 
+    /// A save dialog opens in the suggested file's folder with only its name in the field
+    /// (ADR 0009: an import's `.anicraft` goes beside the Animate file).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_save_suggestion_opens_in_its_folder_with_its_name() {
+        let dir = std::env::temp_dir();
+        let full = dir.join("walk.anicraft");
+        assert_eq!(split_suggestion(&full.display().to_string()), (Some(dir.clone()), "walk.anicraft".to_string()));
+        assert_eq!(split_suggestion("animation.anicraft"), (None, "animation.anicraft".to_string()), "a bare name: the platform picks the folder");
+        let gone = dir.join("anicraft-no-such-folder-here").join("walk.anicraft");
+        assert_eq!(split_suggestion(&gone.display().to_string()).0, None, "a folder that isn't there is not offered");
+    }
+
+    /// The web editor takes from the browser exactly the keys it acts on: F5 must insert a
+    /// frame, not reload the page, while typing, the clipboard and the browser's own keys stay.
+    #[test]
+    fn the_browser_keeps_every_key_the_editor_does_not_use() {
+        use egui::{Key, Modifiers};
+        let bound = [(Modifiers::NONE, Key::F5), (Modifiers::COMMAND, Key::R), (Modifiers::NONE, Key::V), (Modifiers::COMMAND | Modifiers::SHIFT, Key::V), (Modifiers::ALT, Key::F)];
+        let ctrl = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+        let claims = |m: Modifiers, k: Key| claims_key(&bound, true, m, Some(k));
+        assert!(claims(Modifiers::NONE, Key::F5) && claims(ctrl, Key::R) && claims(Modifiers::ALT, Key::F));
+        assert!(claims(Modifiers::SHIFT, Key::F5), "as egui matches it: Shift held still presses F5");
+        assert!(!claims(Modifiers::NONE, Key::F12) && !claims(ctrl, Key::T) && !claims(Modifiers::ALT, Key::D), "unused keys are the browser's");
+        assert!(!claims(Modifiers::NONE, Key::V), "a tool letter is typing in a text field");
+        assert!(!claims(Modifiers::ALT, Key::V), "and with Alt it types a character on a Mac");
+        assert!(!claims(ctrl, Key::V) && !claims(ctrl | Modifiers::SHIFT, Key::V), "paste arrives as the browser's event");
+        assert!(claims_key(&bound, true, Modifiers::ALT, None), "Alt alone is the editor's menu bar");
+        assert!(!claims_key(&bound, false, Modifiers::ALT, None), "but not on a Mac, where Alt opens no menu");
+    }
+
+    /// One command's files leave the browser as one download: a browser drops most of a run
+    /// of downloads, so a sequence must be one archive holding every frame.
+    #[test]
+    fn several_exported_files_are_one_archive() {
+        let file = |p: &str| (PathBuf::from(p), p.as_bytes().to_vec());
+        let one = as_one_download(vec![file("movie.gif")], None).0;
+        assert_eq!(one, vec![file("movie.gif")], "a single file is not wrapped");
+        let frames: Vec<_> = (0..48).map(|i| file(&format!("frames/frame_{i:05}.png"))).collect();
+        let (zipped, failed) = as_one_download(frames.clone(), None);
+        assert_eq!(failed, None);
+        assert_eq!(zipped.len(), 1);
+        assert_eq!(zipped[0].0, PathBuf::from("frames.zip"), "named after the folder the frames share");
+        let listed = |name: &str| zipped[0].1.windows(name.len()).any(|w| w == name.as_bytes());
+        assert!(frames.iter().all(|(p, _)| listed(&p.display().to_string().replace('\\', "/"))), "every frame is in it");
+        let sheet = as_one_download(vec![file("sprites.png"), file("sprites.json")], None).0;
+        assert_eq!(sheet[0].0, PathBuf::from("sprites.zip"), "no shared folder: after the first file");
+        assert_eq!(as_one_download(frames, Some("walk")).0[0].0, PathBuf::from("walk.zip"));
+    }
+
     #[test]
     fn the_desktop_runs_every_command() {
         assert!(anicraft_engine::commands().iter().all(|c| unavailable(c.id).is_none()));
         assert!(reads_file("file.open") && reads_file("file.import") && !reads_file("file.save"));
+    }
+
+    /// The pickers show a sound exactly when the importer reads it: a name it reads but the
+    /// picker hides (`.wave` and `.oga` were) can't be chosen, and one it shows but can't read
+    /// fails after the choice.
+    #[test]
+    fn import_filters_include_supported_sound_aliases() {
+        for cmd in ["file.import", "file.import_to_library"] {
+            let (_, extensions) = filters(cmd);
+            for ext in ["wav", "wave", "ogg", "oga", "vorbis", "mp3", "aif", "flac", "m4a"] {
+                let read = anicraft_engine::cmds_sound::is_sound(Path::new(&format!("take.{ext}")));
+                assert_eq!(extensions.contains(&ext), read, "{cmd} and .{ext}");
+            }
+            for ext in ["png", "jpg", "jpeg", "bmp", "webp", "gif", "tif"] {
+                let read = anicraft_engine::cmds_drop::kind_of(Path::new(&format!("pic.{ext}"))) == anicraft_engine::cmds_drop::DropKind::Image;
+                assert_eq!(extensions.contains(&ext), read, "{cmd} and .{ext}");
+            }
+            // A PSD imports onto the stage through its own layered path, not into the library.
+            assert_eq!(extensions.contains(&"psd"), cmd == "file.import", "{cmd} and .psd");
+        }
     }
 
     #[test]

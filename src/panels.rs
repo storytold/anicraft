@@ -1,11 +1,12 @@
 //! Tools bar, edit bar, status bar, Properties and Library panels.
 
-use crate::app::{App, Tool};
+use crate::app::{App, Tool, ZoomDraft};
 use crate::icons::{self, Icon};
 use crate::theme::{Section, T, TARGET, TOOL_BUTTON, TOOL_ICON, Type, color, section, text, to_color32, with_type};
 use anicraft_engine::doc::{ColorEffect, ColorStyle, ElementKind, LibraryItem, LineType, MAX_PATH_OFFSET, Paint, Rgba, SymbolKind, TextKind, evaluate_layer_elements};
 use crate::a11y::{self, Named};
-use egui::{Color32, Rect, Sense, Stroke, StrokeKind, WidgetType, pos2, vec2};
+use egui::{Color32, Id, Rect, Sense, Stroke, StrokeKind, Role, pos2, vec2};
+use anicraft_engine::paint_preview::PaintPreview;
 use serde_json::{Value, json};
 
 // ----- tools --------------------------------------------------------------------------------
@@ -15,6 +16,7 @@ fn tool_icon(tool: Tool) -> Icon {
     match tool {
         Tool::Select => Icon::Select,
         Tool::Subselect => Icon::Subselect,
+        Tool::Lasso => Icon::Lasso,
         Tool::Transform => Icon::Transform,
         Tool::GradientTransform => Icon::GradientTransform,
         Tool::Width => Icon::Width,
@@ -26,6 +28,8 @@ fn tool_icon(tool: Tool) -> Icon {
         Tool::Eraser => Icon::Eraser,
         Tool::Rect => Icon::Rect,
         Tool::Oval => Icon::Oval,
+        Tool::RectPrimitive => Icon::RectPrimitive,
+        Tool::OvalPrimitive => Icon::OvalPrimitive,
         Tool::Star => Icon::PolyStar,
         Tool::Line => Icon::Line,
         Tool::PaintBucket => Icon::Bucket,
@@ -102,6 +106,10 @@ pub fn tools(app: &mut App, ui: &mut egui::Ui, flow: ToolFlow) {
 fn tool_items(app: &mut App, ui: &mut egui::Ui, area: Rect, flow: ToolFlow) {
     for tool in Tool::ALL {
         let (rect, resp) = ui.allocate_exact_size(vec2(TOOL_BUTTON, TOOL_BUTTON), Sense::click());
+        #[cfg(test)]
+        if tool == Tool::Hand {
+            ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("test_hand_tool_rect"), rect));
+        }
         let active = app.tool == tool;
         // The active tool sits on a lighter gray block with a white icon; the rest are a
         // step dimmer, so the one in hand stands out without colour.
@@ -117,7 +125,7 @@ fn tool_items(app: &mut App, ui: &mut egui::Ui, area: Rect, flow: ToolFlow) {
         icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(TOOL_ICON, TOOL_ICON)), tool_icon(tool), tint);
         // "Pen tool (P)": what the tooltip says first, and what a screen reader says.
         let name = a11y::with_key(&tr!("{tool} tool", tool = crate::i18n::t(tool.label())), app.keymap.primary(crate::keymap::tool_id(tool)));
-        a11y::control(ui, &resp, WidgetType::Button, &name, Some(active));
+        a11y::control(ui, &resp, Role::Button, &name, Some(active));
         if active {
             a11y::anchor(ui, a11y::Region::Tools, area, &resp);
         }
@@ -129,6 +137,10 @@ fn tool_items(app: &mut App, ui: &mut egui::Ui, area: Rect, flow: ToolFlow) {
 {}", crate::i18n::t(tool.hint())));
         if resp.clicked() {
             app.tool = tool;
+        }
+        // #457: the Hand tool's double-click uses the same fit as View > Fit in Window.
+        if tool == Tool::Hand && resp.double_clicked() {
+            app.view.fit = true;
         }
         // Animate: double-clicking the Eraser erases everything on the stage (it asks first).
         if tool == Tool::Eraser && resp.double_clicked() {
@@ -168,7 +180,7 @@ fn tool_items(app: &mut App, ui: &mut egui::Ui, area: Rect, flow: ToolFlow) {
     let tint = if on { T.on_active } else if resp.hovered() { T.icon_hot } else { T.icon };
     icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(TOOL_ICON, TOOL_ICON)), Icon::Magnet, tint);
     let name = a11y::with_key(tr!("Snap to Objects"), app.keymap.primary("draw.snap_to_objects"));
-    a11y::control(ui, &resp, WidgetType::Checkbox, &name, Some(on));
+    a11y::control(ui, &resp, Role::CheckBox, &name, Some(on));
     let resp = resp.on_hover_text(if on { tr!("{name}: on
 Dragged points and selections snap to points, lines and fill edges within 10 pixels.", name = name) } else { tr!("{name}: off
 Dragged points and selections snap to points, lines and fill edges within 10 pixels.", name = name) });
@@ -187,8 +199,8 @@ fn tool_swatches(app: &mut App, ui: &mut egui::Ui) {
     let back = Rect::from_min_size(r.left_top() + vec2(14.0, 14.0), vec2(24.0, 24.0));
     let front = Rect::from_min_size(r.left_top() + vec2(2.0, 2.0), vec2(24.0, 24.0));
     // The fill first, so the stroke's frame (on top) takes the clicks where they overlap.
-    let fill_resp = ui.interact(back, ui.id().with("tool_fill"), Sense::click());
-    let stroke_resp = ui.interact(front, ui.id().with("tool_stroke"), Sense::click());
+    let fill_resp = ui.interact(back, ui.scope_id().with("tool_fill"), Sense::click());
+    let stroke_resp = ui.interact(front, ui.scope_id().with("tool_stroke"), Sense::click());
     let st = &app.s.style;
     let hot = |r: &egui::Response| if r.hovered() { T.selection } else { T.border };
     ui.painter().rect_filled(back, T.rc(), if st.use_fill { to_color32(st.fill) } else { T.field });
@@ -198,7 +210,7 @@ fn tool_swatches(app: &mut App, ui: &mut egui::Ui) {
     ui.painter().rect_stroke(front, T.rc(), Stroke::new(1.0, hot(&stroke_resp)), StrokeKind::Inside);
     for (fill, resp) in [(true, fill_resp), (false, stroke_resp)] {
         let name = if fill { tr!("Fill colour") } else { tr!("Stroke colour") };
-        a11y::control(ui, &resp, WidgetType::ColorButton, name, None);
+        a11y::control(ui, &resp, Role::ColorWell, name, None);
         let resp = resp.on_hover_text(if fill { tr!("Fill colour: click to pick the colour and how clear it is. Each stop of a gradient has its own.") } else { tr!("Stroke colour: click to pick the colour and how clear it is") });
         // As in Animate, the square clicked last is the one swatches set (ADR 0078).
         if resp.clicked() {
@@ -298,7 +310,7 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
                 #[cfg(test)]
                 ui.ctx().data_mut(|data| {
                     data.insert_temp(
-                        egui::Id::new("test_scene_label_rect"),
+                        egui::Id::unique("test_scene_label_rect"),
                         label_response.interact_rect,
                     );
                 });
@@ -356,11 +368,11 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
             #[cfg(test)]
             ui.ctx().data_mut(|data| {
                 data.insert_temp(
-                    egui::Id::new("test_scene_arrow_rect"),
+                    egui::Id::unique("test_scene_arrow_rect"),
                     scene_response.interact_rect,
                 );
                 data.insert_temp(
-                    egui::Id::new("test_scene_arrow_id"),
+                    egui::Id::unique("test_scene_arrow_id"),
                     scene_response.id,
                 );
             });
@@ -398,7 +410,8 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
         let layer = app.s.active_layer().map_or("—".to_string(), |l| l.name.clone());
         ui.label(text(Type::Body, layer).color(T.text_dim));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let z = app.view.zoom;
+            let ppp = ui.ctx().pixels_per_point();
+            let z = app.view.zoom * ppp;
             let canvas = app.stage_cache.canvas;
             // The presets arrow alone opens the menu, as in Animate: clicking the text never does.
             // The arrow is an icon drawn over a blank button (the fonts may lack an arrow glyph).
@@ -410,39 +423,40 @@ pub fn edit_bar(app: &mut App, ui: &mut egui::Ui) {
                 for pct in [25.0f32, 50.0, 100.0, 200.0, 400.0, 800.0] {
                     if ui.selectable_label((z * 100.0 - pct).abs() < 0.5, text(Type::Data, format!("{pct:>4.0}%"))).clicked() {
                         ui.close();
-                        app.zoom_about(canvas, canvas.center(), pct / 100.0);
+                        app.zoom_about(canvas, canvas.center(), pct / (100.0 * ppp), ppp);
                     }
                 }
             });
             crate::icons::paint(ui.painter(), Rect::from_center_size(arrow.response.rect.center(), vec2(12.0, 12.0)), Icon::ChevronDown, if arrow.response.hovered() { T.icon_hot } else { T.icon });
             arrow.response.set_name(tr!("Zoom presets"));
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("zoom_arrow"), arrow.response.rect));
-            // The percentage itself is typed here: focus to type a value, Enter or focus loss applies it.
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("zoom_arrow"), arrow.response.rect));
+            // Enter submits the displayed percentage; other focus loss applies only edits.
             let was_editing = app.zoom_text.is_some();
-            let mut value = app.zoom_text.take().unwrap_or_else(|| format!("{:>4.0}%", z * 100.0));
-            let field = with_type(ui, Type::Data, |ui| ui.add(egui::TextEdit::singleline(&mut value).desired_width(56.0).char_limit(7)).named(tr!("Zoom")));
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("zoom_field"), field.rect));
-            if !was_editing && field.gained_focus() {
+            let mut draft = app.zoom_text.take().unwrap_or_else(|| ZoomDraft { text: format!("{:>4.0}%", z * 100.0), edited: false });
+            let field = with_type(ui, Type::Data, |ui| {
+                ui.add(egui::TextEdit::singleline(&mut draft.text).desired_width(56.0).char_limit(7)).named(tr!("Zoom"))
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("zoom_field"), field.rect));
+            if !was_editing && field.gained_focus() && !field.changed() {
                 // Type digits over digits, not over the percent sign.
-                value = format!("{:.0}", z * 100.0);
+                draft.text = format!("{:.0}", z * 100.0);
             }
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if field.lost_focus() || (enter && field.has_focus()) {
-                let typed = value.trim();
+            draft.edited |= field.changed();
+            let enter = (field.has_focus() || (was_editing && field.lost_focus())) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if field.lost_focus() || enter {
+                let typed = draft.text.trim();
                 let typed = typed.strip_suffix('%').unwrap_or(typed).trim();
-                if let Ok(pct) = typed.parse::<f32>()
+                if (draft.edited || enter)
+                    && let Ok(pct) = typed.parse::<f32>()
                     && pct.is_finite()
                 {
-                    app.zoom_about(canvas, canvas.center(), pct.clamp(5.0, 6400.0) / 100.0);
+                    app.zoom_about(canvas, canvas.center(), pct / (100.0 * ppp), ppp);
                 }
-                app.zoom_text = None;
                 if enter {
                     ui.memory_mut(|m| m.surrender_focus(field.id));
                 }
             } else if field.has_focus() {
-                app.zoom_text = Some(value);
-            } else {
-                app.zoom_text = None;
+                app.zoom_text = Some(draft);
             }
             // Beside the zoom, as in Animate (#251): a toggle, on = the pasteboard is hidden.
             let clip = app.view.clip_to_stage;
@@ -475,6 +489,20 @@ pub fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.label(text(Type::Label, tr!("Remote control on (port {port})", port = port)).color(T.text_faint))
                     .on_hover_text(tr!("An assistant can edit this document through a control port on this computer. Its edits appear here at once and undo like your own. Started with --control; close AniCraft to turn it off."));
                 ui.add_space(12.0);
+            }
+            // Agents in the open window (Let AI agents use this window, or the launcher's switch with the
+            // AI-MCP flag): in view while they can edit it, and when they can't although they are
+            // allowed, with why.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(status) = crate::remote::agents_status(app) {
+                if let Some(problem) = status.problem.as_ref().filter(|p| !matches!(p, craft_automation::agents::LinkProblem::NotAllowed)) {
+                    ui.label(text(Type::Label, tr!("AI agents can't connect")).color(T.error)).on_hover_text(problem.to_string());
+                    ui.add_space(12.0);
+                } else if status.port.is_some() {
+                    ui.label(text(Type::Label, tr!("AI agents on")).color(T.text_faint))
+                        .on_hover_text(tr!("AI agents can edit this document while you let them (Preferences › Agents, or the ArtCraft Launcher's Settings › AI agents with the suite's AI-MCP flag). Their edits appear here at once and undo like your own. Only programs on this computer can connect."));
+                    ui.add_space(12.0);
+                }
             }
             if let Some(a) = crate::autosave::status(app, now) {
                 ui.label(small(a)).on_hover_text(tr!("A recovery copy of your unsaved work. If AniCraft closes unexpectedly, the next start offers it back."));
@@ -531,12 +559,12 @@ fn renderer_tag(app: &App) -> Option<String> {
 
 // ----- right dock ---------------------------------------------------------------------------
 
-fn rgb(c: Rgba) -> [u8; 3] {
+pub(crate) fn rgb(c: Rgba) -> [u8; 3] {
     let c = c.sanitized();
     [(c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8]
 }
 
-fn hex(c: [u8; 3]) -> String {
+pub(crate) fn hex(c: [u8; 3]) -> String {
     format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2])
 }
 
@@ -544,6 +572,17 @@ fn hex(c: [u8; 3]) -> String {
 pub(crate) fn live(app: &mut App, label: &str, id: &str, p: Value) {
     app.s.begin_gesture(label);
     app.run(id, p);
+}
+
+/// A live edit that moves, sizes or turns the selection (the Position, Size, Scale and Rotation
+/// fields): selected raw shapes then float where they land and merge with the drawing under
+/// them once deselected, as after a move on the stage (ADR 0122, #571).
+/// A refused edit (a scale of zero) moved nothing, so it leaves the selection as it was.
+fn live_move(app: &mut App, label: &str, id: &str, p: Value) {
+    app.s.begin_gesture(label);
+    if app.run(id, p).is_some() {
+        app.drop_raw();
+    }
 }
 
 /// A symbol's 9-slice guides (ADR 0055): Animate's "Enable guides for 9-slice scaling" and,
@@ -584,13 +623,18 @@ pub(crate) fn scale_grid_props(app: &mut App, ui: &mut egui::Ui, id: anicraft_en
 }
 
 /// A property row for values: proportional label (left-aligned column), monospace fields.
-fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     crate::theme::form_row(ui, crate::theme::FORM_LABEL_DOCK, label, |ui| with_type(ui, Type::Data, add));
 }
 
 /// A property row whose field holds prose (names, labels, preset choices).
-fn row_prose(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn row_prose(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     crate::theme::form_row(ui, crate::theme::FORM_LABEL_DOCK, label, add);
+}
+
+/// A swatch's colour with the alpha the picker keeps.
+fn with_alpha(c: [u8; 3], a: f32) -> Rgba {
+    Rgba::new(f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, a)
 }
 
 /// The Colour panel (ADR 0075): the stroke and fill colours new drawing uses, and, with
@@ -602,8 +646,11 @@ pub(crate) fn colour_panel(app: &mut App, ui: &mut egui::Ui) {
     let (mut stroke, mut fill) = (rgba(st.stroke), rgba(st.fill));
     let (mut stroke_changed, mut fill_changed) = (false, false);
     let mut target = app.colour_target;
+    // The swatch under the pointer, previewed on the selection (#436).
+    let (mut stroke_hover, mut fill_hover) = (None, None);
     row(ui, tr!("Stroke"), |ui| {
         let r = crate::colour::button_alpha(ui, &mut stroke).named(tr!("Stroke colour"));
+        stroke_hover = crate::colour::hovered_swatch(ui.ctx(), &r);
         if r.clicked() {
             target = crate::swatches_panel::ColourTarget::Stroke;
         }
@@ -612,6 +659,7 @@ pub(crate) fn colour_panel(app: &mut App, ui: &mut egui::Ui) {
     });
     row(ui, tr!("Fill"), |ui| {
         let r = crate::colour::button_alpha(ui, &mut fill).named(tr!("Fill colour"));
+        fill_hover = crate::colour::hovered_swatch(ui.ctx(), &r);
         if r.clicked() {
             target = crate::swatches_panel::ColourTarget::Fill;
         }
@@ -630,6 +678,12 @@ pub(crate) fn colour_panel(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     app.colour_target = target;
+    if let Some(h) = stroke_hover {
+        app.preview_paint(PaintPreview::Stroke(with_alpha(h, f32::from(stroke[3]) / 255.0)));
+    }
+    if let Some(h) = fill_hover {
+        app.preview_paint(PaintPreview::Fill(with_alpha(h, f32::from(fill[3]) / 255.0)));
+    }
     crate::swatches_panel::target_toggle(app, ui);
     if !(stroke_changed || fill_changed) {
         ui.label(text(Type::Caption, if app.s.selection.is_empty() { tr!("New shapes and text use these colours.") } else { tr!("Changes apply to the selection and to new drawing.") }));
@@ -666,7 +720,7 @@ pub(crate) fn align_panel(app: &mut App, ui: &mut egui::Ui) {
             Some(k) => format!("{} ({})", crate::i18n::t_cmd(c.id, c.label), crate::platform::shortcut_label(k)),
             None => crate::i18n::t_cmd(c.id, c.label).to_string(),
         });
-        a11y::control(ui, &resp, WidgetType::Button, &tip, None);
+        a11y::control(ui, &resp, Role::Button, &tip, None);
         let tip = if has_sel { tip } else { tr!("{command}\nSelect something to align", command = tip) };
         if resp.on_hover_text(tip).clicked() {
             // Leave it unset when off, so a single shape still aligns to the stage.
@@ -688,6 +742,16 @@ pub(crate) fn align_panel(app: &mut App, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = 2.0;
         button(app, ui, Icon::DistributeH, "align.distribute_h");
         button(app, ui, Icon::DistributeV, "align.distribute_v");
+        ui.add_space(10.0);
+        button(app, ui, Icon::SpaceH, "align.space_h");
+        button(app, ui, Icon::SpaceV, "align.space_v");
+    });
+    // Match Size (#566): to the largest selected object, or with To stage to the stage.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        button(app, ui, Icon::MatchWidth, "align.match_width");
+        button(app, ui, Icon::MatchHeight, "align.match_height");
+        button(app, ui, Icon::MatchSize, "align.match_size");
         ui.add_space(12.0);
         crate::theme::checkbox(ui, &mut app.align_to_stage, text(Type::Body, tr!("To stage"))).on_hover_text(tr!("Align to the stage instead of the selection's bounds (a single shape always aligns to the stage)"));
     });
@@ -768,7 +832,8 @@ pub(crate) fn history(app: &mut App, ui: &mut egui::Ui) {
     if let Some(t) = target
         && let Err(e) = app.s.travel_to(t)
     {
-        app.status_err(e.to_string());
+        // The engine's English, translated when a catalog has that exact message.
+        app.status_err(crate::i18n::t_dyn(&e.to_string()).into_owned());
     }
 }
 
@@ -784,7 +849,7 @@ pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
     // ---- tool options first while a drawing tool is in hand: they're what you reach for ----
     // (While typing, the selected characters' section above takes the Text tool's place.)
     let typing = app.text_edit.is_some();
-    if (!typing || app.tool != Tool::Text) && matches!(app.tool, Tool::Rect | Tool::Oval | Tool::Star | Tool::Line | Tool::Pen | Tool::Text | Tool::Pencil | Tool::Brush | Tool::PaintBrush | Tool::Eraser | Tool::PaintBucket | Tool::InkBottle | Tool::Eyedropper) {
+    if (!typing || app.tool != Tool::Text) && matches!(app.tool, Tool::Lasso | Tool::RectPrimitive | Tool::OvalPrimitive | Tool::Rect | Tool::Oval | Tool::Star | Tool::Line | Tool::Pen | Tool::Text | Tool::Pencil | Tool::Brush | Tool::PaintBrush | Tool::Eraser | Tool::PaintBucket | Tool::InkBottle | Tool::Eyedropper) {
         let title = tr!("{tool} tool", tool = crate::i18n::t(app.tool.label()));
         section(ui, "prop_tool", Section::Rule, &title, None, |ui| tool_props(app, ui));
     }
@@ -834,6 +899,14 @@ pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
             (n, 0 | 1) => trn!("{n} element", "{n} elements", n),
             (n, l) => trn!("{n} element {on_layers}", "{n} elements {on_layers}", n, on_layers = trn!("on {n} layer", "on {n} layers", l)),
         };
+        // A Rectangle or Oval Primitive's own options (ADR 0142), while its outline is theirs:
+        // first, because they are what a primitive is selected for.
+        if let [one] = sel.as_slice()
+            && let ElementKind::Shape(sh) = &one.kind
+            && let Some(p) = sh.live_primitive()
+        {
+            section(ui, "prop_primitive", Section::Rule, crate::i18n::t(crate::primitives::title(&p)), None, |ui| crate::primitives::selected_rows(app, ui, one.id, p));
+        }
         section(ui, "prop_selection", Section::Rule, &title, None, |ui| selection_props(app, ui, e, &sel));
     } else if let Some((id, name)) = app.s.editing_symbol().and_then(|id| app.s.doc.symbol(id).map(|x| (id, x.name.clone()))) {
         // Inside a symbol, nothing selected: the symbol's own settings (ADR 0055).
@@ -847,21 +920,74 @@ pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
         // Mixed title: prose label, data value.
         let detail = format!("{} · {}", frame + 1, layer.name);
         section(ui, "prop_frame", Section::Rule, tr!("Frame"), Some(&detail), |ui| frame_props(app, ui, &layer, frame));
+        // ---- the layer's effects, and the keyframe's (ADR 0141) ----
+        let picked = app.s.picked_layers().len();
+        let detail = if picked > 1 { trn!("{n} layer", "{n} layers", picked) } else { layer.name.clone() };
+        section(ui, "prop_layer_effects", Section::Rule, tr!("Layer effects"), Some(&detail), |ui| {
+            // Its rows are the selection's own rows again: their ids are kept apart.
+            ui.push_id("layer_effects", |ui| layer_effects(app, ui, &layer, frame));
+        });
     }
 }
 
-/// The Blending row of a movie clip or button instance.
-fn blend_row(app: &mut App, ui: &mut egui::Ui, current: anicraft_engine::doc::BlendMode, differs: bool) {
+/// Properties › Layer effects (ADR 0141): a colour effect, a blend mode and filters for
+/// everything the layer draws, on every frame or over the keyframe at the playhead, as
+/// Animate's Frame properties offer them. With several layers selected in the layer list a
+/// change applies to them all, and rows where they differ say "mixed".
+fn layer_effects(app: &mut App, ui: &mut egui::Ui, layer: &anicraft_engine::doc::Layer, frame: u32) {
+    use anicraft_engine::doc::{Effects, takes_effects};
+    if !takes_effects(layer.kind) {
+        ui.label(text(Type::Caption, tr!("Effects apply to layers that draw artwork: a folder, the camera, a mask or a guide layer takes none.")));
+        return;
+    }
+    let has_key = layer.keyframe_at(frame).is_some();
+    let mut scope = if app.effects_scope == EffectOf::Frame && has_key { EffectOf::Frame } else { EffectOf::Layer };
+    row_prose(ui, tr!("Apply to"), |ui| {
+        if ui.radio(scope == EffectOf::Layer, tr!("Whole layer")).on_hover_text(tr!("The effects apply to everything the layer draws, on every frame")).clicked() {
+            scope = EffectOf::Layer;
+            app.effects_scope = scope;
+        }
+        let r = ui.add_enabled(has_key, egui::RadioButton::new(scope == EffectOf::Frame, tr!("This keyframe")));
+        let r = r.on_hover_text(tr!("The effects apply over the keyframe at the playhead, inside the layer's own; a classic or shape tween carries them to the next keyframe's")).on_disabled_hover_text(tr!("This frame is empty on the layer: a keyframe's effects need a keyframe"));
+        if r.clicked() {
+            scope = EffectOf::Frame;
+            app.effects_scope = scope;
+        }
+    });
+    // The effects of every selected layer that takes them (the first one's show).
+    let all: Vec<Effects> = {
+        let tl = app.s.timeline();
+        let layers = app.s.picked_layers().into_iter().filter_map(|id| tl.layer(id)).filter(|l| takes_effects(l.kind));
+        match scope {
+            EffectOf::Frame => layers.filter_map(|l| l.keyframe_at(frame)).map(|k| k.effects.clone()).collect(),
+            _ => layers.map(|l| l.effects.clone()).collect(),
+        }
+    };
+    let Some(first) = all.first().cloned() else { return };
+    let (colour, blend, filters) = crate::mixed::effects_mixed(&all);
+    colour_effect_rows(app, ui, &first.color, colour, scope);
+    blend_row(app, ui, first.blend, blend, scope);
+    filter_rows(app, ui, &first.filters, filters, scope);
+    if all.iter().any(|fx| !fx.is_none()) && ui.button(tr!("Remove Effects")).on_hover_text(tr!("No colour effect, Normal blending and no filters")).named(&scope.name(tr!("Remove Effects"))).clicked() {
+        app.run(scope.command(), json!({"clear": true}));
+    }
+}
+
+/// The Blending row of a movie clip or button instance, or of a layer or keyframe (ADR 0141).
+fn blend_row(app: &mut App, ui: &mut egui::Ui, current: anicraft_engine::doc::BlendMode, differs: bool, of: EffectOf) {
     row_prose(ui, tr!("Blending"), |ui| {
         egui::ComboBox::from_id_salt("prop_blend").selected_text(crate::i18n::t(current.label())).show_ui(ui, |ui| {
             for mode in anicraft_engine::doc::BlendMode::ALL {
                 if ui.selectable_label(mode == current, crate::i18n::t(mode.label())).clicked() && (mode != current || differs) {
-                    app.run("element.set_blend", json!({"mode": mode.key()}));
+                    match of.of() {
+                        None => app.run("element.set_blend", json!({"mode": mode.key()})),
+                        Some(_) => app.run(of.command(), json!({"blend": mode.key()})),
+                    };
                 }
             }
         })
         .response
-        .set_name(tr!("Blending"));
+        .set_name(&of.name(tr!("Blending")));
         mixed(ui, differs);
     });
 }
@@ -953,7 +1079,7 @@ const STROKE_HAIRLINE: f32 = 0.1;
 /// A degenerate old axis (near zero) cannot divide, so the other axis follows the new value
 /// instead. Both sizes are clamped to 1–10000 %, so a typed extreme cannot produce a zero
 /// scale; a negative scale is a mirror (#116) and each axis keeps its own direction.
-fn linked_scale(old: (f32, f32), now: (f32, f32), x_changed: bool) -> (f32, f32) {
+pub(crate) fn linked_scale(old: (f32, f32), now: (f32, f32), x_changed: bool) -> (f32, f32) {
     const MIN: f32 = 1.0;
     const MAX: f32 = 10000.0;
     // The size follows in proportion; each axis keeps its own direction (a mirrored axis stays
@@ -972,21 +1098,94 @@ fn mixed(ui: &mut egui::Ui, differs: bool) {
     }
 }
 
-/// Whose colour effect the rows edit: the selected elements' (every style), or the camera's
-/// (ADR 0082: no opacity, so no Alpha style and no alpha channel in Advanced).
-#[derive(Clone, Copy, PartialEq)]
-enum EffectOf {
+/// Whose colour effect, blend mode and filters the rows edit: the selected elements' (every
+/// style), the camera's (ADR 0082: no opacity, so no Alpha style and no alpha channel in
+/// Advanced), or those of the layers selected in the layer list or of their keyframes at the
+/// playhead (ADR 0141).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EffectOf {
     Selection,
     Camera,
+    Layer,
+    Frame,
 }
 
 impl EffectOf {
+    /// The command that sets the colour effect (and, for a layer or keyframe, the blend mode
+    /// and the filters).
     fn command(self) -> &'static str {
         match self {
             EffectOf::Selection => "element.set_color_effect",
             EffectOf::Camera => "camera.set",
+            EffectOf::Layer => "layer.set_effects",
+            EffectOf::Frame => "timeline.set_frame_effects",
         }
     }
+
+    /// The `of` the filter commands take for a layer's or keyframe's list (`None`: the
+    /// selection's).
+    fn of(self) -> Option<&'static str> {
+        match self {
+            EffectOf::Selection | EffectOf::Camera => None,
+            EffectOf::Layer => Some("layer"),
+            EffectOf::Frame => Some("frame"),
+        }
+    }
+
+    /// `p` with that `of`.
+    fn params(self, mut p: Value) -> Value {
+        if let Some(k) = self.of() {
+            p["of"] = json!(k);
+        }
+        p
+    }
+
+    /// A control's name for assistive technology: its label, saying whose it is for a layer's
+    /// or keyframe's rows, so they never share a name with the selection's rows above them.
+    fn name(self, label: &str) -> String {
+        match self {
+            EffectOf::Selection | EffectOf::Camera => label.to_string(),
+            EffectOf::Layer => tr!("{name} (layer)", name = label),
+            EffectOf::Frame => tr!("{name} (keyframe)", name = label),
+        }
+    }
+
+    /// A process-wide id of these rows, apart from the same id of another's rows.
+    fn id(self, id: egui::Id) -> egui::Id {
+        match self.of() {
+            None => id,
+            Some(k) => id.with(k),
+        }
+    }
+}
+
+pub(crate) fn colour_style_picker(ui: &mut egui::Ui, id: &str, name: &str, current: ColorStyle, allow_alpha: bool) -> Option<ColorStyle> {
+    let mut selected = None;
+    egui::ComboBox::from_id_salt(id).selected_text(crate::i18n::t(current.label())).show_ui(ui, |ui| {
+        for style in ColorStyle::ALL.into_iter().filter(|style| allow_alpha || *style != ColorStyle::Alpha) {
+            if ui.selectable_label(style == current, crate::i18n::t(style.label())).clicked() {
+                selected = Some(style);
+            }
+        }
+    }).response.set_name(name);
+    selected
+}
+
+pub(crate) fn advanced_colour_channels() -> [(&'static str, &'static str, &'static str, &'static str); 4] {
+    [
+        (tr!("Red"), tr!("Red multiplier"), tr!("Red offset"), "red"),
+        (tr!("Green"), tr!("Green multiplier"), tr!("Green offset"), "green"),
+        (tr!("Blue"), tr!("Blue multiplier"), tr!("Blue offset"), "blue"),
+        (tr!("Alpha"), tr!("Alpha multiplier"), tr!("Alpha offset"), "alpha"),
+    ]
+}
+
+pub(crate) fn advanced_colour_fields(ui: &mut egui::Ui, multiplier: &mut f32, offset: &mut f32, mul_name: &str, off_name: &str) -> (bool, bool) {
+    with_type(ui, Type::Data, |ui| {
+        let mul = ui.add(egui::DragValue::new(multiplier).suffix(" %").speed(0.5).range(-100.0..=100.0).max_decimals(0)).named(mul_name);
+        let add = ui.add(egui::DragValue::new(offset).custom_formatter(|v, _| format!("{v:+.0}")).speed(1.0).range(-255.0..=255.0).max_decimals(0)).named(off_name);
+        (mul.changed(), add.changed())
+    })
 }
 
 /// The colour effect (ADR 0056): Animate's Style menu, then the chosen style's controls. Each
@@ -997,25 +1196,29 @@ fn colour_effect_rows(app: &mut App, ui: &mut egui::Ui, fx: &ColorEffect, m: cra
     let cmd = of.command();
     let camera = of == EffectOf::Camera;
     row_prose(ui, tr!("Colour effect"), |ui| {
-        egui::ComboBox::from_id_salt(if camera { "prop_camera_color_style" } else { "prop_color_style" }).selected_text(crate::i18n::t(current.label())).show_ui(ui, |ui| {
-            for st in ColorStyle::ALL.into_iter().filter(|st| !camera || *st != ColorStyle::Alpha) {
-                if ui.selectable_label(st == current, crate::i18n::t(st.label())).clicked() && (st != current || m.style) {
-                    app.run(cmd, json!({"style": st.key()}));
-                }
-            }
-        })
-        .response
-        .set_name(if camera { tr!("Camera colour effect style") } else { tr!("Colour effect style") });
+        let id = if camera { "prop_camera_color_style" } else { "prop_color_style" };
+        let name = if camera { tr!("Camera colour effect style").to_string() } else { of.name(tr!("Colour effect style")) };
+        if let Some(style) = colour_style_picker(ui, id, &name, current, !camera)
+            && (style != current || m.style)
+        {
+            app.run(cmd, json!({"style": style.key()}));
+        }
         mixed(ui, m.style);
     });
     let pct = a11y::SliderLook { suffix: " %", max_decimals: Some(0), ..Default::default() };
-    let set = |app: &mut App, p: Value| live(app, if camera { tr_noop!("Camera Colour Effect") } else { tr_noop!("Colour Effect") }, cmd, p);
+    let undo = match of {
+        EffectOf::Selection => tr_noop!("Colour Effect"),
+        EffectOf::Camera => tr_noop!("Camera Colour Effect"),
+        EffectOf::Layer => tr_noop!("Layer Colour Effect"),
+        EffectOf::Frame => tr_noop!("Frame Colour Effect"),
+    };
+    let set = |app: &mut App, p: Value| live(app, undo, cmd, p);
     match *fx {
         ColorEffect::None => {}
         ColorEffect::Alpha(a) => {
             let mut v = a * 100.0;
             row(ui, tr!("Alpha"), |ui| {
-                if a11y::slider(ui, &mut v, 0.0..=100.0, tr!("Alpha"), pct).changed() {
+                if a11y::slider(ui, &mut v, 0.0..=100.0, &of.name(tr!("Alpha")), pct).changed() {
                     set(app, json!({"alpha": v}));
                 }
                 mixed(ui, m.alpha);
@@ -1024,7 +1227,7 @@ fn colour_effect_rows(app: &mut App, ui: &mut egui::Ui, fx: &ColorEffect, m: cra
         ColorEffect::Brightness(b) => {
             let mut v = b * 100.0;
             row(ui, tr!("Brightness"), |ui| {
-                if a11y::slider(ui, &mut v, -100.0..=100.0, tr!("Brightness"), pct).changed() {
+                if a11y::slider(ui, &mut v, -100.0..=100.0, &of.name(tr!("Brightness")), pct).changed() {
                     set(app, json!({"brightness": v}));
                 }
                 mixed(ui, m.brightness);
@@ -1033,7 +1236,7 @@ fn colour_effect_rows(app: &mut App, ui: &mut egui::Ui, fx: &ColorEffect, m: cra
         ColorEffect::Tint { color, amount } => {
             let mut c = rgb(color);
             row(ui, tr!("Tint"), |ui| {
-                if crate::colour::button(ui, &mut c).named(tr!("Tint colour")).changed() {
+                if crate::colour::button(ui, &mut c).named(&of.name(tr!("Tint colour"))).changed() {
                     set(app, json!({"tint": hex(c)}));
                 }
                 ui.label(text(Type::Data, hex(c)));
@@ -1041,7 +1244,7 @@ fn colour_effect_rows(app: &mut App, ui: &mut egui::Ui, fx: &ColorEffect, m: cra
             });
             let mut v = amount * 100.0;
             row(ui, tr!("Tint amount"), |ui| {
-                if a11y::slider(ui, &mut v, 0.0..=100.0, tr!("Tint amount"), pct).changed() {
+                if a11y::slider(ui, &mut v, 0.0..=100.0, &of.name(tr!("Tint amount")), pct).changed() {
                     set(app, json!({"tint_amount": v}));
                 }
                 mixed(ui, m.tint_amount);
@@ -1049,16 +1252,16 @@ fn colour_effect_rows(app: &mut App, ui: &mut egui::Ui, fx: &ColorEffect, m: cra
         }
         ColorEffect::Advanced(t) => {
             // Each channel: its multiplier in percent, then the offset added (−255..255).
-            let channels = [(tr!("Red"), tr!("Red multiplier"), tr!("Red offset"), "red"), (tr!("Green"), tr!("Green multiplier"), tr!("Green offset"), "green"), (tr!("Blue"), tr!("Blue multiplier"), tr!("Blue offset"), "blue"), (tr!("Alpha"), tr!("Alpha multiplier"), tr!("Alpha offset"), "alpha")];
             // The camera has no opacity: its Advanced effect has no alpha channel.
-            for (i, (label, mul_name, off_name, key)) in channels.into_iter().enumerate().take(if camera { 3 } else { 4 }) {
+            for (i, (label, mul_name, off_name, key)) in advanced_colour_channels().into_iter().enumerate().take(if camera { 3 } else { 4 }) {
                 let mut mv = t.mul.get(i).copied().unwrap_or(1.0) * 100.0;
                 let mut ov = t.add.get(i).copied().unwrap_or(0.0) * 255.0;
                 row(ui, label, |ui| {
-                    if ui.add(egui::DragValue::new(&mut mv).suffix(" %").speed(0.5).range(-100.0..=100.0).max_decimals(0)).named(mul_name).changed() {
+                    let (mul, add) = advanced_colour_fields(ui, &mut mv, &mut ov, &of.name(mul_name), &of.name(off_name));
+                    if mul {
                         set(app, json!({format!("{key}_multiplier"): mv}));
                     }
-                    if ui.add(egui::DragValue::new(&mut ov).custom_formatter(|v, _| format!("{v:+.0}")).speed(1.0).range(-255.0..=255.0).max_decimals(0)).named(off_name).changed() {
+                    if add {
                         set(app, json!({format!("{key}_offset"): ov}));
                     }
                     mixed(ui, m.advanced.get(i).copied().unwrap_or(false) || m.advanced.get(i + 4).copied().unwrap_or(false));
@@ -1082,11 +1285,18 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
         if let ElementKind::Symbol { symbol, filters, blend, .. } = &e.kind
             && app.s.doc.symbol(*symbol).is_some_and(|x| x.kind != SymbolKind::Graphic)
         {
-            filter_rows(app, ui, filters, m.filters);
-            blend_row(app, ui, *blend, m.blend);
+            filter_rows(app, ui, filters, m.filters, EffectOf::Selection);
+            blend_row(app, ui, *blend, m.blend, EffectOf::Selection);
         }
         ui.label(text(Type::Caption, tr!("Posed by its bone: drag it with the Selection tool. Colour effect, blending and filters apply on every pose of the armature.")));
         return;
+    }
+    // At the top of a shape's properties (#530): the same command as Modify › Shape ›
+    // Convert Lines to Fills. A selection with no line leaves the button unavailable, so a
+    // click changes nothing and says nothing.
+    if matches!(e.kind, ElementKind::Shape(_)) {
+        lines_to_fills_button(app, ui);
+        ui.add_space(4.0);
     }
     if let ElementKind::Symbol { symbol, events, .. } = &e.kind
         && app.s.doc.symbol(*symbol).is_some_and(|x| x.kind != SymbolKind::Graphic)
@@ -1106,7 +1316,7 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
                 let a = ui.add(egui::DragValue::new(&mut bx).prefix("X ").speed(1.0).max_decimals(1)).named(tr!("Position X"));
                 let c = ui.add(egui::DragValue::new(&mut by).prefix("Y ").speed(1.0).max_decimals(1)).named(tr!("Position Y"));
                 if (a.changed() || c.changed()) && !b.is_empty() {
-                    live(app, tr_noop!("Move"), "element.translate", json!({"dx": bx - ox, "dy": by - oy}));
+                    live_move(app, tr_noop!("Move"), "element.translate", json!({"dx": bx - ox, "dy": by - oy}));
                 }
             });
         } else {
@@ -1114,7 +1324,7 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
                 let a = ui.add(egui::DragValue::new(&mut x).prefix("X ").speed(1.0).max_decimals(1)).named(tr!("Position X"));
                 let b = ui.add(egui::DragValue::new(&mut y).prefix("Y ").speed(1.0).max_decimals(1)).named(tr!("Position Y"));
                 if a.changed() || b.changed() {
-                    live(app, tr_noop!("Move"), "element.set_transform", json!({"x": x, "y": y}));
+                    live_move(app, tr_noop!("Move"), "element.set_transform", json!({"x": x, "y": y}));
                 }
             });
         }
@@ -1130,7 +1340,7 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
                 if (a.changed() || c.changed())
                     && let Some(m) = resize_affine([sb.min.x, sb.min.y, sb.max.x, sb.max.y], w, h)
                 {
-                    live(app, tr_noop!("Resize"), "modify.transform", json!({"a": m[0], "b": m[1], "c": m[2], "d": m[3], "e": m[4], "f": m[5]}));
+                    live_move(app, tr_noop!("Resize"), "modify.transform", json!({"a": m[0], "b": m[1], "c": m[2], "d": m[3], "e": m[4], "f": m[5]}));
                 }
             });
         }
@@ -1156,12 +1366,12 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
             if lock.clicked() {
                 app.scale_lock = !locked;
             }
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("scale_lock_geometry"), (a.rect, b.rect, lock.rect)));
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("scale_lock_geometry"), (a.rect, b.rect, lock.rect)));
             if a.changed() || b.changed() {
                 if locked {
                     (sx, sy) = linked_scale((sx0, sy0), (sx, sy), a.changed());
                 }
-                live(app, tr_noop!("Scale"), "element.set_transform", json!({"sx": sx / 100.0, "sy": sy / 100.0}));
+                live_move(app, tr_noop!("Scale"), "element.set_transform", json!({"sx": sx / 100.0, "sy": sy / 100.0}));
             }
             // Two fields and the lock fill the row: "mixed" as one faint mark (its hover says it
             // in words), so the values stay beside their label instead of wrapping under it.
@@ -1173,7 +1383,7 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
         });
         row(ui, tr!("Rotation"), |ui| {
             if ui.add(egui::DragValue::new(&mut rot).suffix("°").speed(0.5).range(-360.0..=360.0).max_decimals(1)).named(tr!("Rotation")).changed() {
-                live(app, tr_noop!("Rotate"), "element.set_transform", json!({"rotation": rot}));
+                live_move(app, tr_noop!("Rotate"), "element.set_transform", json!({"rotation": rot}));
             }
             mixed(ui, m.rotation);
         });
@@ -1205,15 +1415,15 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
         if let ElementKind::Symbol { symbol, filters, .. } = &e.kind
             && app.s.doc.symbol(*symbol).is_some_and(|x| x.kind != SymbolKind::Graphic)
         {
-            filter_rows(app, ui, filters, m.filters);
+            filter_rows(app, ui, filters, m.filters, EffectOf::Selection);
         }
         if let ElementKind::Text(t) = &e.kind {
-            filter_rows(app, ui, &t.filters, m.filters);
+            filter_rows(app, ui, &t.filters, m.filters, EffectOf::Selection);
         }
         if let ElementKind::Symbol { symbol, blend, .. } = &e.kind
             && app.s.doc.symbol(*symbol).is_some_and(|x| x.kind != SymbolKind::Graphic)
         {
-            blend_row(app, ui, *blend, m.blend);
+            blend_row(app, ui, *blend, m.blend, EffectOf::Selection);
         }
         if let ElementKind::Symbol { symbol, loop_mode, first_frame, .. } = &e.kind
             && let Some(sym) = app.s.doc.symbol(*symbol).map(|s| (s.kind, s.timeline.frame_count()))
@@ -1318,6 +1528,8 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
             } else if kind == SymbolKind::MovieClip {
                 ui.label(text(Type::Caption, trn!("Plays its {n}-frame timeline on a loop from when it appears.", "Plays its {n}-frame timeline on a loop from when it appears.", frames)));
             }
+            // What a data table drives of this instance (ADR 0118).
+            crate::data_ui::instance_section(app, ui, e.id);
         }
         if let ElementKind::Text(t) = &e.kind {
             ui.add_space(4.0);
@@ -1364,6 +1576,9 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
                 // The one colour picker, with the fill's type (ADR 0074): a gradient shows as its
                 // ramp here and is edited in the picker.
                 let (r, edit) = crate::colour_panel::swatch(ui, sh.fill.as_ref(), &bitmaps);
+                if let (Some(h), Some(Paint::Solid(c))) = (crate::colour::hovered_swatch(ui.ctx(), &r), &sh.fill) {
+                    app.preview_paint(PaintPreview::Fill(with_alpha(h, c.a)));
+                }
                 r.named(tr!("Fill colour")).on_hover_text(tr!("Fill: click for its colour and how clear it is, or a gradient or bitmap fill"));
                 match edit {
                     Some(crate::colour_panel::FillEdit::Solid(p)) => live(app, tr_noop!("Fill colour"), "element.set_fill", json!({"color": crate::colour::to_hex(p, true)})),
@@ -1383,13 +1598,30 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
                 }
                 mixed(ui, m.fill);
             });
+            if let Some(Paint::Solid(c)) = sh.fill {
+                let mut v = c.sanitized().a * 100.0;
+                let pct = a11y::SliderLook { suffix: " %", max_decimals: Some(0), ..Default::default() };
+                row(ui, tr!("Fill alpha"), |ui| {
+                    let tip = tr!("Fill alpha: 0 % is clear, 100 % opaque");
+                    if a11y::slider(ui, &mut v, 0.0..=100.0, tr!("Fill alpha"), pct).on_hover_text(tip).changed() {
+                        // Only the opacity: with several shapes selected each keeps its own
+                        // colour, and gradient and bitmap fills are not replaced.
+                        live(app, tr_noop!("Fill alpha"), "element.set_fill", json!({"alpha": (v / 100.0).clamp(0.0, 1.0)}));
+                    }
+                    mixed(ui, m.fill_alpha);
+                });
+            }
             if let Some(Paint::Bitmap { bitmap, .. }) = &sh.fill {
                 bitmap_row(app, ui, *bitmap, m.bitmap);
             }
             let mut sc = rgba(sh.stroke.as_ref().map_or(app.s.style.stroke, |s| s.color));
             let mut sw = sh.stroke.as_ref().map_or(app.s.style.stroke_width, |s| s.width);
             row(ui, tr!("Stroke"), |ui| {
-                if crate::colour::button_alpha(ui, &mut sc).named(tr!("Stroke colour")).on_hover_text(tr!("Stroke colour: click to pick the colour and how clear it is")).changed() {
+                let r = crate::colour::button_alpha(ui, &mut sc);
+                if let Some(h) = crate::colour::hovered_swatch(ui.ctx(), &r).filter(|_| sh.stroke.is_some()) {
+                    app.preview_paint(PaintPreview::Stroke(with_alpha(h, f32::from(sc[3]) / 255.0)));
+                }
+                if r.named(tr!("Stroke colour")).on_hover_text(tr!("Stroke colour: click to pick the colour and how clear it is")).changed() {
                     live(app, tr_noop!("Stroke colour"), "element.set_stroke", json!({"color": crate::colour::to_hex(sc, true)}));
                 }
                 // On/off like the fill, so the width can stop at a hairline: dragging it all the
@@ -1422,12 +1654,38 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
         }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
+            if all.iter().any(|el| matches!(&el.kind, ElementKind::Shape(sh) if sh.merge))
+                && ui.button(tr!("Create Object")).on_hover_text(tr!("Turn the selected raw shapes into a drawing object")).clicked()
+            {
+                app.invoke("modify.create_object");
+            }
             for (label, id) in [(tr!("Convert to Symbol"), "modify.convert_to_symbol"), (tr!("Break Apart"), "modify.break_apart"), (tr!("Duplicate"), "edit.duplicate"), (tr!("Delete"), "edit.delete")] {
                 if ui.button(label).clicked() {
                     app.invoke(id);
                 }
             }
         });
+    }
+}
+
+/// Convert Lines to Fills, drawn at the top of a shape's properties (#530). It dispatches
+/// `modify.lines_to_fills`. With no line selected the button is unavailable: a click does not
+/// run the command, so a fill on its own stays as it is and no error is reported.
+fn lines_to_fills_button(app: &mut App, ui: &mut egui::Ui) {
+    let has_line = app.s.selected_elements().iter().any(|(_, el)| matches!(&el.kind, ElementKind::Shape(sh) if sh.stroke.is_some()));
+    let label = anicraft_engine::find_command("modify.lines_to_fills").map(|c| crate::i18n::t_cmd(c.id, c.label)).unwrap_or_else(|| tr!("Convert Lines to Fills"));
+    let resp = ui.add_enabled(has_line, egui::Button::new(label));
+    let resp = if has_line {
+        resp.on_hover_text(tr!("Turns each selected line into a fill of its outline, in the line's colour, and keeps a fill the shape already has"))
+    } else {
+        resp.on_disabled_hover_text(tr!("Select a line to turn it into a fill. A fill on its own stays as it is"))
+    };
+    if has_line
+        && resp.clicked()
+        && let Some(v) = app.run("modify.lines_to_fills", json!({}))
+    {
+        let n = v["converted"].as_u64().unwrap_or(1);
+        app.status_ok(trn!("Turned {n} line into a fill. {undo} to undo.", "Turned {n} lines into fills. {undo} to undo.", n, undo = app.undo_key()));
     }
 }
 
@@ -1492,6 +1750,15 @@ fn text_path_rows(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::El
         }
         if ui.button(tr!("Release")).on_hover_text(tr!("Back to lines of text, where the text starts")).clicked() {
             app.run("text.release_path", json!({}));
+        }
+    });
+    // The path is the text's own: the Subselection tool reshapes it in place (ADR 0107).
+    row_prose(ui, tr!("Shape"), |ui| {
+        let on_tool = app.tool == crate::app::Tool::Subselect;
+        let key = app.keymap.primary("tool.subselection").map(crate::platform::shortcut_label).unwrap_or_default();
+        if ui.selectable_label(on_tool, tr!("Edit Path")).on_hover_text(tr!("Reshape the path with the Subselection tool ({key}): drag its points and handles, double-click it to add a point; the text follows", key = key)).clicked() && !on_tool {
+            app.tool = crate::app::Tool::Subselect;
+            app.status_ok(tr!("Drag the path's points to reshape it; the text follows."));
         }
     });
 }
@@ -1588,6 +1855,42 @@ fn text_field_rows(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
             }
         });
     }
+    // Animate's Embed: the characters whose outlines travel with the HTML export, so text a
+    // script sets is drawn in this font in any browser (ADR 0107). Dynamic text only: what a
+    // viewer types into an input field is drawn by the browser.
+    if kind == TextKind::Dynamic {
+        let mut embed = f.embed.clone();
+        row_prose(ui, tr!("Embed"), |ui| {
+            let r = ui.add(egui::TextEdit::singleline(&mut embed).desired_width(crate::theme::fit(ui, 110.0)).hint_text(tr!("characters"))).named(tr!("Characters to embed"));
+            if r.on_hover_text(tr!("The HTML export carries these characters' outlines in this field's font, so text a script sets looks the same in every browser. Left out, with a note in the export's report, when the font's licence doesn't allow embedding.")).changed() {
+                live(app, tr_noop!("Embed characters"), "text.field", json!({"embed": embed}));
+            }
+            ui.menu_button(tr!("Add"), |ui| {
+                let sets: [(&str, String); 5] = [
+                    (tr!("Uppercase (A–Z)"), ('A'..='Z').collect()),
+                    (tr!("Lowercase (a–z)"), ('a'..='z').collect()),
+                    (tr!("Numerals (0–9)"), ('0'..='9').collect()),
+                    (tr!("Punctuation and space"), " !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~".to_string()),
+                    (tr!("The characters in this text"), t.text.clone()),
+                ];
+                for (label, chars) in sets {
+                    if ui.button(label).clicked() {
+                        app.run("text.field", json!({"embed": format!("{}{}", f.embed, chars)}));
+                        ui.close();
+                    }
+                }
+                if !f.embed.is_empty() && ui.button(tr!("None")).on_hover_text(tr!("Embed nothing: the page draws changed text with the browser's fonts")).clicked() {
+                    app.run("text.field", json!({"embed": ""}));
+                    ui.close();
+                }
+            })
+            .response
+            .on_hover_text(tr!("Add a set of characters to embed"));
+        });
+        if !f.embed.is_empty() {
+            ui.label(text(Type::Caption, trn!("{n} character embedded in the HTML export", "{n} characters embedded in the HTML export", f.embed.chars().count())).color(T.text_faint));
+        }
+    }
     if !f.variable.is_empty() {
         row(ui, tr!("Variable"), |ui| {
             ui.label(text(Type::Data, f.variable.as_str())).on_hover_text(tr!("Kept from the Animate document: an ActionScript 1.0 or 2.0 variable, which doesn't run here"));
@@ -1623,6 +1926,8 @@ fn instance_rows(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::Ele
 pub(crate) struct FilterNaming {
     /// The name typed so far, and the preset being renamed (`None`: saving a new one).
     pub name: Option<(String, Option<String>)>,
+    /// Whose filter rows the name is being typed in (`None`: the selection's).
+    pub of: Option<&'static str>,
 }
 
 /// Copies the session's filter presets into the preferences when a command changed them, and
@@ -1675,8 +1980,141 @@ fn filter_grip(ui: &mut egui::Ui, fname: &str, i: usize, n: usize, act: &mut Opt
         }
     }
     let (up, down) = (crate::platform::shortcut_label("Alt+Up"), crate::platform::shortcut_label("Alt+Down"));
-    a11y::control(ui, &resp, WidgetType::Button, &tr!("Move {filter}: drag, or {up} and {down}", filter = fname, up = up.as_str(), down = down.as_str()), None);
+    a11y::control(ui, &resp, Role::Button, &tr!("Move {filter}: drag, or {up} and {down}", filter = fname, up = up.as_str(), down = down.as_str()), None);
     resp.on_hover_text(tr!("Drag to change the order (filters apply from the top down)"))
+}
+
+pub(crate) fn filter_blur_fields(ui: &mut egui::Ui, fname: &str, blur_x: &mut f32, blur_y: &mut f32) -> bool {
+    let max = anicraft_engine::doc::MAX_BLUR;
+    with_type(ui, Type::Data, |ui| {
+        let x = ui.add(egui::DragValue::new(blur_x).prefix("X ").suffix(" px").speed(0.25).range(0.0..=max).max_decimals(1))
+            .named(&tr!("{filter} blur X", filter = fname));
+        let y = ui.add(egui::DragValue::new(blur_y).prefix("Y ").suffix(" px").speed(0.25).range(0.0..=max).max_decimals(1))
+            .named(&tr!("{filter} blur Y", filter = fname));
+        x.changed() || y.changed()
+    })
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum FilterRows {
+    Properties,
+    Array,
+}
+
+impl FilterRows {
+    fn show(self, ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+        match self {
+            Self::Properties => row_prose(ui, label, add),
+            // A stop card is already inset. Keep its rows within that width, with stable
+            // widget positions before the first frame and as the numeric text changes.
+            Self::Array => {
+                ui.label(text(Type::Label, label));
+                ui.horizontal_wrapped(add);
+            }
+        }
+    }
+}
+
+fn blur_quality_rows(ui: &mut egui::Ui, layout: FilterRows, fname: &str, bx: &mut f32, by: &mut f32, quality: &mut u8, changed: &mut Option<&'static str>) {
+    layout.show(ui, tr!("Blur"), |ui| {
+        if filter_blur_fields(ui, fname, bx, by) {
+            *changed = Some(tr_noop!("Filter blur"));
+        }
+    });
+    layout.show(ui, tr!("Quality"), |ui| {
+        for (q, name) in (1..).zip([tr!("Low"), tr!("Medium"), tr!("High")]) {
+            if ui.selectable_label(*quality == q, name).named(&tr!("{filter} quality {quality}", filter = fname, quality = name)).clicked() {
+                *quality = q;
+                *changed = Some(tr_noop!("Filter quality"));
+            }
+        }
+    });
+}
+
+/// Shared effect settings. The caller owns history and the filter stack.
+pub(crate) fn effect_filter_rows(ui: &mut egui::Ui, layout: FilterRows, fname: &str, filter: &mut anicraft_engine::doc::Filter, changed: &mut Option<&'static str>) -> Option<Id> {
+    use anicraft_engine::doc::Filter;
+    let pin = anicraft_engine::doc::pinned_stop(filter);
+    match filter {
+        Filter::DropShadow { blur_x, blur_y, strength, quality, angle, distance, color, inner, knockout, hide_object } => {
+            blur_quality_rows(ui, layout, fname, blur_x, blur_y, quality, changed);
+            let picker = shadow_rows(ui, layout, fname, strength, color, changed);
+            offset_row(ui, layout, fname, angle, distance, tr_noop!("Shadow offset"), changed);
+            filter_options_row(ui, layout, fname, [(inner, tr!("Inner")), (knockout, tr!("Knockout")), (hide_object, tr!("Hide object"))], tr_noop!("Shadow options"), changed);
+            picker
+        }
+        Filter::Glow { blur_x, blur_y, strength, quality, color, inner, knockout } => {
+            blur_quality_rows(ui, layout, fname, blur_x, blur_y, quality, changed);
+            let picker = shadow_rows(ui, layout, fname, strength, color, changed);
+            filter_options_row(ui, layout, fname, [(inner, tr!("Inner")), (knockout, tr!("Knockout"))], tr_noop!("Glow options"), changed);
+            picker
+        }
+        Filter::Bevel { blur_x, blur_y, strength, quality, angle, distance, shadow_color, highlight_color, side, knockout } => {
+            blur_quality_rows(ui, layout, fname, blur_x, blur_y, quality, changed);
+            strength_row(ui, layout, fname, strength, changed);
+            let mut picker = None;
+            layout.show(ui, tr!("Colours"), |ui| {
+                let colours = [
+                    (shadow_color, tr!("Shadow"), tr!("{filter} shadow colour", filter = fname), tr_noop!("Bevel shadow colour")),
+                    (highlight_color, tr!("Highlight"), tr!("{filter} highlight colour", filter = fname), tr_noop!("Bevel highlight colour")),
+                ];
+                for (c, label, name, undo) in colours {
+                    ui.label(label);
+                    let swatch = alpha_swatch(ui, c, &name);
+                    if swatch.changed() {
+                        *changed = Some(undo);
+                        picker = Some(crate::colour::swatch_popup_id(swatch.id));
+                    }
+                }
+            });
+            offset_row(ui, layout, fname, angle, distance, tr_noop!("Bevel offset"), changed);
+            side_rows(ui, layout, fname, side, knockout, changed);
+            picker
+        }
+        Filter::GradientGlow { blur_x, blur_y, strength, quality, angle, distance, stops, side, knockout }
+        | Filter::GradientBevel { blur_x, blur_y, strength, quality, angle, distance, stops, side, knockout } => {
+            let picker = ramp_editor(ui, layout, fname, stops, pin, changed);
+            blur_quality_rows(ui, layout, fname, blur_x, blur_y, quality, changed);
+            strength_row(ui, layout, fname, strength, changed);
+            offset_row(ui, layout, fname, angle, distance, tr_noop!("Filter offset"), changed);
+            side_rows(ui, layout, fname, side, knockout, changed);
+            picker
+        }
+        Filter::AdjustColor { brightness, contrast, saturation, hue } => {
+            for (value, label, limit, unit) in [
+                (brightness, tr!("Brightness"), 100.0, ""), (contrast, tr!("Contrast"), 100.0, ""),
+                (saturation, tr!("Saturation"), 100.0, ""), (hue, tr!("Hue"), 180.0, "°"),
+            ] {
+                layout.show(ui, label, |ui| with_type(ui, Type::Data, |ui| {
+                    let response = match layout {
+                        FilterRows::Properties => a11y::slider(ui, value, -limit..=limit, label, a11y::SliderLook {
+                            max_decimals: Some(0),
+                            ..Default::default()
+                        }),
+                        FilterRows::Array => {
+                            let name = tr!("{filter} {parameter}", filter = fname, parameter = label);
+                            ui.add(egui::DragValue::new(value).range(-limit..=limit).suffix(unit).speed(limit / 100.0).max_decimals(0)).named(&name)
+                        }
+                    };
+                    if response.changed() {
+                        *changed = Some(tr_noop!("Adjust colour"));
+                    }
+                }));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn filter_options_row<const N: usize>(ui: &mut egui::Ui, layout: FilterRows, fname: &str, options: [(&mut bool, &str); N], undo: &'static str, changed: &mut Option<&'static str>) {
+    layout.show(ui, tr!("Options"), |ui| {
+        for (v, label) in options {
+            if crate::theme::checkbox(ui, v, label).named(&tr!("{filter} {option}", filter = fname, option = label)).changed() {
+                *changed = Some(undo);
+            }
+        }
+    });
 }
 
 /// The Filters rows of a movie clip or button instance, as Animate's Filters section: Add,
@@ -1684,7 +2122,10 @@ fn filter_grip(ui: &mut egui::Ui, fname: &str, i: usize, n: usize, act: &mut Opt
 /// its grip (drag, or Alt+arrows, to reorder), its on/off switch, its name and Remove, and its
 /// values. A filter switched off keeps its values. Value changes replace the list
 /// (`element.set_filters`, one undo step per gesture); the rest are `filter.*` commands.
-fn filter_rows(app: &mut App, ui: &mut egui::Ui, current: &[anicraft_engine::doc::FilterEntry], differs: bool) {
+///
+/// `of`: the selection's list, or a layer's or keyframe's (ADR 0141): the same rows, with the
+/// commands' `of` set and the list replaced through the layer's or keyframe's own command.
+fn filter_rows(app: &mut App, ui: &mut egui::Ui, current: &[anicraft_engine::doc::FilterEntry], differs: bool, of: EffectOf) {
     use anicraft_engine::doc::{Filter, FilterEntry};
     // As the renderer sees them (a file may hold values or ramps a command would refuse).
     let mut list: Vec<FilterEntry> = current.iter().map(FilterEntry::sanitized).collect();
@@ -1696,7 +2137,7 @@ fn filter_rows(app: &mut App, ui: &mut egui::Ui, current: &[anicraft_engine::doc
     // The built-in presets (ADR 0099): name, what is in it, and whether the menu lists it.
     let builtin: Vec<(&'static str, String, bool)> = anicraft_engine::filter_library::BUILTIN_NAMES.into_iter().zip(anicraft_engine::filter_library::builtins().iter()).map(|(name, p)| (name, what(p), !app.s.filter_presets.is_hidden(name))).collect();
     let copied = app.s.filter_clipboard.as_ref().map_or(0, Vec::len);
-    let mut naming = app.filter_naming.name.clone();
+    let mut naming = if app.filter_naming.of == of.of() { app.filter_naming.name.clone() } else { None };
     row_prose(ui, tr!("Filters"), |ui| {
         egui::ComboBox::from_id_salt("add_filter").selected_text(if list.is_empty() { tr!("None") } else { tr!("Add filter") }).show_ui(ui, |ui| {
             for (kind, label) in Filter::KINDS {
@@ -1709,9 +2150,9 @@ fn filter_rows(app: &mut App, ui: &mut egui::Ui, current: &[anicraft_engine::doc
             }
         })
         .response
-        .set_name(tr!("Add filter"));
-        let pr = crate::timeline::icon_button(ui, tr!("Filter presets: apply, save, rename, delete, import, export"), None, Icon::Folder);
-        egui::Popup::menu(&pr).id(egui::Id::new("anicraft.filters.presets")).show(|ui| {
+        .set_name(&of.name(tr!("Add filter")));
+        let pr = crate::timeline::icon_button(ui, &of.name(tr!("Filter presets: apply, save, rename, delete, import, export")), None, Icon::Folder);
+        egui::Popup::menu(&pr).id(of.id(egui::Id::unique("anicraft.filters.presets"))).show(|ui| {
             // The built-in presets the menu lists, then your own.
             let shown: Vec<&(&'static str, String, bool)> = builtin.iter().filter(|b| b.2).collect();
             if !shown.is_empty() {
@@ -1772,8 +2213,8 @@ fn filter_rows(app: &mut App, ui: &mut egui::Ui, current: &[anicraft_engine::doc
                 app.invoke("filter.preset_export");
             }
         });
-        let more = crate::timeline::icon_button(ui, tr!("Filter options: copy, paste, enable, disable, remove"), None, Icon::Ellipsis);
-        egui::Popup::menu(&more).id(egui::Id::new("anicraft.filters.menu")).show(|ui| {
+        let more = crate::timeline::icon_button(ui, &of.name(tr!("Filter options: copy, paste, enable, disable, remove")), None, Icon::Ellipsis);
+        egui::Popup::menu(&more).id(of.id(egui::Id::unique("anicraft.filters.menu"))).show(|ui| {
             if ui.add_enabled(n > 0, egui::Button::new(tr!("Copy All Filters"))).clicked() {
                 act = Some(FilterAct::Copy(None));
             }
@@ -1799,7 +2240,7 @@ fn filter_rows(app: &mut App, ui: &mut egui::Ui, current: &[anicraft_engine::doc
         let mut done: Option<bool> = None;
         let rename = renaming.is_some();
         row_prose(ui, if rename { tr!("Rename") } else { tr!("Preset") }, |ui| {
-            let r = ui.add(egui::TextEdit::singleline(buf).desired_width(120.0).hint_text(tr!("Name"))).named(tr!("Filter preset name"));
+            let r = ui.add(egui::TextEdit::singleline(buf).desired_width(120.0).hint_text(tr!("Name"))).named(&of.name(tr!("Filter preset name")));
             if !r.has_focus() && !r.lost_focus() && buf.is_empty() {
                 r.request_focus();
             }
@@ -1818,7 +2259,7 @@ fn filter_rows(app: &mut App, ui: &mut egui::Ui, current: &[anicraft_engine::doc
                     Some(from) => app.run("filter.preset_rename", json!({"name": from, "to": to})).is_some(),
                     None => {
                         // Asks first when it would replace a preset of that name.
-                        app.request("filter.preset_save", json!({"name": to}));
+                        app.request("filter.preset_save", of.params(json!({"name": to})));
                         true
                     }
                 };
@@ -1830,147 +2271,93 @@ fn filter_rows(app: &mut App, ui: &mut egui::Ui, current: &[anicraft_engine::doc
             None => {}
         }
     }
-    app.filter_naming.name = naming;
-    let quality_names = [tr!("Low"), tr!("Medium"), tr!("High")];
+    // One name is typed at a time: in these rows, or in another list's.
+    if naming.is_some() || app.filter_naming.of == of.of() {
+        app.filter_naming = FilterNaming { name: naming, of: of.of() };
+    }
     // Dragging a filter by its grip: which one, and where each header row starts (last frame's,
     // for the drop: rows don't move while one is dragged).
-    let drag_id = egui::Id::new("anicraft.filters.drag");
+    let drag_id = of.id(egui::Id::unique("anicraft.filters.drag"));
     let mut dragging: Option<usize> = ui.data(|d| d.get_temp(drag_id));
     let last_tops: Vec<f32> = ui.data(|d| d.get_temp(drag_id.with("tops"))).unwrap_or_default();
     let drop_at = |y: f32| last_tops.iter().take(n).rposition(|t| y >= *t).unwrap_or(0);
     let mut tops: Vec<f32> = Vec::with_capacity(n + 1);
     let (list_left, list_w) = (ui.cursor().left(), ui.available_width());
     for (i, entry) in list.iter_mut().enumerate() {
-        // Screen readers hear which filter a value belongs to: "Drop Shadow blur X".
-        let fname = crate::i18n::t(entry.filter.label());
+        // Screen readers hear which filter a value belongs to: "Drop Shadow blur X" (and, for
+        // a layer's or keyframe's filter, that it is: "Drop Shadow (layer) blur X").
+        let shown = crate::i18n::t(entry.filter.label());
+        let fname = &of.name(shown);
         let on = entry.enabled;
         ui.push_id(("filter", i), |ui| {
             tops.push(ui.cursor().top());
-            let header = ui.horizontal(|ui| {
-                let grip = filter_grip(ui, fname, i, n, &mut act);
-                let tip = if on { tr!("Turn {filter} off (it keeps its settings)", filter = fname) } else { tr!("Turn {filter} on", filter = fname) };
-                if crate::timeline::icon_button(ui, &tip, Some(on), if on { Icon::Eye } else { Icon::EyeOff }).clicked() {
-                    act = Some(FilterAct::Enable(Some(i), !on));
+            // Each filter is a card (#533) that folds to its header (#534); folding is view state.
+            let open_id = of.id(egui::Id::unique("anicraft.filters.open")).with(i);
+            let mut open = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(true);
+            egui::Frame::new().stroke(Stroke::new(1.0, T.border)).corner_radius(T.rc()).inner_margin(egui::Margin::symmetric(4, 2)).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                let header = ui.horizontal(|ui| {
+                    let twirl = if open { tr!("Fold {filter}", filter = fname) } else { tr!("Unfold {filter}", filter = fname) };
+                    if crate::timeline::icon_button_wide(ui, &twirl, None, if open { Icon::ChevronDown } else { Icon::ChevronRight }, 18.0).clicked() {
+                        open = !open;
+                        ui.data_mut(|d| d.insert_temp(open_id, open));
+                    }
+                    let grip = filter_grip(ui, fname, i, n, &mut act);
+                    let tip = if on { tr!("Turn {filter} off (it keeps its settings)", filter = fname) } else { tr!("Turn {filter} on", filter = fname) };
+                    if crate::timeline::icon_button(ui, &tip, Some(on), if on { Icon::Eye } else { Icon::EyeOff }).clicked() {
+                        act = Some(FilterAct::Enable(Some(i), !on));
+                    }
+                    let name = if on { text(Type::Label, shown) } else { text(Type::Label, tr!("{filter} (off)", filter = shown)).color(T.text_faint) };
+                    ui.label(name);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if crate::timeline::icon_button(ui, &tr!("Remove {filter}", filter = fname), None, Icon::Trash).clicked() {
+                            act = Some(FilterAct::Remove(Some(i)));
+                        }
+                    });
+                    grip
+                });
+                let grip = header.inner;
+                if grip.drag_started() {
+                    dragging = Some(i);
                 }
-                let name = if on { text(Type::Label, fname) } else { text(Type::Label, tr!("{filter} (off)", filter = fname)).color(T.text_faint) };
-                ui.label(name);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if crate::timeline::icon_button(ui, &tr!("Remove {filter}", filter = fname), None, Icon::Trash).clicked() {
+                if grip.drag_stopped() && dragging == Some(i) {
+                    dragging = None;
+                    if let Some(p) = ui.ctx().pointer_interact_pos()
+                        && drop_at(p.y) != i
+                    {
+                        act = Some(FilterAct::Move(i, drop_at(p.y)));
+                    }
+                }
+                header.response.context_menu(|ui| {
+                    if ui.add_enabled(i > 0, egui::Button::new(tr!("Move Up"))).clicked() {
+                        act = Some(FilterAct::Move(i, i - 1));
+                    }
+                    if ui.add_enabled(i + 1 < n, egui::Button::new(tr!("Move Down"))).clicked() {
+                        act = Some(FilterAct::Move(i, i + 1));
+                    }
+                    ui.separator();
+                    if ui.button(if on { tr!("Turn Off") } else { tr!("Turn On") }).clicked() {
+                        act = Some(FilterAct::Enable(Some(i), !on));
+                    }
+                    if ui.button(tr!("Copy Filter")).clicked() {
+                        act = Some(FilterAct::Copy(Some(i)));
+                    }
+                    if ui.button(tr!("Remove Filter")).clicked() {
                         act = Some(FilterAct::Remove(Some(i)));
                     }
                 });
-                grip
-            });
-            let grip = header.inner;
-            if grip.drag_started() {
-                dragging = Some(i);
-            }
-            if grip.drag_stopped() && dragging == Some(i) {
-                dragging = None;
-                if let Some(p) = ui.ctx().pointer_interact_pos()
-                    && drop_at(p.y) != i
-                {
-                    act = Some(FilterAct::Move(i, drop_at(p.y)));
+                if !open {
+                    return;
                 }
-            }
-            header.response.context_menu(|ui| {
-                if ui.add_enabled(i > 0, egui::Button::new(tr!("Move Up"))).clicked() {
-                    act = Some(FilterAct::Move(i, i - 1));
-                }
-                if ui.add_enabled(i + 1 < n, egui::Button::new(tr!("Move Down"))).clicked() {
-                    act = Some(FilterAct::Move(i, i + 1));
-                }
-                ui.separator();
-                if ui.button(if on { tr!("Turn Off") } else { tr!("Turn On") }).clicked() {
-                    act = Some(FilterAct::Enable(Some(i), !on));
-                }
-                if ui.button(tr!("Copy Filter")).clicked() {
-                    act = Some(FilterAct::Copy(Some(i)));
-                }
-                if ui.button(tr!("Remove Filter")).clicked() {
-                    act = Some(FilterAct::Remove(Some(i)));
+                let f = &mut entry.filter;
+                match f {
+                    Filter::Blur { blur_x, blur_y, quality } => blur_quality_rows(ui, FilterRows::Properties, fname, blur_x, blur_y, quality, &mut changed),
+                    _ => {
+                        effect_filter_rows(ui, FilterRows::Properties, fname, f, &mut changed);
+                    }
                 }
             });
-            let f = &mut entry.filter;
-            let blur_rows = |ui: &mut egui::Ui, bx: &mut f32, by: &mut f32, quality: &mut u8, changed: &mut Option<&'static str>| {
-                row(ui, tr!("Blur"), |ui| {
-                    let a = ui.add(egui::DragValue::new(bx).prefix("X ").suffix(" px").speed(0.25).range(0.0..=255.0).max_decimals(1)).named(&tr!("{filter} blur X", filter = fname));
-                    let b = ui.add(egui::DragValue::new(by).prefix("Y ").suffix(" px").speed(0.25).range(0.0..=255.0).max_decimals(1)).named(&tr!("{filter} blur Y", filter = fname));
-                    if a.changed() || b.changed() {
-                        *changed = Some(tr_noop!("Filter blur"));
-                    }
-                });
-                row_prose(ui, tr!("Quality"), |ui| {
-                    for (q, name) in quality_names.iter().enumerate() {
-                        if ui.selectable_label(usize::from(*quality) == q + 1, *name).named(&tr!("{filter} quality {quality}", filter = fname, quality = name)).clicked() {
-                            *quality = q as u8 + 1;
-                            *changed = Some(tr_noop!("Filter quality"));
-                        }
-                    }
-                });
-            };
-            let pin = anicraft_engine::doc::pinned_stop(f);
-            match f {
-                Filter::Blur { blur_x, blur_y, quality } => blur_rows(ui, blur_x, blur_y, quality, &mut changed),
-                Filter::DropShadow { blur_x, blur_y, strength, quality, angle, distance, color, inner, knockout, hide_object } => {
-                    blur_rows(ui, blur_x, blur_y, quality, &mut changed);
-                    shadow_rows(ui, fname, strength, color, &mut changed);
-                    offset_row(ui, fname, angle, distance, tr_noop!("Shadow offset"), &mut changed);
-                    row_prose(ui, tr!("Options"), |ui| {
-                        for (v, label) in [(inner, tr!("Inner")), (knockout, tr!("Knockout")), (hide_object, tr!("Hide object"))] {
-                            if crate::theme::checkbox(ui, v, label).changed() {
-                                changed = Some(tr_noop!("Shadow options"));
-                            }
-                        }
-                    });
-                }
-                Filter::Glow { blur_x, blur_y, strength, quality, color, inner, knockout } => {
-                    blur_rows(ui, blur_x, blur_y, quality, &mut changed);
-                    shadow_rows(ui, fname, strength, color, &mut changed);
-                    row_prose(ui, tr!("Options"), |ui| {
-                        for (v, label) in [(inner, tr!("Inner")), (knockout, tr!("Knockout"))] {
-                            if crate::theme::checkbox(ui, v, label).changed() {
-                                changed = Some(tr_noop!("Glow options"));
-                            }
-                        }
-                    });
-                }
-                Filter::Bevel { blur_x, blur_y, strength, quality, angle, distance, shadow_color, highlight_color, side, knockout } => {
-                    blur_rows(ui, blur_x, blur_y, quality, &mut changed);
-                    strength_row(ui, fname, strength, &mut changed);
-                    row_prose(ui, tr!("Colours"), |ui| {
-                        let colours = [
-                            (shadow_color, tr!("Shadow"), tr!("{filter} shadow colour", filter = fname), tr_noop!("Bevel shadow colour")),
-                            (highlight_color, tr!("Highlight"), tr!("{filter} highlight colour", filter = fname), tr_noop!("Bevel highlight colour")),
-                        ];
-                        for (c, label, name, undo) in colours {
-                            ui.label(label);
-                            if alpha_swatch(ui, c, &name) {
-                                changed = Some(undo);
-                            }
-                        }
-                    });
-                    offset_row(ui, fname, angle, distance, tr_noop!("Bevel offset"), &mut changed);
-                    side_rows(ui, fname, side, knockout, &mut changed);
-                }
-                Filter::GradientGlow { blur_x, blur_y, strength, quality, angle, distance, stops, side, knockout } | Filter::GradientBevel { blur_x, blur_y, strength, quality, angle, distance, stops, side, knockout } => {
-                    // The ramp first: it is what makes the filter.
-                    ramp_editor(ui, fname, stops, pin, &mut changed);
-                    blur_rows(ui, blur_x, blur_y, quality, &mut changed);
-                    strength_row(ui, fname, strength, &mut changed);
-                    offset_row(ui, fname, angle, distance, tr_noop!("Filter offset"), &mut changed);
-                    side_rows(ui, fname, side, knockout, &mut changed);
-                }
-                Filter::AdjustColor { brightness, contrast, saturation, hue } => {
-                    for (v, label, range) in [(brightness, tr!("Brightness"), 100.0), (contrast, tr!("Contrast"), 100.0), (saturation, tr!("Saturation"), 100.0), (hue, tr!("Hue"), 180.0)] {
-                        row(ui, label, |ui| {
-                            if a11y::slider(ui, v, -range..=range, label, a11y::SliderLook { max_decimals: Some(0), ..Default::default() }).changed() {
-                                changed = Some(tr_noop!("Adjust colour"));
-                            }
-                        });
-                    }
-                }
-            }
+            ui.add_space(2.0);
         });
     }
     // Where the rows are, for the next frame's drop, and the drop mark while one is dragged:
@@ -1998,25 +2385,25 @@ fn filter_rows(app: &mut App, ui: &mut egui::Ui, current: &[anicraft_engine::doc
     if let Some(a) = act {
         match a {
             FilterAct::Move(from, to) => {
-                app.run("filter.move", json!({"from": from, "to": to}));
+                app.run("filter.move", of.params(json!({"from": from, "to": to})));
             }
             FilterAct::Enable(index, on) => {
-                app.run("filter.enable", json!({"index": index, "enabled": on}));
+                app.run("filter.enable", of.params(json!({"index": index, "enabled": on})));
             }
             FilterAct::Remove(index) => {
-                app.run("filter.remove", json!({"index": index}));
+                app.run("filter.remove", of.params(json!({"index": index})));
             }
             FilterAct::Copy(index) => {
-                if let Some(v) = app.run("filter.copy", json!({"index": index})) {
+                if let Some(v) = app.run("filter.copy", of.params(json!({"index": index}))) {
                     let k = v["copied"].as_u64().unwrap_or(0);
                     app.status_ok(trn!("Copied {n} filter.", "Copied {n} filters.", k, n = k));
                 }
             }
             FilterAct::Paste => {
-                app.run("filter.paste", json!({}));
+                app.run("filter.paste", of.params(json!({})));
             }
             FilterAct::Apply(name) => {
-                app.run("filter.preset_apply", json!({"name": name}));
+                app.run("filter.preset_apply", of.params(json!({"name": name})));
             }
             FilterAct::Delete(name) => app.request("filter.preset_delete", json!({"name": name})),
             FilterAct::Hide(name, hidden) => {
@@ -2028,40 +2415,42 @@ fn filter_rows(app: &mut App, ui: &mut egui::Ui, current: &[anicraft_engine::doc
     if let Some(label) = changed
         && let Ok(v) = serde_json::to_value(&list)
     {
-        live(app, label, "element.set_filters", json!({"filters": v}));
+        live(app, label, if of.of().is_some() { of.command() } else { "element.set_filters" }, json!({"filters": v}));
     }
 }
 
 /// Strength and colour rows of a drop shadow or glow.
-fn shadow_rows(ui: &mut egui::Ui, fname: &str, strength: &mut f32, color: &mut Rgba, changed: &mut Option<&'static str>) {
-    row(ui, tr!("Strength"), |ui| {
-        let mut pct = *strength * 100.0;
-        if ui.add(egui::DragValue::new(&mut pct).suffix(" %").speed(1.0).range(0.0..=1000.0).max_decimals(0)).named(&tr!("{filter} strength", filter = fname)).changed() {
-            *strength = pct / 100.0;
-            *changed = Some(tr_noop!("Filter strength"));
-        }
+fn shadow_rows(ui: &mut egui::Ui, layout: FilterRows, fname: &str, strength: &mut f32, color: &mut Rgba, changed: &mut Option<&'static str>) -> Option<Id> {
+    let mut picker = None;
+    layout.show(ui, tr!("Strength"), |ui| {
+        with_type(ui, Type::Data, |ui| strength_field(ui, fname, strength, changed));
         let mut c = rgb(*color);
-        if crate::colour::button(ui, &mut c).named(&tr!("{filter} colour", filter = fname)).on_hover_text(tr!("Colour")).changed() {
+        let swatch = crate::colour::button(ui, &mut c).named(&tr!("{filter} colour", filter = fname)).on_hover_text(tr!("Colour"));
+        if swatch.changed() {
             *color = Rgba::new(f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, color.a);
             *changed = Some(tr_noop!("Filter colour"));
+            picker = Some(crate::colour::swatch_popup_id(swatch.id));
         }
     });
+    picker
 }
 
 /// The Strength row of a bevel or gradient filter.
-fn strength_row(ui: &mut egui::Ui, fname: &str, strength: &mut f32, changed: &mut Option<&'static str>) {
-    row(ui, tr!("Strength"), |ui| {
-        let mut pct = *strength * 100.0;
-        if ui.add(egui::DragValue::new(&mut pct).suffix(" %").speed(1.0).range(0.0..=1000.0).max_decimals(0)).named(&tr!("{filter} strength", filter = fname)).changed() {
-            *strength = pct / 100.0;
-            *changed = Some(tr_noop!("Filter strength"));
-        }
-    });
+fn strength_row(ui: &mut egui::Ui, layout: FilterRows, fname: &str, strength: &mut f32, changed: &mut Option<&'static str>) {
+    layout.show(ui, tr!("Strength"), |ui| with_type(ui, Type::Data, |ui| strength_field(ui, fname, strength, changed)));
+}
+
+fn strength_field(ui: &mut egui::Ui, fname: &str, strength: &mut f32, changed: &mut Option<&'static str>) {
+    let mut pct = *strength * 100.0;
+    if ui.add(egui::DragValue::new(&mut pct).suffix(" %").speed(1.0).range(0.0..=1000.0).max_decimals(0)).named(&tr!("{filter} strength", filter = fname)).changed() {
+        *strength = pct / 100.0;
+        *changed = Some(tr_noop!("Filter strength"));
+    }
 }
 
 /// Angle and distance of a shadow, bevel or gradient filter.
-fn offset_row(ui: &mut egui::Ui, fname: &str, angle: &mut f32, distance: &mut f32, undo: &'static str, changed: &mut Option<&'static str>) {
-    row(ui, tr!("Offset"), |ui| {
+fn offset_row(ui: &mut egui::Ui, layout: FilterRows, fname: &str, angle: &mut f32, distance: &mut f32, undo: &'static str, changed: &mut Option<&'static str>) {
+    layout.show(ui, tr!("Offset"), |ui| with_type(ui, Type::Data, |ui| {
         let a = ui
             .add(egui::DragValue::new(angle).prefix(format!("{} ", tr!("Angle"))).suffix("°").speed(1.0).range(0.0..=360.0).max_decimals(0))
             .named(&tr!("{filter} angle", filter = fname))
@@ -2070,13 +2459,13 @@ fn offset_row(ui: &mut egui::Ui, fname: &str, angle: &mut f32, distance: &mut f3
         if a.changed() || b.changed() {
             *changed = Some(undo);
         }
-    });
+    }));
 }
 
 /// The Type (inner, outer, full) and Knockout rows of a bevel or gradient filter.
-fn side_rows(ui: &mut egui::Ui, fname: &str, side: &mut anicraft_engine::doc::FilterSide, knockout: &mut bool, changed: &mut Option<&'static str>) {
+fn side_rows(ui: &mut egui::Ui, layout: FilterRows, fname: &str, side: &mut anicraft_engine::doc::FilterSide, knockout: &mut bool, changed: &mut Option<&'static str>) {
     use anicraft_engine::doc::FilterSide;
-    row_prose(ui, tr!("Type"), |ui| {
+    layout.show(ui, tr!("Type"), |ui| {
         for (v, tip) in [(FilterSide::Inner, tr!("Inside the artwork's edge")), (FilterSide::Outer, tr!("Outside the artwork's edge")), (FilterSide::Full, tr!("Inside and outside the edge"))] {
             let label = crate::i18n::t(v.label());
             if ui.selectable_label(*side == v, label).named(&tr!("{filter} type {kind}", filter = fname, kind = label)).on_hover_text(tip).clicked() && *side != v {
@@ -2085,15 +2474,15 @@ fn side_rows(ui: &mut egui::Ui, fname: &str, side: &mut anicraft_engine::doc::Fi
             }
         }
     });
-    row_prose(ui, tr!("Options"), |ui| {
+    layout.show(ui, tr!("Options"), |ui| {
         if crate::theme::checkbox(ui, knockout, tr!("Knockout")).named(&tr!("{filter} knockout", filter = fname)).on_hover_text(tr!("Show only the effect, not the artwork")).changed() {
             *changed = Some(tr_noop!("Filter options"));
         }
     });
 }
 
-/// A colour swatch with opacity (Animate's bevel colours carry alpha). True when changed.
-pub(crate) fn alpha_swatch(ui: &mut egui::Ui, c: &mut Rgba, name: &str) -> bool {
+/// A colour swatch with opacity, including its response for picker gesture tracking.
+pub(crate) fn alpha_swatch(ui: &mut egui::Ui, c: &mut Rgba, name: &str) -> egui::Response {
     let s = c.sanitized();
     let b = |v: f32| (v * 255.0).round() as u8;
     let mut px = [b(s.r), b(s.g), b(s.b), b(s.a)];
@@ -2101,19 +2490,22 @@ pub(crate) fn alpha_swatch(ui: &mut egui::Ui, c: &mut Rgba, name: &str) -> bool 
     if r.changed() {
         *c = Rgba::new(f32::from(px[0]) / 255.0, f32::from(px[1]) / 255.0, f32::from(px[2]) / 255.0, f32::from(px[3]) / 255.0);
     }
-    r.changed()
+    r
 }
 
 /// A gradient filter's ramp, as Animate's: a strip of its colours over a checkerboard, a
-/// marker under it per stop. Click a marker to pick that stop (its colour, position and Remove
-/// below), drag it to move it (between its neighbours), click the strip to add a stop there.
+/// marker under it per stop. Click to select a marker, or drag it between its neighbours.
+/// The Properties editor also lets the user add and remove stops.
 /// The pinned stop (Gradient Glow's start, Gradient Bevel's middle) can't move or go, and
 /// stays transparent.
-fn ramp_editor(ui: &mut egui::Ui, fname: &str, stops: &mut Vec<anicraft_engine::doc::GradientStop>, pin: Option<f32>, changed: &mut Option<&'static str>) {
+fn ramp_editor(ui: &mut egui::Ui, layout: FilterRows, fname: &str, stops: &mut Vec<anicraft_engine::doc::GradientStop>, pin: Option<f32>, changed: &mut Option<&'static str>) -> Option<Id> {
     use anicraft_engine::doc::{GradientStop, MAX_RAMP_STOPS, REST_SNAP, ramp_at};
-    let sel_id = ui.id().with("ramp_stop");
-    let mut sel: usize = ui.data(|d| d.get_temp(sel_id)).unwrap_or(0);
+    let edits_topology = matches!(layout, FilterRows::Properties);
+    let sel_id = ui.scope_id().with("ramp_stop");
     let is_pinned = |s: &GradientStop| pin.is_some_and(|p| (s.offset - p).abs() < 1e-4);
+    let mut sel: usize = ui.data(|d| d.get_temp(sel_id)).unwrap_or_else(|| {
+        if edits_topology { 0 } else { stops.iter().position(|stop| !is_pinned(stop)).unwrap_or(0) }
+    });
     // Where each stop may move (the ramp is in order): between its neighbours, and clear of the
     // pinned stop, so stops keep their order (and the pick, and a drag, stay on the same stop).
     let clear = 2.0 * REST_SNAP;
@@ -2127,12 +2519,16 @@ fn ramp_editor(ui: &mut egui::Ui, fname: &str, stops: &mut Vec<anicraft_engine::
             if lo <= hi { (lo, hi) } else { (here, here) }
         })
         .collect();
-    row_prose(ui, tr!("Gradient"), |ui| {
+    layout.show(ui, tr!("Gradient"), |ui| {
         ui.vertical(|ui| {
             let w = ui.available_width().clamp(80.0, 200.0);
-            let (strip, resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click());
-            a11y::control(ui, &resp, WidgetType::Button, &tr!("{filter} gradient: add a colour stop", filter = fname), None);
-            let resp = resp.on_hover_text(tr!("Click to add a colour stop"));
+            let (strip, resp) = ui.allocate_exact_size(vec2(w, 16.0), if edits_topology { Sense::click() } else { Sense::hover() });
+            let resp = if edits_topology {
+                a11y::control(ui, &resp, Role::Button, &tr!("{filter} gradient: add a colour stop", filter = fname), None);
+                resp.on_hover_text(tr!("Click to add a colour stop"))
+            } else {
+                resp.on_hover_text(tr!("The source filter sets the number and order of colour stops"))
+            };
             let p = ui.painter();
             // A checkerboard under the ramp shows its opacity.
             let cell = 4.0;
@@ -2164,10 +2560,10 @@ fn ramp_editor(ui: &mut egui::Ui, fname: &str, stops: &mut Vec<anicraft_engine::
                 let x = strip.left() + st.offset * strip.width();
                 let hit = Rect::from_center_size(pos2(x, track.center().y), vec2(10.0, 12.0));
                 let pinned = is_pinned(st);
-                let r = ui.interact(hit, ui.id().with(("ramp_marker", i)), if pinned { Sense::click() } else { Sense::click_and_drag() });
+                let r = ui.interact(hit, ui.scope_id().with(("ramp_marker", i)), if pinned { Sense::click() } else { Sense::click_and_drag() });
                 let at = format!("{:.0}", st.offset * 100.0);
                 let label = if pinned { tr!("{filter} colour stop {stop} at {at}% (fixed)", filter = fname, stop = i + 1, at = at) } else { tr!("{filter} colour stop {stop} at {at}%", filter = fname, stop = i + 1, at = at) };
-                a11y::control(ui, &r, WidgetType::Button, &label, Some(i == sel));
+                a11y::control(ui, &r, Role::Button, &label, Some(i == sel));
                 if r.clicked() || r.drag_started() {
                     sel = i;
                 }
@@ -2185,7 +2581,7 @@ fn ramp_editor(ui: &mut egui::Ui, fname: &str, stops: &mut Vec<anicraft_engine::
                 let edge = if i == sel { T.accent } else if r.hovered() { T.text } else { T.control_edge };
                 ui.painter().add(egui::Shape::convex_polygon(body.to_vec(), to_color32(st.color.with_alpha(1.0)), Stroke::new(if i == sel { 2.0 } else { 1.0 }, edge)));
             }
-            if resp.clicked() && stops.len() < MAX_RAMP_STOPS {
+            if edits_topology && resp.clicked() && stops.len() < MAX_RAMP_STOPS {
                 // Where the pointer clicked; from the keyboard or a screen reader, the middle of
                 // the widest gap. Never on the pinned stop.
                 let gap = stops.windows(2).filter_map(|w| if let [a, b] = w { Some((b.offset - a.offset, (a.offset + b.offset) / 2.0)) } else { None }).max_by(|a, b| a.0.total_cmp(&b.0)).map_or(0.5, |g| g.1);
@@ -2205,19 +2601,25 @@ fn ramp_editor(ui: &mut egui::Ui, fname: &str, stops: &mut Vec<anicraft_engine::
     });
     sel = sel.min(stops.len().saturating_sub(1));
     let mut remove = false;
+    let mut picker = None;
     let count = stops.len();
     if let Some(st) = stops.get_mut(sel) {
         let pinned = is_pinned(st);
-        row(ui, tr!("Stop"), |ui| {
-            if pinned {
+        layout.show(ui, tr!("Stop"), |ui| with_type(ui, Type::Data, |ui| {
+            let swatch = if pinned {
                 // Colour only: this stop stays transparent.
                 let mut c = rgb(st.color);
-                if crate::colour::button(ui, &mut c).named(&tr!("{filter} stop colour", filter = fname)).on_hover_text(tr!("Stop colour (this stop stays transparent)")).changed() {
+                let swatch = crate::colour::button(ui, &mut c).named(&tr!("{filter} stop colour", filter = fname)).on_hover_text(tr!("Stop colour (this stop stays transparent)"));
+                if swatch.changed() {
                     st.color = Rgba::new(f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, 0.0);
-                    *changed = Some(tr_noop!("Colour stop"));
                 }
-            } else if alpha_swatch(ui, &mut st.color, &tr!("{filter} stop colour", filter = fname)) {
+                swatch
+            } else {
+                alpha_swatch(ui, &mut st.color, &tr!("{filter} stop colour", filter = fname))
+            };
+            if swatch.changed() {
                 *changed = Some(tr_noop!("Colour stop"));
+                picker = Some(crate::colour::swatch_popup_id(swatch.id));
             }
             let mut pct = st.offset * 100.0;
             let r = ui.add_enabled(!pinned, egui::DragValue::new(&mut pct).suffix(" %").speed(0.5).range(0.0..=100.0).max_decimals(0)).named(&tr!("{filter} stop position", filter = fname));
@@ -2226,10 +2628,10 @@ fn ramp_editor(ui: &mut egui::Ui, fname: &str, stops: &mut Vec<anicraft_engine::
                 st.offset = (pct / 100.0).clamp(lo, hi);
                 *changed = Some(tr_noop!("Move colour stop"));
             }
-            if ui.add_enabled(!pinned && count > 2, egui::Button::new(tr!("Remove")).small()).named(&tr!("Remove {filter} colour stop", filter = fname)).on_hover_text(tr!("Remove this colour stop")).clicked() {
+            if edits_topology && ui.add_enabled(!pinned && count > 2, egui::Button::new(tr!("Remove")).small()).named(&tr!("Remove {filter} colour stop", filter = fname)).on_hover_text(tr!("Remove this colour stop")).clicked() {
                 remove = true;
             }
-        });
+        }));
     }
     if remove && sel < stops.len() {
         stops.remove(sel);
@@ -2237,6 +2639,7 @@ fn ramp_editor(ui: &mut egui::Ui, fname: &str, stops: &mut Vec<anicraft_engine::
         *changed = Some(tr_noop!("Remove colour stop"));
     }
     ui.data_mut(|d| d.insert_temp(sel_id, sel));
+    picker
 }
 
 /// Which of the text style rows' values differ across the characters (or paragraphs) they show
@@ -2694,7 +3097,11 @@ fn document_props(app: &mut App, ui: &mut egui::Ui) {
         });
         let mut bg = rgb(st.background);
         row(ui, tr!("Stage"), |ui| {
-            if crate::colour::button(ui, &mut bg).named(tr!("Stage colour")).changed() {
+            let r = crate::colour::button(ui, &mut bg);
+            if let Some(h) = crate::colour::hovered_swatch(ui.ctx(), &r) {
+                app.preview_paint(PaintPreview::Stage(with_alpha(h, 1.0)));
+            }
+            if r.named(tr!("Stage colour")).changed() {
                 live(app, tr_noop!("Stage colour"), "doc.set_stage", json!({"background": hex(bg)}));
             }
             ui.label(text(Type::Data, trn!("{n} frame", "{n} frames", app.s.frame_count())).color(T.text_faint));
@@ -2899,7 +3306,7 @@ fn frame_props(app: &mut App, ui: &mut egui::Ui, layer: &anicraft_engine::doc::L
                     None => {
                         ui.horizontal_wrapped(|ui| {
                             if ui.button(tr!("Create Motion Tween")).on_hover_text(tr!("Animate this span's object property by property")).clicked() {
-                                app.run("timeline.create_motion_tween", json!({}));
+                                app.invoke("timeline.create_motion_tween");
                             }
                             if ui.button(tr!("Create Classic Tween")).clicked() {
                                 app.run("timeline.create_tween", json!({}));
@@ -3008,8 +3415,22 @@ fn sound_rows(app: &mut App, ui: &mut egui::Ui, current: Option<anicraft_engine:
         })
         .response
         .set_name(tr!("Sound effect"));
-        if ui.small_button(tr!("Edit…")).on_hover_text(tr!("Edit Envelope: the volume of each channel over the sound's time")).named(tr!("Edit sound envelope")).clicked() {
+        if ui.small_button(tr!("Edit…")).on_hover_text(tr!("Edit Envelope: the volume of each channel over the sound's time, and its in and out points")).named(tr!("Edit sound envelope")).clicked() {
             crate::envelope::open(app);
+        }
+    });
+    // The part of the sound it plays (ADR 0140), and Split Audio at the playhead.
+    row_prose(ui, tr!("Plays"), |ui| {
+        let part = app.s.doc.sound(f.sound).map(|x| (f.window(x.frames), f64::from(x.rate.max(1)), x.frames));
+        let shown = match part {
+            Some(((first, len), rate, total)) if (first, len) != (0, total) => tr!("{from} s to {to} s", from = format!("{:.2}", first as f64 / rate), to = format!("{:.2}", (first + len) as f64 / rate)),
+            _ => tr!("All of it").to_string(),
+        };
+        ui.label(text(Type::Body, shown)).on_hover_text(tr!("The sound's in and out points: set them in Edit Envelope"));
+        let can = crate::menus::enabled(app, "sound.split");
+        let tip = if can { tr!("Cut the sound at the playhead into two keyframes, each with its own sound settings") } else { tr!("Put the playhead inside a Stream sound, after its first frame") };
+        if ui.add_enabled(can, egui::Button::new(tr!("Split Audio")).small()).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+            app.run("sound.split", json!({}));
         }
     });
     // What the sound can drive (ADR 0114): an object's property by its loudness, or a mouth.
@@ -3037,6 +3458,10 @@ pub(crate) fn stroke_only(tool: Tool) -> bool {
 fn tool_props(app: &mut App, ui: &mut egui::Ui) {
     if app.tool == Tool::Eraser {
         eraser_props(app, ui);
+        return;
+    }
+    if app.tool == Tool::Lasso {
+        crate::lasso::props(app, ui);
         return;
     }
     if app.tool == Tool::Text {
@@ -3133,6 +3558,7 @@ fn tool_props(app: &mut App, ui: &mut egui::Ui) {
             ui.add(egui::DragValue::new(&mut app.rect_radius).suffix(" px").range(0.0..=500.0)).set_name(tr!("Corner radius"));
         }),
         Tool::Star => polystar_props(app, ui),
+        Tool::RectPrimitive | Tool::OvalPrimitive => crate::primitives::tool_rows(app, ui),
         Tool::PaintBucket => row_prose(ui, tr!("Gap size"), |ui| {
             egui::ComboBox::from_id_salt("bucket_gap").width(crate::theme::fit(ui, 170.0)).selected_text(crate::i18n::t(app.bucket_gap.label())).show_ui(ui, |ui| {
                 for g in crate::app::GapSize::ALL {
@@ -3174,32 +3600,37 @@ fn polystar_props(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-/// The Eraser's options (ADR 0034): the Faucet, size, shape and erase mode, as in Animate.
+/// The Eraser's options (ADR 0034): the Faucet, matching the Brush's tip, size, shape and erase
+/// mode.
 fn eraser_props(app: &mut App, ui: &mut egui::Ui) {
     use crate::brushtool::{SIZE_MAX, SIZE_MIN};
     use anicraft_engine::cmds_erase::EraseMode;
     use anicraft_engine::geom::brush::TipShape;
     let keys = [app.keymap.primary("view.brush_smaller"), app.keymap.primary("view.brush_larger")].into_iter().flatten().map(crate::platform::shortcut_label).collect::<Vec<_>>().join(" / ");
-    let o = &mut app.eraser;
     row_prose(ui, tr!("Faucet"), |ui| {
-        crate::theme::checkbox(ui, &mut o.faucet, tr!("Delete whole fills and lines")).on_hover_text(tr!("On: a click deletes the whole fill or line under it. Off: drag to erase"));
+        crate::theme::checkbox(ui, &mut app.eraser.faucet, tr!("Delete whole fills and lines")).on_hover_text(tr!("On: a click deletes the whole fill or line under it. Off: drag to erase"));
     });
-    ui.add_enabled_ui(!o.faucet, |ui| {
+    ui.add_enabled_ui(!app.eraser.faucet, |ui| {
+        row_prose(ui, tr!("Tip"), |ui| {
+            crate::theme::checkbox(ui, &mut app.eraser.match_brush, tr!("Match Brush tip"))
+                .on_hover_text(tr!("Erase with the Brush tool's size, shape, angle and roundness; changing the size with either tool changes both"));
+        });
+        let (size, shape) = if app.eraser.match_brush { (&mut app.brush.size, &mut app.brush.shape) } else { (&mut app.eraser.size, &mut app.eraser.shape) };
         row(ui, tr!("Size"), |ui| {
-            let r = ui.add(egui::DragValue::new(&mut o.size).suffix(" px").speed(0.25).range(SIZE_MIN..=SIZE_MAX).max_decimals(1)).named(tr!("Eraser size"));
+            let r = ui.add(egui::DragValue::new(size).suffix(" px").speed(0.25).range(SIZE_MIN..=SIZE_MAX).max_decimals(1)).named(tr!("Eraser size"));
             if !keys.is_empty() {
                 r.on_hover_text(tr!("Eraser size ({keys})", keys = keys));
             }
         });
         row(ui, tr!("Shape"), |ui| {
-            for (shape, label, hint) in [(TipShape::Round, tr!("Round"), tr!("A round eraser")), (TipShape::Square, tr!("Square"), tr!("A square eraser"))] {
-                ui.selectable_value(&mut o.shape, shape, label).on_hover_text(hint);
+            for (s, label, hint) in [(TipShape::Round, tr!("Round"), tr!("A round eraser")), (TipShape::Square, tr!("Square"), tr!("A square eraser"))] {
+                ui.selectable_value(shape, s, label).on_hover_text(hint);
             }
         });
         row_prose(ui, tr!("Mode"), |ui| {
-            egui::ComboBox::from_id_salt("erase_mode").width(crate::theme::fit(ui, 170.0)).selected_text(crate::i18n::t(o.mode.label())).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt("erase_mode").width(crate::theme::fit(ui, 170.0)).selected_text(crate::i18n::t(app.eraser.mode.label())).show_ui(ui, |ui| {
                 for m in EraseMode::ALL {
-                    ui.selectable_value(&mut o.mode, m, crate::i18n::t(m.label())).on_hover_text(crate::i18n::t(m.hint()));
+                    ui.selectable_value(&mut app.eraser.mode, m, crate::i18n::t(m.label())).on_hover_text(crate::i18n::t(m.hint()));
                 }
             })
             .response
@@ -3267,7 +3698,7 @@ fn brush_props(app: &mut App, ui: &mut egui::Ui) {
 fn profile_preview(ui: &mut egui::Ui, profile: Option<&anicraft_engine::doc::WidthProfile>, size: egui::Vec2, color: Color32, name: Option<&str>) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(size, if name.is_some() { Sense::click() } else { Sense::hover() });
     if let Some(name) = name {
-        crate::a11y::control(ui, &resp, egui::WidgetType::Button, name, None);
+        crate::a11y::control(ui, &resp, egui::Role::Button, name, None);
     }
     let p = ui.painter();
     let n = 32;
@@ -3304,7 +3735,7 @@ fn profile_picker(ui: &mut egui::Ui, which: ProfileRow, current: Option<&anicraf
     let mut picked = None;
     row_prose(ui, tr!("Width"), |ui| {
         profile_preview(ui, current, vec2(44.0, 12.0), T.text_dim, None);
-        let menu = ui.id().with(which);
+        let menu = ui.scope_id().with(which);
         egui::ComboBox::from_id_salt(menu).width(crate::theme::fit(ui, 150.0)).selected_text(label).show_ui(ui, |ui| {
             for pr in ProfilePreset::ALL {
                 let on = preset == Some(pr);
@@ -3466,6 +3897,60 @@ pub(crate) fn library(app: &mut App, ui: &mut egui::Ui) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn double_clicking_the_hand_tool_fits_the_stage_but_a_single_click_only_selects_it() {
+        for flow in [ToolFlow::Column, ToolFlow::Row, ToolFlow::Grid] {
+            for zoom in [0.1, 8.0] {
+                let ctx = egui::Context::default();
+                let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+                app.view.fit = false;
+                app.view.fitted = None;
+                app.view.zoom = zoom;
+                app.view.pan = vec2(120.0, -80.0);
+                let state = app.s.state;
+                let mut time = 0.0;
+                let mut draw = |app: &mut App, events| {
+                    time += 0.05;
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 1400.0))),
+                        time: Some(time),
+                        events,
+                        ..Default::default()
+                    };
+                    ctx.run_ui(input, |ui| tools(app, ui, flow)).textures_delta.clear();
+                };
+                draw(&mut app, Vec::new());
+                let rect = ctx.data(|data| data.get_temp::<Rect>(egui::Id::unique("test_hand_tool_rect"))).expect("Hand tool drawn");
+                let at = rect.center();
+                let event = |pressed| vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+                ];
+                draw(&mut app, event(true));
+                draw(&mut app, event(false));
+                assert_eq!(app.tool, Tool::Hand);
+                assert!(!app.view.fit, "a single click must not fit the view");
+                assert_eq!(app.view.zoom, zoom);
+                assert_eq!(app.view.pan, vec2(120.0, -80.0));
+                draw(&mut app, event(true));
+                draw(&mut app, event(false));
+                assert!(app.view.fit, "double-click must request Fit in Window ({flow:?})");
+                for _ in 0..3 {
+                    let input = egui::RawInput {
+                        screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 1400.0))),
+                        ..Default::default()
+                    };
+                    ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
+                }
+                assert_eq!(app.view.pan, egui::Vec2::ZERO);
+                let canvas = app.stage_cache.canvas;
+                let size = vec2(app.s.doc.stage.width as f32, app.s.doc.stage.height as f32);
+                assert!(size.x * app.view.zoom <= canvas.width() && size.y * app.view.zoom <= canvas.height());
+                assert_eq!(app.s.state, state, "fitting is view state, not a document edit");
+            }
+        }
+    }
+
     /// #252: the Pencil and the Line tool never fill, whatever the fill swatch says, so their
     /// Properties show no Fill row; the Pen and the shape tools still fill.
     #[test]
@@ -3521,7 +4006,7 @@ mod tests {
         // Get the actual scene control's interaction rectangle.
         let label_rect = ctx.data(|data| {
             data.get_temp::<egui::Rect>(
-                egui::Id::new("test_scene_label_rect")
+                egui::Id::unique("test_scene_label_rect")
             )
         }).expect("Scene control rectangle should exist");
 
@@ -3591,13 +4076,13 @@ mod tests {
         // Get the actual dropdown arrow's rectangle and widget ID.
         let arrow_rect = ctx.data(|data| {
             data.get_temp::<egui::Rect>(
-                egui::Id::new("test_scene_arrow_rect")
+                egui::Id::unique("test_scene_arrow_rect")
             )
         }).expect("Scene arrow rectangle should exist");
 
         let arrow_id = ctx.data(|data| {
             data.get_temp::<egui::Id>(
-                egui::Id::new("test_scene_arrow_id")
+                egui::Id::unique("test_scene_arrow_id")
             )
         }).expect("Scene arrow ID should exist");
 
@@ -3676,7 +4161,7 @@ mod tests {
             }
         };
         frames(&ctx, &mut app);
-        let (_, _, lock_rect) = ctx.data(|d| d.get_temp::<(Rect, Rect, Rect)>(egui::Id::new("scale_lock_geometry"))).expect("the Scale row drew");
+        let (_, _, lock_rect) = ctx.data(|d| d.get_temp::<(Rect, Rect, Rect)>(egui::Id::unique("scale_lock_geometry"))).expect("the Scale row drew");
         // Click the lock: view state only (no document change, no undo step).
         let at = lock_rect.center();
         let press = |pressed: bool| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
@@ -3715,6 +4200,69 @@ mod tests {
         let (sx, sy) = check(&app);
         assert!((sx - 3.0).abs() < 1e-4 && (sy - 1.0).abs() < 1e-4, "only X changed, got ({sx}, {sy})");
         app.s.undo().expect("undo");
+    }
+
+    /// #571: a raw shape moved onto another with the Position fields replaces it there once it
+    /// is deselected, as a move on the stage does: drawn on top, the same size, it leaves nothing
+    /// of the shape under it.
+    #[test]
+    fn a_raw_shape_moved_by_the_position_fields_merges_when_deselected() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        let fills = |app: &App, c: &str| {
+            let want = anicraft_engine::doc::Rgba::hex(u32::from_str_radix(c, 16).unwrap_or(0));
+            app.s.visible_elements().iter().filter(|e| matches!(&e.kind, ElementKind::Shape(sh) if sh.merge && sh.fill.as_ref().is_some_and(|f| f.primary_color() == want))).count()
+        };
+        app.run("draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 100, "fill": "#0000ff", "stroke": "#000000", "object": false}));
+        app.run("edit.deselect", json!({}));
+        app.run("draw.rect", json!({"x": 300, "y": 300, "w": 100, "h": 100, "fill": "#ff00ff", "stroke": "#000000", "object": false}));
+        assert_eq!((fills(&app, "0000ff"), fills(&app, "ff00ff")), (1, 1));
+        // The pink square, selected as drawn, moved onto the blue one through Position.
+        live_move(&mut app, tr_noop!("Move"), "element.translate", json!({"dx": -300, "dy": -300}));
+        app.s.end_gesture();
+        app.run("edit.deselect", json!({}));
+        assert_eq!((fills(&app, "0000ff"), fills(&app, "ff00ff")), (0, 1), "the pink square replaced the blue one");
+    }
+
+    /// #533, #534: each filter in Properties is a card whose header folds it: folded, its
+    /// values are gone from the panel (and from the accessibility tree); unfolded, they are back.
+    #[test]
+    fn a_filter_folds_to_its_header() {
+        use egui::{Event, Modifiers, PointerButton, Pos2};
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Properties);
+        app.run("draw.rect", json!({"x": 10, "y": 10, "w": 100, "h": 50, "fill": "#ff0000", "stroke": null}));
+        app.run("edit.select_all", json!({}));
+        app.run("modify.convert_to_symbol", json!({"name": "Clip", "kind": "movie_clip"}));
+        app.run("element.set_filters", json!({"filters": [{"type": "blur"}]}));
+        let screen = |events: Vec<Event>| egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1400.0))), events, ..Default::default() };
+        let mut run = |app: &mut App, events: Vec<Event>| {
+            let mut out = ctx.run_ui(screen(events), |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("the accessibility tree")
+        };
+        let find = |t: &egui::accesskit::TreeUpdate, label: &str| {
+            t.nodes.iter().map(|(_, n)| n).find(|n| n.label().is_some_and(|l| l.starts_with(label))).and_then(|n| n.bounds()).map(|b| Pos2::new(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32))
+        };
+        let click = |run: &mut dyn FnMut(&mut App, Vec<Event>) -> egui::accesskit::TreeUpdate, app: &mut App, at: Pos2| {
+            let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            run(app, vec![Event::PointerMoved(at)]);
+            run(app, vec![press(true)]);
+            run(app, vec![press(false)]);
+            run(app, Vec::new());
+            run(app, Vec::new())
+        };
+        run(&mut app, Vec::new());
+        let t = run(&mut app, Vec::new());
+        assert!(find(&t, "Blur blur X").is_some(), "the filter's values show");
+        let fold = find(&t, "Fold Blur").expect("the filter's fold button");
+        let t = click(&mut run, &mut app, fold);
+        assert!(find(&t, "Blur blur X").is_none(), "folded: only its header shows");
+        let unfold = find(&t, "Unfold Blur").expect("and it can be unfolded");
+        let t = click(&mut run, &mut app, unfold);
+        assert!(find(&t, "Blur blur X").is_some(), "unfolded: its values are back");
     }
 
     use crate::app::App;
@@ -3847,5 +4395,180 @@ mod tests {
         frames(&ctx, &mut app);
         let t = transform(&app);
         assert!((t.m[0] - 1.0).abs() < 1e-4 && (t.m[3] - m.m[3]).abs() < 1e-3, "still mirrored as dragged: {t:?}");
+    }
+
+    /// #530: the button at the top of a shape's properties turns a selected line into a fill
+    /// of that line, and leaves a fill that has no line as it is (no error, no undo step).
+    #[test]
+    fn the_shape_properties_button_turns_a_line_into_a_fill_and_leaves_a_fill_alone() {
+        use egui::accesskit::{Action, ActionRequest, Node, Role, TreeId};
+        use egui::{Event, Modifiers};
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        let input = |events: Vec<Event>| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1200.0))),
+            events,
+            ..Default::default()
+        };
+        let frame = |ctx: &egui::Context, app: &mut App, extra: Vec<Event>| -> Vec<(egui::accesskit::NodeId, Node)> {
+            let mut events = vec![Event::ModifiersChanged(Modifiers::NONE)];
+            events.extend(extra);
+            let mut out = ctx.run_ui(input(events), |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let settle = |ctx: &egui::Context, app: &mut App| {
+            let mut nodes = Vec::new();
+            for _ in 0..4 {
+                nodes = frame(ctx, app, Vec::new());
+            }
+            nodes
+        };
+        // The History panel names a step after its command, so once the button has been used
+        // there are two controls of this name: the one in Properties is the upper one.
+        let button = |nodes: &[(egui::accesskit::NodeId, Node)]| {
+            let named = nodes.iter().filter(|(_, n)| n.role() == Role::Button && n.label() == Some("Convert Lines to Fills"));
+            named.min_by(|a, b| a.1.bounds().map_or(f64::MAX, |r| r.y0).total_cmp(&b.1.bounds().map_or(f64::MAX, |r| r.y0))).map(|(id, n)| {
+                (*id, n.is_disabled(), n.supports_action(Action::Click) && n.supports_action(Action::Focus))
+            })
+        };
+        // The first shape's stroke, fill, and the size of its path on the stage.
+        let measured = |app: &App| {
+            let shown = app.s.visible_elements();
+            let e = shown.iter().find(|e| matches!(e.kind, ElementKind::Shape(_))).expect("a shape");
+            match &e.kind {
+                ElementKind::Shape(sh) => {
+                    let b = sh.path.bounds().transformed(&e.transform);
+                    (sh.stroke.is_some(), sh.fill.is_some(), b.width(), b.height())
+                }
+                _ => (false, false, 0.0, 0.0),
+            }
+        };
+
+        app.run("draw.line", json!({"x0": 40.0, "y0": 80.0, "x1": 240.0, "y1": 80.0, "stroke": "#112233", "stroke_width": 8, "cap": "none"})).expect("a line");
+        let nodes = settle(&ctx, &mut app);
+        let (id, disabled, pressable) = button(&nodes).expect("a shape's properties offer Convert Lines to Fills");
+        assert!(!disabled, "a selected line can be turned into a fill");
+        assert!(pressable, "reachable from the keyboard");
+        let (had_stroke, had_fill, w0, h0) = measured(&app);
+        assert!(had_stroke && !had_fill && h0 < w0, "a line, wider than it is tall: {w0} by {h0}");
+        let steps = app.s.history().undo_len();
+        let press = Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: id, data: None });
+        frame(&ctx, &mut app, vec![press]);
+        settle(&ctx, &mut app);
+        let (stroke, fill, w1, h1) = measured(&app);
+        assert!(!stroke && fill, "the line is a fill");
+        assert!(h1 > h0 && w1 + 0.5 >= w0, "the fill covers a band around the line: {w0}×{h0} → {w1}×{h1}");
+        assert_eq!(app.s.history().undo_len(), steps + 1, "one undo step");
+        assert!(app.status.as_ref().is_some_and(|s| !s.error && s.text.contains("fill")), "the change is announced: {:?}", app.status.as_ref().map(|s| s.text.clone()));
+
+        // A fill on its own: the button stays, unavailable, and pressing it changes nothing.
+        app.run("edit.delete", json!({})).expect("removed");
+        app.run("draw.rect", json!({"x": 30.0, "y": 40.0, "w": 80.0, "h": 50.0, "fill": "#cc3333", "stroke": null})).expect("a fill");
+        let nodes = settle(&ctx, &mut app);
+        let (id, disabled, _) = button(&nodes).expect("a fill's properties still offer the button");
+        assert!(disabled, "a fill with no line cannot run it");
+        let doc = app.s.doc.clone();
+        let steps = app.s.history().undo_len();
+        let press = Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: id, data: None });
+        frame(&ctx, &mut app, vec![press]);
+        settle(&ctx, &mut app);
+        assert_eq!(app.s.doc, doc, "the fill is unchanged");
+        assert_eq!(app.s.history().undo_len(), steps, "no undo step");
+        assert!(!app.status.as_ref().is_some_and(|s| s.error), "a fill is not reported as an error: {:?}", app.status.as_ref().map(|s| s.text.clone()));
+    }
+
+    /// #645: a selected shape with a solid fill shows a Fill alpha slider directly under Fill in
+    /// Properties; dragging it changes only the selected shape's fill alpha (RGB and other shapes
+    /// stay untouched) in one undo step, and the row hides for no fill or gradient fills.
+    #[test]
+    fn fill_alpha_row_changes_only_selected_solid_fill_alpha_and_undoes() {
+        use egui::accesskit::{Action, Node, Role};
+        use egui::{Event, Modifiers, PointerButton, Pos2};
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Properties);
+
+        let other_id = app.run("draw.rect", json!({"x": 200.0, "y": 40.0, "w": 60.0, "h": 60.0, "fill": "#cc4422", "stroke": null, "object": true})).expect("other rect")["element"].as_u64().expect("id");
+        let sel_id = app.run("draw.rect", json!({"x": 40.0, "y": 40.0, "w": 80.0, "h": 60.0, "fill": "#336699", "stroke": null, "object": true})).expect("selected rect")["element"].as_u64().expect("id");
+        app.run("element.select", json!({"ids": [sel_id]})).expect("selected");
+
+        let input = |events: Vec<Event>| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1200.0))),
+            events,
+            ..Default::default()
+        };
+        let frame = |ctx: &egui::Context, app: &mut App, events: Vec<Event>| -> Vec<(egui::accesskit::NodeId, Node)> {
+            let mut out = ctx.run_ui(input(events), |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let settle = |ctx: &egui::Context, app: &mut App| {
+            let mut nodes = Vec::new();
+            for _ in 0..4 {
+                nodes = frame(ctx, app, Vec::new());
+            }
+            nodes
+        };
+        let slider_node = |nodes: &[(egui::accesskit::NodeId, Node)]| {
+            nodes.iter().map(|(_, n)| n).find(|n| n.role() == Role::Slider && n.label().is_some_and(|l| l.starts_with("Fill alpha"))).cloned()
+        };
+        let solid_fill = |app: &App, id: u64| -> Option<anicraft_engine::doc::Rgba> {
+            app.s.visible_elements().into_iter().find(|e| e.id.0 == id).and_then(|e| match &e.kind {
+                ElementKind::Shape(sh) => match sh.fill {
+                    Some(Paint::Solid(c)) => Some(c),
+                    _ => None,
+                },
+                _ => None,
+            })
+        };
+
+        let before_sel = solid_fill(&app, sel_id).expect("selected has solid fill");
+        let before_other = solid_fill(&app, other_id).expect("other has solid fill");
+
+        let nodes = settle(&ctx, &mut app);
+        let slider = slider_node(&nodes).expect("Fill alpha slider appears for a selected solid fill");
+        assert!(slider.supports_action(Action::Focus), "Fill alpha slider is keyboard-focusable");
+        let b = slider.bounds().expect("slider bounds");
+        let y = ((b.y0 + b.y1) * 0.5) as f32;
+        let mid = Pos2::new((b.x0 + (b.x1 - b.x0) * 0.5) as f32, y);
+        let lower = Pos2::new((b.x0 + (b.x1 - b.x0) * 0.35) as f32, y);
+
+        let steps = app.s.history().undo_len();
+        frame(&ctx, &mut app, vec![Event::PointerMoved(mid)]);
+        frame(&ctx, &mut app, vec![Event::PointerButton { pos: mid, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(lower)]);
+        frame(&ctx, &mut app, vec![Event::PointerButton { pos: lower, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+        settle(&ctx, &mut app);
+
+        let after_sel = solid_fill(&app, sel_id).expect("selected still has solid fill");
+        let after_other = solid_fill(&app, other_id).expect("other still has solid fill");
+        assert!(after_sel.a < before_sel.a && after_sel.a > 0.0, "alpha lowered without clearing: {before_sel:?} -> {after_sel:?}");
+        assert!((after_sel.r - before_sel.r).abs() < 1e-4 && (after_sel.g - before_sel.g).abs() < 1e-4 && (after_sel.b - before_sel.b).abs() < 1e-4, "RGB unchanged: {before_sel:?} -> {after_sel:?}");
+        assert_eq!(after_other, before_other, "unselected shape unchanged");
+        assert_eq!(app.s.history().undo_len(), steps + 1, "dragging Fill alpha coalesces into one undo step");
+
+        // Undo restores the original alpha.
+        app.run("edit.undo", json!({})).expect("undo");
+        settle(&ctx, &mut app);
+        let undone_sel = solid_fill(&app, sel_id).expect("selected has solid fill after undo");
+        assert!((undone_sel.a - before_sel.a).abs() < 1e-4, "undo restores alpha: {before_sel:?} vs {undone_sel:?}");
+
+        // Turning fill off hides the Fill alpha row; turning it back on shows it again.
+        app.run("element.set_fill", json!({"on": false})).expect("fill off");
+        let nodes = settle(&ctx, &mut app);
+        assert!(slider_node(&nodes).is_none(), "no Fill alpha slider when fill is off");
+        app.run("element.set_fill", json!({"on": true})).expect("fill on");
+        let nodes = settle(&ctx, &mut app);
+        assert!(slider_node(&nodes).is_some(), "Fill alpha slider returns when solid fill is back");
+
+        // A gradient fill hides the Fill alpha row too.
+        app.run("paint.set_fill", json!({"type": "linear", "stops": [{"offset": 0, "color": "#ff0000"}, {"offset": 1, "color": "#0000ff"}]})).expect("gradient fill");
+        let nodes = settle(&ctx, &mut app);
+        assert!(slider_node(&nodes).is_none(), "no Fill alpha slider for a gradient fill");
     }
 }

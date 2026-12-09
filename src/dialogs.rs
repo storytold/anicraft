@@ -31,6 +31,8 @@ pub fn show_all(app: &mut App, ctx: &egui::Context) {
     licenses(app, ctx);
     confirm_modal(app, ctx);
     close_modal(app, ctx);
+    array_quit_modal(app, ctx);
+    crate::array_panel::show_timeline_modal(app, ctx);
     palette(app, ctx);
     shortcut_sheet(app, ctx);
 }
@@ -43,7 +45,7 @@ fn confirm_modal(app: &mut App, ctx: &egui::Context) {
     let Some(p) = &mut app.confirm else { return };
     let mut decision: Option<bool> = None;
     let irreversible = p.conf.irreversible;
-    egui::Modal::new(egui::Id::new("confirm")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
         ui.set_width(420.0);
         ui.add_space(4.0);
         // The engine's English, translated when a catalog has that exact text.
@@ -110,7 +112,7 @@ fn close_modal(app: &mut App, ctx: &egui::Context) {
     let Some(name) = names.first().cloned() else { return };
     let several = names.len() > 1;
     let mut choice = None;
-    egui::Modal::new(egui::Id::new("close_guard")).show(ctx, |ui| {
+    egui::Modal::new(egui::Id::unique("close_guard")).show(ctx, |ui| {
         ui.set_width(440.0);
         if several {
             ui.label(text(Type::Title, trn!("Save changes to {n} document before closing?", "Save changes to {n} documents before closing?", names.len())));
@@ -153,6 +155,41 @@ fn close_modal(app: &mut App, ctx: &egui::Context) {
     // up; Cancel leaves everything open (`tabs::tick` does the rest).
     if let Some(choice) = choice {
         crate::tabs::answer(app, choice);
+    }
+}
+
+fn array_quit_modal(app: &mut App, ctx: &egui::Context) {
+    if !app.array_quit_pending || app.array_panel.timeline_modal_open() || app.document_modal_open() || app.file_dialog_open() {
+        return;
+    }
+    let mut apply = None;
+    let mut keep_editing = false;
+    let can_apply = crate::array_panel::can_apply_on_quit(app);
+    egui::Modal::new(egui::Id::unique("array_quit")).show(ctx, |ui| {
+        ui.set_width(460.0);
+        ui.label(text(Type::Title, tr!("Quit during an Array preview?")));
+        ui.add_space(6.0);
+        ui.label(text(Type::Body, tr!("Apply the Array to your document or discard the preview before quitting.")).color(T.text_dim));
+        ui.add_space(12.0);
+        ui.horizontal_wrapped(|ui| {
+            if ui.add(egui::Button::new(tr!("Keep Editing")).min_size(egui::vec2(0.0, crate::theme::TARGET + 4.0))).clicked() {
+                keep_editing = true;
+            }
+            if ui.add(danger_button(tr!("Discard Array and Quit"))).clicked() {
+                apply = Some(false);
+            }
+            let button = egui::Button::new(text(Type::Body, tr!("Apply Array and Quit")).strong().color(T.on_fill))
+                .fill(T.accent).min_size(egui::vec2(0.0, crate::theme::TARGET + 4.0));
+            if ui.add_enabled(can_apply, button).on_disabled_hover_text(tr!("The current Array preview cannot be applied.")).clicked() {
+                apply = Some(true);
+            }
+        });
+    });
+    if keep_editing || ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        app.array_quit_pending = false;
+    } else if let Some(apply) = apply {
+        crate::array_panel::finish_for_quit(app, apply);
+        ctx.request_repaint();
     }
 }
 
@@ -211,7 +248,7 @@ impl Entry {
 
 /// Commands the palette can run without extra input (everything optional, or prompted).
 fn runnable(c: &CommandSpec) -> bool {
-    if matches!(c.id, "file.open" | "file.recovery_list" | "file.save_as" | "file.import" | "file.export_png" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_sprite_sheet" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_png_sequence" | "modify.convert_to_symbol" | "layer.rename" | "scene.rename" | "plugin.install") {
+    if matches!(c.id, "file.open" | "file.recovery_list" | "file.save_as" | "file.import" | "file.import_video" | "file.export_png" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_sprite_sheet" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_png_sequence" | "file.export_svg_sequence" | "modify.convert_to_symbol" | "library.new_symbol" | "layer.rename" | "scene.rename" | "plugin.install" | "data.import_table" | "data.bind") {
         return true;
     }
     let inner = c.params.trim().trim_start_matches('{').trim_end_matches('}');
@@ -286,7 +323,7 @@ fn palette(app: &mut App, ctx: &egui::Context) {
     let mut close = esc;
     let selected = p.selected;
     p.help = matches.get(selected).and_then(|(_, e, _)| e.help());
-    egui::Area::new(egui::Id::new("palette")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_TOP, [0.0, 70.0]).show(ctx, |ui| {
+    egui::Area::new(egui::Id::unique("palette")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_TOP, [0.0, 70.0]).show(ctx, |ui| {
         egui::Frame::popup(ui.style()).fill(T.panel_alt).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
             ui.set_width(560.0);
             let r = ui.add(egui::TextEdit::singleline(&mut p.query).hint_text(tr!("Type a command, tool or setting…")).desired_width(f32::INFINITY).font(egui::TextStyle::Heading)).named(tr!("Command palette"));
@@ -340,7 +377,7 @@ fn palette(app: &mut App, ctx: &egui::Context) {
 /// A font picker: the bundled default plus every installed family, filterable.
 fn font_picker(ui: &mut egui::Ui, id: &str, name: &str, current: &FontChoice, families: Option<&[String]>, bundled: &str) -> Option<FontChoice> {
     let mut picked = None;
-    let filter_id = egui::Id::new(("font_filter", id));
+    let filter_id = egui::Id::unique(("font_filter", id));
     let shown = match current {
         FontChoice::Bundled => tr!("Default ({font})", font = bundled),
         FontChoice::System(name) => name.clone(),
@@ -375,8 +412,15 @@ fn font_picker(ui: &mut egui::Ui, id: &str, name: &str, current: &FontChoice, fa
     picked
 }
 
+/// Where the Interface scale slider keeps the percentage being dragged until release.
+fn scale_draft_id() -> egui::Id {
+    egui::Id::unique("pref_ui_scale_draft")
+}
+
 fn preferences(app: &mut App, ctx: &egui::Context) {
     if !app.show_prefs {
+        // Closed mid-drag: the release never came, so the next opening shows the real scale.
+        ctx.data_mut(|d| d.remove::<f32>(scale_draft_id()));
         return;
     }
     let mut open = true;
@@ -386,11 +430,20 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
     let mut reset_confirms = false;
     let mut about_act: Option<crate::desktop_ui::Act> = None;
     let mut theme_act: Option<ThemeAct> = None;
+    // The marquee's choice is the session's (`view.select_touching`), so a script can set it
+    // too; the command runs once the window is drawn.
+    let mut touching = app.s.aids.select_touching;
     let to_about = std::mem::take(&mut app.prefs_to_about);
+    // Agents in the open window: Let AI agents use this window without the AI-MCP flag (the launcher's
+    // switch decides with it), saved in the agent settings once the window is drawn.
+    #[cfg(not(target_arch = "wasm32"))]
+    let agents_view = crate::remote::agents(app).map(|a| (a.mcp_flag(), a.connect_agents_on(), a.status().port));
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut allow_agents: Option<bool> = None;
     let title = if crate::platform::OS == crate::platform::Os::Mac { tr!("Settings") } else { tr!("Preferences") };
     let shown = crate::windows::new(ctx, title)
         // An id of its own: the window keeps its place when the language changes.
-        .id(egui::Id::new("prefs_window"))
+        .id(egui::Id::unique("prefs_window"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
@@ -491,6 +544,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                                 form_note(ui, toggle_indent, text(Type::Caption, trn!("{n} more theme file in the folder is not listed.", "{n} more theme files in the folder are not listed.", app.themes.left_out)));
                             }
                             if choice != was {
+                                p.commit_theme();
                                 p.theme_follows_system = Some(choice == ThemeChoice::System);
                                 match choice {
                                     ThemeChoice::System => {}
@@ -545,13 +599,30 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                     });
                     ui.add_space(4.0);
                     form_row(ui, LW, tr!("Interface scale"), |ui| {
-                        let mut pct = p.ui_scale * 100.0;
+                        // The value being dragged lives across frames: the slider writes while dragging, not on release.
+                        let draft_id = scale_draft_id();
+                        let mut pct = ui.data(|d| d.get_temp::<f32>(draft_id)).unwrap_or(p.ui_scale * 100.0);
                         let r = with_type(ui, Type::Data, |ui| {
                             a11y::slider(ui, &mut pct, (crate::prefs::SCALE_RANGE.start() * 100.0)..=(crate::prefs::SCALE_RANGE.end() * 100.0), tr!("Interface scale"), a11y::SliderLook { suffix: " %", step: Some(5.0), max_decimals: Some(0), ..Default::default() })
                         });
                         // Apply on release so the slider doesn't move under the pointer while dragging.
-                        if r.drag_stopped() || (r.changed() && !r.dragged()) {
-                            p.ui_scale = pct / 100.0;
+                        if r.dragged() {
+                            ui.data_mut(|d| d.insert_temp(draft_id, pct));
+                        }
+                        // A drag that stops with no button released was aborted (Escape, even one another
+                        // window consumed first): drop the draft, keep the scale.
+                        let cancelled = r.drag_stopped() && !ui.input(|i| i.pointer.any_released());
+                        if cancelled {
+                            ui.data_mut(|d| d.remove::<f32>(draft_id));
+                        } else if r.drag_stopped() || (r.changed() && !r.dragged()) {
+                            ui.data_mut(|d| d.remove::<f32>(draft_id));
+                            let scale = pct / 100.0;
+                            // Releasing on the percentage already shown (the slider shows whole percents) keeps a
+                            // run-only --scale such as 1.5000002 as it is.
+                            if pct.round() != (p.ui_scale * 100.0).round() {
+                                p.ui_scale = scale;
+                                p.commit_scale();
+                            }
                         }
                     });
                 });
@@ -594,6 +665,13 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                             form_note(ui, LW, text(Type::Caption, s));
                         }
                     }
+                    ui.add_space(4.0);
+                    form_row(ui, LW, tr!("Selection"), |ui| {
+                        ui.vertical(|ui| {
+                            crate::theme::checkbox(ui, &mut touching, text(Type::Body, tr!("The marquee takes objects it touches")));
+                            form_note(ui, toggle_indent, text(Type::Caption, tr!("Off, dragging a box with the Selection tool takes only the objects that are wholly inside it. Shapes drawn without Object Drawing are cut at the box's edges either way.")));
+                        });
+                    });
                     // How the window itself is drawn (#207, #255): read when AniCraft starts.
                     let backends = crate::platform::window_backends(crate::platform::OS);
                     if !backends.is_empty() {
@@ -658,6 +736,29 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                         });
                     });
                 });
+
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some((mcp_flag, allowed, port)) = agents_view {
+                    section(ui, "prefs_agents", Section::Rule, tr!("Agents"), None, |ui| {
+                        form_row(ui, LW, tr!("AI agents"), |ui| {
+                            ui.vertical(|ui| {
+                                if mcp_flag {
+                                    ui.add(egui::Label::new(text(Type::Body, tr!("The ArtCraft Launcher's switch decides whether AI agents may use AniCraft (Settings › AI agents)."))).wrap());
+                                } else {
+                                    let mut on = allowed;
+                                    crate::theme::checkbox(ui, &mut on, text(Type::Body, tr!("Let AI agents use this window")));
+                                    if on != allowed {
+                                        allow_agents = Some(on);
+                                    }
+                                    form_note(ui, toggle_indent, text(Type::Caption, tr!("AI agents on this computer can edit the window you have open: add anicraft-cli mcp to your MCP client. Their edits appear here at once and undo like your own, and they open and save files only in the agent folders.")));
+                                }
+                                if let Some(port) = port {
+                                    form_note(ui, if mcp_flag { 0.0 } else { toggle_indent }, text(Type::Caption, tr!("On: agents connect on port {port}.", port = port)));
+                                }
+                            });
+                        });
+                    });
+                }
 
                 section(ui, "prefs_files", Section::Rule, tr!("Files"), None, |ui| {
                     form_row(ui, LW, tr!("File dialogs"), |ui| {
@@ -724,8 +825,18 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
     if reset_confirms {
         app.skip_confirm.clear();
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(on) = allow_agents {
+        let saved = crate::remote::agents_mut(app).map(|a| a.set_connect_agents(on));
+        if let Some(Err(e)) = saved {
+            app.status_err(tr!("Let AI agents use this window could not be saved: {reason}", reason = e));
+        }
+    }
     if let Some(a) = about_act {
         crate::desktop_ui::apply(app, a);
+    }
+    if touching != app.s.aids.select_touching {
+        app.run("view.select_touching", json!({"on": touching}));
     }
     if p != app.prefs {
         app.set_prefs(ctx, p);
@@ -782,7 +893,7 @@ fn licenses(app: &mut App, ctx: &egui::Context) {
     let mut open = true;
     let title = tr!("Licenses & Notices");
     let shown = crate::windows::new(ctx, title)
-        .id(egui::Id::new("licenses_window"))
+        .id(egui::Id::unique("licenses_window"))
         .open(&mut open)
         .collapsible(false)
         .pivot(egui::Align2::CENTER_CENTER)
@@ -937,7 +1048,7 @@ fn take_key_press(ctx: &egui::Context) -> Option<(egui::Modifiers, Key)> {
 /// Opens the shortcut editor filtered to `filter` and waiting for a new key for `id` (Manage
 /// Saved Commands' Shortcut…, ADR 0097).
 pub(crate) fn shortcuts_for(app: &mut App, ctx: &egui::Context, filter: &str, id: &'static str) {
-    let state_id = egui::Id::new("shortcut_editor");
+    let state_id = egui::Id::unique("shortcut_editor");
     let mut st: SheetState = ctx.data_mut(|d| d.get_temp(state_id).unwrap_or_default());
     st.filter = filter.to_string();
     st.notice = None;
@@ -953,7 +1064,7 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
         app.key_capture = None;
         return;
     }
-    let state_id = egui::Id::new("shortcut_editor");
+    let state_id = egui::Id::unique("shortcut_editor");
     let mut st: SheetState = ctx.data_mut(|d| d.get_temp(state_id).unwrap_or_default());
     let key = crate::platform::shortcut_label;
 
@@ -989,7 +1100,7 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
     let changed = app.prefs.shortcuts.len();
     let title = tr!("Keyboard Shortcuts");
     let shown = crate::windows::new(ctx, title)
-        .id(egui::Id::new("shortcuts_window"))
+        .id(egui::Id::unique("shortcuts_window"))
         .open(&mut open)
         .collapsible(false)
         .pivot(egui::Align2::CENTER_CENTER)

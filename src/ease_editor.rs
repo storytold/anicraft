@@ -1,4 +1,4 @@
-//! Eases (ADR 0081): the ease menu every tween shows, and the Custom Ease window.
+//! Eases (ADR 0081): the shared preset grid, tween ease menu, and Custom Ease window.
 //!
 //! The menu offers what Animate's ease presets do: No Ease, Classic Ease (one strength slider),
 //! and the families Quad, Cubic, Quart, Quint, Sine, Back, Circ, Bounce and Elastic, each In,
@@ -21,7 +21,7 @@ use crate::theme::{SQUARE, T, Type, font, text, with_type};
 use anicraft_engine::cmds_ease::{ease_target, read, saved_name};
 use anicraft_engine::doc::{CustomEase, Document, EaseDir, EaseFamily, EaseGroup, Easing, Handle, Property, TweenKind};
 use anicraft_engine::params::easing_json;
-use egui::{Align2, Key, Modifiers, Pos2, Rect, Sense, Stroke, WidgetType, pos2, vec2};
+use egui::{Align2, Key, Modifiers, Pos2, Rect, Sense, Stroke, Role, pos2, vec2};
 use serde_json::{Value, json};
 
 /// The graph's height, and the room around the curve inside it.
@@ -172,16 +172,8 @@ pub fn picker(app: &App, ui: &mut egui::Ui, menu: &str, current: &Easing, width:
             out = Some(Picked::Ease(json!({"classic": -50})));
         }
         ui.separator();
-        for f in EaseFamily::ALL {
-            ui.horizontal(|ui| {
-                ui.add_sized([60.0, THUMB.y], egui::Label::new(text(Type::Label, crate::i18n::t(f.label()))));
-                for d in EaseDir::ALL {
-                    let e = Easing::preset(f, d);
-                    if thumb(ui, &e, *current == e, &preset_name(f, d)).clicked() {
-                        out = Some(Picked::Ease(easing_json(&e)));
-                    }
-                }
-            });
+        if let Some(ease) = named_thumbnails(ui, current) {
+            out = Some(Picked::Ease(easing_json(&ease)));
         }
         if !app.s.doc.eases.is_empty() {
             ui.separator();
@@ -208,6 +200,36 @@ pub fn picker(app: &App, ui: &mut egui::Ui, menu: &str, current: &Easing, width:
     }
     r.response.set_name(name);
     out
+}
+
+/// Pick a named preset using the same grid as the tween menu.
+pub fn named_picker(ui: &mut egui::Ui, menu: &str, current: &Easing, width: f32, name: &str) -> Option<Easing> {
+    let selected = current.family().map_or_else(|| tr!("Linear").to_string(), |(f, d)| preset_name(f, d));
+    let response = egui::ComboBox::from_id_salt(menu).width(width).height(560.0).truncate().selected_text(selected)
+        .show_ui(ui, |ui| {
+            ui.set_min_width(4.0 * THUMB.x + 80.0);
+            let linear = ui.selectable_label(*current == Easing::Linear, tr!("Linear")).clicked();
+            ui.separator();
+            named_thumbnails(ui, current).or(linear.then_some(Easing::Linear))
+        });
+    response.response.set_name(name);
+    response.inner.flatten()
+}
+
+fn named_thumbnails(ui: &mut egui::Ui, current: &Easing) -> Option<Easing> {
+    let mut picked = None;
+    for family in EaseFamily::ALL {
+        ui.horizontal(|ui| {
+            ui.add_sized([60.0, THUMB.y], egui::Label::new(text(Type::Label, crate::i18n::t(family.label()))));
+            for direction in EaseDir::ALL {
+                let ease = Easing::preset(family, direction);
+                if thumb(ui, &ease, *current == ease, &preset_name(family, direction)).clicked() {
+                    picked = Some(ease);
+                }
+            }
+        });
+    }
+    picked
 }
 
 /// The installed ease plug-ins' eases, as curves to click under each plug-in's name.
@@ -247,7 +269,7 @@ fn thumb(ui: &mut egui::Ui, e: &Easing, on: bool, name: &str) -> egui::Response 
     let p = ui.painter();
     p.rect_filled(rect, T.rc(), if on { T.accent_dim } else if resp.hovered() { T.hover } else { T.field });
     plot(p, rect.shrink(4.0), e, -0.35, 1.35, Stroke::new(1.5, if on { T.accent_text } else { T.tween }));
-    a11y::control(ui, &resp, WidgetType::SelectableLabel, name, Some(on));
+    a11y::control(ui, &resp, Role::Button, name, Some(on));
     resp.on_hover_text(name)
 }
 
@@ -273,7 +295,7 @@ pub fn preview(app: &mut App, ui: &mut egui::Ui, e: &Easing) {
     let y = |v: f32| inner.bottom() - (v - lo) / (hi - lo) * inner.height();
     p.line_segment([pos2(inner.left(), y(0.0)), pos2(inner.right(), y(1.0))], Stroke::new(1.0, T.border));
     plot(p, inner, e, lo, hi, Stroke::new(2.0, T.tween));
-    a11y::control(ui, &resp, WidgetType::Button, tr!("Edit Ease…"), None);
+    a11y::control(ui, &resp, Role::Button, tr!("Edit Ease…"), None);
     if resp.on_hover_text(tr!("Edit the ease: drag its points and handles")).clicked() {
         open_here(app);
     }
@@ -305,7 +327,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let mut open = true;
     let title = tr!("Custom Ease");
     let shown = crate::windows::new(ctx, title)
-        .id(egui::Id::new("ease_editor"))
+        .id(egui::Id::unique("ease_editor"))
         .open(&mut open)
         .collapsible(false)
         .resizable(true)

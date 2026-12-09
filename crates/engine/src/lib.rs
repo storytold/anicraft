@@ -5,7 +5,9 @@
 //! JSON params, so headless and interactive behaviour cannot drift apart.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+pub mod access;
 mod anim;
+pub mod left_out;
 mod cmds_actions;
 mod cmds_bone;
 mod cmds_warp;
@@ -13,9 +15,12 @@ pub mod cmds_brush;
 mod cmds_camera;
 mod parenting;
 mod cmds_draw;
+mod cmds_array;
 pub mod cmds_filter;
 pub mod cmds_ease;
 pub mod cmds_envelope;
+pub mod cmds_primitive;
+pub mod cmds_wand;
 pub mod cmds_drop;
 pub mod cmds_erase;
 mod cmds_file;
@@ -26,10 +31,12 @@ mod cmds_modify;
 mod origin_tests;
 #[cfg(test)]
 mod pivot_tests;
-mod cmds_motion;
+pub mod cmds_motion;
 mod cmds_retime;
 mod cmds_hints;
+mod cmds_effects;
 mod cmds_layer;
+pub mod cmds_symbol_frames;
 pub mod cmds_library;
 pub mod cmds_macro;
 pub mod cmds_paint;
@@ -46,9 +53,14 @@ mod cmds_recovery;
 mod cmds_script;
 pub mod cmds_plugin;
 mod cmds_scene;
+pub mod cmds_frame_ops;
 pub mod cmds_sound;
+pub mod cmds_symbol_layers;
 pub mod cmds_audio_keys;
+pub mod cmds_data;
+pub mod data_import;
 pub mod cmds_text;
+pub mod embed;
 mod cmds_timeline;
 mod cmds_view;
 mod cmds_width;
@@ -68,12 +80,17 @@ pub mod recovery;
 pub mod render_service;
 pub mod selection;
 pub mod snap;
+pub mod trace;
 pub mod transfer;
+pub mod paint_preview;
 pub mod params;
 pub mod plugin_export;
 pub mod player;
+mod psd;
 pub mod publish;
 pub mod vfs;
+pub mod video;
+mod cmds_video;
 
 use anicraft_doc::{DisplayList, Document, Element, ElementId, ElementKind, Keyframe, Layer, LayerId, LayerKind, evaluate_scene};
 #[cfg(test)]
@@ -93,7 +110,8 @@ pub use anicraft_render as render;
 pub use anicraft_svg as svg;
 /// Whether a path is an Animate document (`.fla`, `.xfl`, or an XFL folder) that `file.open`
 /// imports.
-pub use cmds_file::is_animate;
+pub use cmds_file::{Import, import_package, is_animate};
+pub use cmds_array::{ArrayEaseMode, ArrayEasing, ArrayPropertyStop, CLOSED_SWEEP_LIMIT, GridPropertyDistribution, GridStagger, GridStaggerAxis, MAX_ARRAY_INSTANCES, RadialDistribution, array_timeline_default_duration};
 pub use cmds_modify::{Item as SelectedItem, transform_origins};
 
 #[derive(Debug, thiserror::Error)]
@@ -104,6 +122,8 @@ pub enum EngineError {
     Param(String),
     #[error("{0}")]
     State(String),
+    #[error("{message}")]
+    ArrayDuration { message: String, suggested: Option<u32> },
     #[error("file format: {0}")]
     Format(String),
     #[error("I/O: {0}")]
@@ -150,6 +170,8 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_file::specs());
     v.extend(plugin_export::specs());
     v.extend(cmds_envelope::specs());
+    v.extend(cmds_primitive::specs());
+    v.extend(cmds_wand::specs());
     v.extend(publish::specs());
     v.extend(cmds_recent::specs());
     v.extend(cmds_desktop::specs());
@@ -157,6 +179,7 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_recovery::specs());
     v.extend(cmds_timeline::specs());
     v.extend(cmds_layer::specs());
+    v.extend(cmds_effects::specs());
     v.extend(cmds_camera::specs());
     v.extend(parenting::specs());
     v.extend(cmds_bone::specs());
@@ -170,9 +193,11 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(onion::specs());
     v.extend(multi::specs());
     v.extend(cmds_draw::specs());
+    v.extend(cmds_array::specs());
     v.extend(cmds_view::specs());
     v.extend(cmds_group::specs());
     v.extend(cmds_library::specs());
+    v.extend(cmds_symbol_frames::specs());
     v.extend(merge::specs());
     v.extend(cmds_modify::specs());
     v.extend(cmds_path::specs());
@@ -187,13 +212,17 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_erase::specs());
     v.extend(cmds_paint::specs());
     v.extend(cmds_swatch::specs());
+    v.extend(cmds_data::specs());
     v.extend(cmds_text::specs());
     v.extend(cmds_width::specs());
     v.extend(cmds_stroke::specs());
     v.extend(cmds_shape::specs());
     v.extend(cmds_plugin::specs());
     v.extend(cmds_sound::specs());
+    v.extend(cmds_frame_ops::specs());
+    v.extend(cmds_symbol_layers::specs());
     v.extend(cmds_audio_keys::specs());
+    v.extend(cmds_video::specs());
     v.extend(cmds_actions::specs());
     v.extend(cmds_script::specs());
     v.extend(cmds_macro::specs());
@@ -236,10 +265,10 @@ pub use cmds_layer::LAYER_COLORS;
 /// The command namespaces that change a timeline's layers and frames, refused while a group is
 /// open for editing (ADR 0073): a group is one layer and one frame. A name ending in `.` is a
 /// namespace, any other one command.
-const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "sound.place", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear"];
+const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "modify.distribute_to_keyframes", "modify.break_apart_to_layers", "modify.layers_to_symbol", "sound.place", "sound.split", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear"];
 
 /// Last addressable frame (0-based); about 70 minutes at 24 fps.
-pub const MAX_FRAME: u32 = 100_000;
+pub const MAX_FRAME: u32 = anicraft_doc::MAX_FRAME;
 
 /// The index of the topmost item of `dl` under `p` (stage space) that `ok` accepts (given its
 /// index). A bounding-box test rejects almost every item before any curve is flattened;
@@ -248,6 +277,10 @@ pub(crate) fn pick_index(dl: &DisplayList, p: Vec2, slop: f32, ok: impl Fn(usize
     for (i, item) in dl.items.iter().enumerate().rev() {
         let hw = item.stroke.as_ref().map_or(0.0, |s| s.reach() * item.transform.mean_scale());
         let bounds = item.path.bounds().transformed(&item.transform).inflate(hw + slop);
+        // Nothing to hit: an item with no paint (a reference video's placeholder, ADR 0116).
+        if item.fill.is_none() && item.stroke.is_none() {
+            continue;
+        }
         if !bounds.contains(p) || !ok(i, item) {
             continue;
         }
@@ -387,6 +420,11 @@ pub struct Session {
     pub frame: u32,
     /// Active layer.
     pub layer: LayerId,
+    /// The layers selected together in the layer list (Ctrl- and Shift-click, ADR 0131), the
+    /// active one among them. It counts only while it holds the active layer: anything that
+    /// makes another layer active (a new layer, a click, an undo) leaves the active layer as
+    /// the whole selection. Read it through [`Session::picked_layers`].
+    pub layer_sel: Vec<LayerId>,
     /// Selected elements at the playhead, each with its layer (ADR 0044).
     pub selection: Selection,
     /// Bumped on every document change, undo and redo (UI invalidation).
@@ -395,6 +433,10 @@ pub struct Session {
     pub state: StateId,
     saved_state: Option<StateId>,
     pub path: Option<PathBuf>,
+    /// The Animate file (`.fla`, `.xfl` or XFL folder) this untitled document was imported from
+    /// (ADR 0009). It names the document until it is saved, but is never written to: `path`
+    /// stays `None`, so Save asks for a new `.anicraft` name.
+    pub imported: Option<cmds_file::Import>,
     pub style: ToolStyle,
     /// Whether the rulers, grid and guides show and snap (ADR 0076): the editor's, not the
     /// document's.
@@ -404,6 +446,9 @@ pub struct Session {
     history: History,
     /// Open gesture (e.g. a drag): commands inside it coalesce into one undo step.
     gesture: Option<Snapshot>,
+    /// Array owns its gesture until the artist explicitly commits or cancels it.
+    array_preview: bool,
+    array_positions: Option<cmds_array::PositionPreview>,
     /// Display list of `(state, scene, frame)`, shared by hit testing, bounds and overlays.
     dl_cache: RefCell<Option<CachedList>>,
     /// Copied elements (and the symbols they use), outside the document so undo leaves it alone.
@@ -440,10 +485,19 @@ pub struct Session {
     /// tint and opacity, or `None` for no overlay (the default; the app sets it from its theme).
     /// View state, like the playhead: never in the document or its undo history.
     pub hit_area: Option<(anicraft_doc::Rgba, f32)>,
+    /// The colour of the swatch under the pointer, shown on the stage alone (#436): view state,
+    /// never in the document or its undo history ([`paint_preview`]).
+    pub paint_preview: Option<paint_preview::PaintPreview>,
     /// The last picture of an open symbol in place, by its key (ADR 0045).
     picture_cache: RefCell<Option<(u64, Arc<editing::StagePicture>)>>,
     /// A publish this session runs: its Cancel and frame count, which exports check (ADR 0060).
     pub job: Option<Arc<publish::Control>>,
+    /// An import the editor prepared on another thread (ADR 0116): `file.import_video` asked
+    /// for the same thing takes it instead of decoding again. Never in the document.
+    pub staged_video: Option<video::Prepared>,
+    /// A Brush stroke's outline the editor traced on another thread (ADR 0129): `draw.brush`
+    /// asked for the same stroke takes it instead of tracing again. Never in the document.
+    pub staged_stroke: Option<cmds_brush::PreparedStroke>,
     /// Files this session's publishes wrote: publishing again replaces them without asking.
     pub published: std::collections::BTreeSet<PathBuf>,
     /// The files opened and saved last, and pinned favourites (ADR 0059). They belong to the
@@ -517,6 +571,7 @@ pub struct Floating {
 /// at once (the parts must be elements to be selected) and records no undo step. It is taken
 /// back as soon as the selection lets go of its pieces with nothing else changed; the first edit
 /// that uses it records one step from before the cut.
+#[derive(Clone)]
 struct Provisional {
     /// Before the cut.
     before: history::Snapshot,
@@ -558,14 +613,18 @@ impl Session {
             state,
             saved_state: Some(state),
             path: None,
+            imported: None,
             style: ToolStyle::default(),
             aids: ViewAids::default(),
             text_style: cmds_text::TextStyle::default(),
             history: History::default(),
             gesture: None,
+            array_preview: false,
+            array_positions: None,
             dl_cache: RefCell::new(None),
             clipboard: cmds_modify::Clipboard::default(),
             frame_clipboard: cmds_frames::FrameClipboard::default(),
+            layer_sel: Vec::new(),
             ease_clipboard: None,
             motion_edit: None,
             rig_cmd: None,
@@ -579,8 +638,11 @@ impl Session {
             pending_cut: None,
             gesture_cut: None,
             hit_area: None,
+            paint_preview: None,
             picture_cache: RefCell::new(None),
             job: None,
+            staged_video: None,
+            staged_stroke: None,
             published: std::collections::BTreeSet::new(),
             recent: cmds_recent::RecentFiles::default(),
             brushes: brush_library::BrushLibrary::default(),
@@ -598,7 +660,16 @@ impl Session {
     /// Whether the document differs from the last saved (or opened) state. Undoing back to
     /// the saved state makes it clean again.
     pub fn is_dirty(&self) -> bool {
-        self.saved_state != Some(self.state)
+        self.saved_state != Some(self.committed_document().1)
+    }
+
+    /// The artwork and state to keep in recovery, excluding an uncommitted Array preview.
+    pub fn committed_document(&self) -> (&Document, StateId) {
+        if self.array_preview && let Some(base) = &self.gesture {
+            (&base.doc, base.state)
+        } else {
+            (&self.doc, self.state)
+        }
     }
 
     /// Marks the current state as saved.
@@ -646,6 +717,9 @@ impl Session {
 
     /// Ends the open gesture, recording one undo step if the document changed.
     pub fn end_gesture(&mut self) {
+        if self.array_preview {
+            return;
+        }
         let cut = self.gesture_cut.take();
         let Some(before) = self.gesture.take() else { return };
         if let Some(cut) = &cut {
@@ -734,7 +808,19 @@ impl Session {
 
     /// Runs a command by id. Mutating commands are atomic: on error the document is restored.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        self.require_no_array_preview()?;
+        if id == "array.create" {
+            // Reject before command dispatch can settle a provisional edit.
+            self.require_spatial_array_frame()?;
+        }
+        self.execute_command(id, params)
+    }
+
+    fn execute_command(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        // An agent's command names files inside its automation roots only (ADR 0124); checked
+        // first, so neither the confirmation below nor the command looks at a refused file.
+        access::check_params(id, params).map_err(EngineError::State)?;
         // Irreversible loss (unsaved work, files on disk) needs explicit consent, whoever asks.
         if let Some(c) = self.confirmation(id, params)
             && c.irreversible
@@ -743,7 +829,15 @@ impl Session {
             return Err(EngineError::NeedsConfirmation(format!("{} {} (pass \"confirm\": true to proceed)", c.title, c.message)));
         }
         self.group_allows(&spec)?;
+        // If `settle_cut` heals a live provisional cut before a mutating command (such as a fresh
+        // marquee or lasso), save the entry state so a failing command restores it atomically.
+        let healed_cut = if spec.mutates && self.live_cut().is_some() {
+            Some((self.snapshot(spec.label), self.provisional.clone(), self.saved_state, self.rec.clone(), self.revision))
+        } else {
+            None
+        };
         self.settle_cut(id, params);
+        let healed_cut = healed_cut.filter(|_| self.provisional.is_none());
         if !spec.mutates {
             let r = (spec.run)(self, params);
             self.settle_cut(id, params);
@@ -814,8 +908,16 @@ impl Session {
                 Ok(v)
             }
             Err(e) => {
-                // Back to the cut, which stays provisional, or to before the command.
-                self.restore(rollback.unwrap_or(before));
+                if let Some((snap, provisional, saved_state, rec, revision)) = healed_cut {
+                    self.restore(snap);
+                    self.provisional = provisional;
+                    self.saved_state = saved_state;
+                    self.rec = rec;
+                    self.revision = revision;
+                } else {
+                    // Back to the cut, which stays provisional, or to before the command.
+                    self.restore(rollback.unwrap_or(before));
+                }
                 Err(e)
             }
         }
@@ -913,7 +1015,7 @@ impl Session {
         }
         let Some(p) = self.live_cut() else { return };
         let held = self.selection.ids().any(|s| p.inside.contains(&s));
-        let fresh_marquee = id == "raw.select_rect" && params.get("add").and_then(Value::as_bool) != Some(true);
+        let fresh_marquee = matches!(id, "raw.select_rect" | "raw.select_area" | "raw.select_wand") && params.get("add").and_then(Value::as_bool) != Some(true);
         if !held || fresh_marquee || id.starts_with("file.") || id == "edit.undo" || id == "edit.redo" {
             self.heal_cut();
         }
@@ -997,6 +1099,12 @@ impl Session {
     /// Puts the document back where the open gesture started, keeping the gesture open. A
     /// live preview re-runs from the same start on every change, and Cancel leaves no step.
     pub fn revert_gesture(&mut self) {
+        if !self.array_preview {
+            self.restore_gesture();
+        }
+    }
+
+    fn restore_gesture(&mut self) {
         if self.gesture_cut.is_some() {
             // Back to before the marquee's cut: it is gone.
             self.provisional = None;
@@ -1043,6 +1151,7 @@ impl Session {
     }
 
     pub fn undo(&mut self) -> Result<Value> {
+        self.require_no_array_preview()?;
         self.end_gesture();
         self.heal_cut();
         self.rec.clear();
@@ -1056,6 +1165,7 @@ impl Session {
     }
 
     pub fn redo(&mut self) -> Result<Value> {
+        self.require_no_array_preview()?;
         self.end_gesture();
         self.heal_cut();
         self.rec.clear();
@@ -1070,6 +1180,10 @@ impl Session {
 
     /// Moves through history until `undo_len()` equals `target` (for a History panel click).
     pub fn travel_to(&mut self, target: usize) -> Result<Value> {
+        // An open gesture (a slider still held) becomes its step first: closing it inside the
+        // first redo would drop the steps this was about to redo, and that redo then failed
+        // with "nothing to redo" after the check that there was one.
+        self.end_gesture();
         let mut moved = 0usize;
         while self.history.undo_len() > target && self.history.can_undo() {
             self.undo()?;
@@ -1094,6 +1208,16 @@ impl Session {
 
     pub fn active_layer_index(&self) -> Option<usize> {
         self.timeline().layers.iter().position(|l| l.id == self.layer)
+    }
+
+    /// The layers selected in the layer list, top to bottom: the active layer, and those picked
+    /// with it by Ctrl- or Shift-click (ADR 0131) while they are still in this timeline.
+    pub fn picked_layers(&self) -> Vec<LayerId> {
+        if !self.layer_sel.contains(&self.layer) {
+            return vec![self.layer];
+        }
+        let here: Vec<LayerId> = self.timeline().layers.iter().map(|l| l.id).filter(|id| self.layer_sel.contains(id)).collect();
+        if here.contains(&self.layer) { here } else { vec![self.layer] }
     }
 
     /// The current scene evaluated at the playhead, cached per `(state, scene, frame)`.
@@ -1166,6 +1290,9 @@ impl Session {
     }
 
     pub fn set_frame(&mut self, frame: u32) {
+        if self.array_preview {
+            return;
+        }
         self.frame = frame.min(MAX_FRAME);
         self.fix_selection();
     }
@@ -1280,13 +1407,16 @@ impl Session {
             .map(|l| {
                 json!({
                     "id": l.id.0, "name": l.name, "visible": l.visible, "locked": l.locked, "volume": l.volume, "muted": l.muted,
-                    "keyframes": l.keyframes.iter().map(|k| json!({"start": k.start, "duration": k.duration, "elements": k.elements.len(), "tween": k.tween.as_ref().map(|t| t.easing.label()), "motion": k.motion.as_ref().map(|m| m.tracks.iter().map(|t| t.property.key()).collect::<Vec<_>>()), "keep_area": k.motion.as_ref().map_or(k.tween.as_ref().is_some_and(|t| t.keep_area), |m| m.keep_area), "sound": k.sound.as_ref().map(|f| json!({"sound": f.sound.0, "sync": f.sync.key(), "repeat": f.repeat, "loop": f.looping, "effect": f.effect.key()})), "script": k.script.as_ref().map(anicraft_doc::FrameScript::describe)})).collect::<Vec<_>>()
+                    "keyframes": l.keyframes.iter().map(|k| json!({"start": k.start, "duration": k.duration, "elements": k.elements.len(), "tween": k.tween.as_ref().map(|t| t.easing.label()), "motion": k.motion.as_ref().map(|m| m.tracks.iter().map(|t| t.property.key()).collect::<Vec<_>>()), "keep_area": k.motion.as_ref().map_or(k.tween.as_ref().is_some_and(|t| t.keep_area), |m| m.keep_area), "sound": k.sound.as_ref().map(|f| json!({"sound": f.sound.0, "sync": f.sync.key(), "repeat": f.repeat, "loop": f.looping, "effect": f.effect.key(), "in_frames": f.in_frames, "out_frames": f.out_frames, "offset_frames": f.offset_frames})), "script": k.script.as_ref().map(anicraft_doc::FrameScript::describe)})).collect::<Vec<_>>()
                 })
             })
             .collect();
         let symbols: Vec<Value> = self.doc.library.iter().map(|s| json!({"id": s.id.0, "name": s.name, "kind": format!("{:?}", s.kind), "frames": s.timeline.frame_count()})).collect();
+        // The frame shown, when its artwork is not all there (ADR 0128).
+        let cut = left_out::LeftOut::default();
+        cut.note(&self.display_list());
         let sounds: Vec<Value> = self.doc.sounds.iter().map(|x| json!({"id": x.id.0, "name": x.name, "format": x.format.label(), "rate": x.rate, "channels": x.channels, "seconds": x.seconds()})).collect();
-        json!({
+        cut.noted(json!({
             "stage": {"width": self.doc.stage.width, "height": self.doc.stage.height, "fps": self.doc.stage.fps, "background": self.doc.stage.background.to_hex()},
             "frames": self.frame_count(),
             "frame": self.frame,
@@ -1294,6 +1424,8 @@ impl Session {
             "scenes": self.doc.scenes.iter().map(|s| json!({"name": s.name, "frames": s.timeline.frame_count()})).collect::<Vec<_>>(),
             "movie_frames": self.doc.frame_count(),
             "layer": self.layer.0,
+            // The layers selected in the layer list, the active one among them (ADR 0131).
+            "layer_selection": self.picked_layers().iter().map(|l| l.0).collect::<Vec<_>>(),
             "selection": self.selection.id_list(),
             "selection_layers": self.selected_layers().iter().map(|l| l.0).collect::<Vec<_>>(),
             // The symbols open for editing, outermost first (ADR 0045); `layers` are the open one's.
@@ -1303,9 +1435,13 @@ impl Session {
             "sounds": sounds,
             "revision": self.revision,
             "dirty": self.is_dirty(),
+            // The Animate file an untitled document came from, and the name Save suggests for
+            // it (ADR 0009).
+            "imported": self.imported.as_ref().map(|i| i.source.display().to_string()),
+            "save_as": self.imported.as_ref().map(|i| i.save_as.display().to_string()),
             "history": {"undo": self.history.undo_len(), "redo": self.history.redo_len(), "bytes": self.history.bytes(), "evicted": self.history.evicted},
             "state": self.state,
-        })
+        }))
     }
 }
 
@@ -1375,6 +1511,8 @@ pub fn element_label(doc: &Document, e: &Element) -> String {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod access_tests;
 
 #[cfg(test)]
 mod parenting_tests;
@@ -1402,7 +1540,11 @@ mod plugin_kinds_tests;
 #[cfg(test)]
 mod tests_sound;
 #[cfg(test)]
+mod frame_ops_tests;
+#[cfg(test)]
 mod tests_audio_keys;
+#[cfg(test)]
+mod video_tests;
 #[cfg(test)]
 mod hint_tests;
 #[cfg(test)]
@@ -1441,6 +1583,8 @@ mod rawpoints_tests;
 mod editing_tests;
 #[cfg(test)]
 mod brush_tests;
+#[cfg(test)]
+mod ellipse_tests;
 #[cfg(test)]
 mod brush_library_tests;
 #[cfg(test)]
@@ -1481,3 +1625,7 @@ mod group_tests;
 mod swatch_tests;
 #[cfg(test)]
 mod parity_tests;
+#[cfg(test)]
+mod shape_select_tests;
+#[cfg(test)]
+mod render_budget_tests;
