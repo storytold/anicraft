@@ -8,10 +8,13 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
+craft-lottie.workspace = true
+craft-svg.workspace = true
+craft-html.workspace = true
 anicraft-geom.workspace = true
 anicraft-doc.workspace = true
 rayon.workspace = true
-png.workspace = true
+craft-image-codecs.workspace = true
 thiserror.workspace = true
 # Lottie export writes JSON.
 serde_json.workspace = true
@@ -22,4 +25,4 @@ workspace = true
 [dev-dependencies]
 # Runs the exported HTML player's JavaScript in tests, to compare it with the Rust player
 # (pure Rust, Unlicense OR MIT; tests only, never in the app).
-boa_engine = { version = "0.21", default-features = false }
+boa_engine = { version = "0.22", default-features = false }

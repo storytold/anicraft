@@ -24,6 +24,8 @@ pub struct Mixed {
     pub looping: bool,
     pub first_frame: bool,
     pub fill: bool,
+    /// Solid fill opacity (the Fill alpha row).
+    pub fill_alpha: bool,
     /// The bitmap a bitmap fill shows (Swap Bitmap).
     pub bitmap: bool,
     /// Stroke colour or width.
@@ -48,10 +50,21 @@ pub struct ColorMixed {
 }
 
 fn color_mixed(all: &[Arc<Element>]) -> ColorMixed {
+    colors_mixed(&all.iter().map(|e| e.color).collect::<Vec<_>>())
+}
+
+/// Which rows of a layer's or keyframe's effects differ across several layers (ADR 0141): the
+/// colour effect's rows, the blend mode, and the filters.
+pub fn effects_mixed(all: &[anicraft_engine::doc::Effects]) -> (ColorMixed, bool, bool) {
+    (colors_mixed(&all.iter().map(|e| e.color).collect::<Vec<_>>()), differ(all.iter().map(|e| e.blend)), differ(all.iter().map(|e| &e.filters)))
+}
+
+/// [`ColorMixed`] of colour effects, the first one's style deciding which rows show.
+pub fn colors_mixed(all: &[ColorEffect]) -> ColorMixed {
     let Some(first) = all.first() else { return ColorMixed::default() };
-    let style = first.color.style();
-    let seen: Vec<ColorEffect> = all.iter().map(|e| e.color.to_style(style)).collect();
-    let mut m = ColorMixed { style: differ(all.iter().map(|e| e.color.style())), ..ColorMixed::default() };
+    let style = first.style();
+    let seen: Vec<ColorEffect> = all.iter().map(|c| c.to_style(style)).collect();
+    let mut m = ColorMixed { style: differ(all.iter().map(ColorEffect::style)), ..ColorMixed::default() };
     match style {
         anicraft_engine::doc::ColorStyle::None => {}
         anicraft_engine::doc::ColorStyle::Alpha => m.alpha = differ_f32(seen.iter().map(ColorEffect::alpha)),
@@ -122,10 +135,8 @@ pub fn of(doc: &Document, all: &[Arc<Element>]) -> Mixed {
             _ => None,
         })),
         kind: differ(instances().map(|e| kind_of(e))),
-        filters: differ(clips().filter_map(|e| match &e.kind {
-            ElementKind::Symbol { filters, .. } => Some(filters),
-            _ => None,
-        })),
+        // Filters: movie clips, buttons and text (ADR 0099).
+        filters: differ(all.iter().filter(|e| matches!(e.kind, ElementKind::Text(_)) || kind_of(e).is_some_and(|k| k != SymbolKind::Graphic)).filter_map(|e| e.kind.filters())),
         blend: differ(clips().filter_map(|e| match &e.kind {
             ElementKind::Symbol { blend, .. } => Some(*blend),
             _ => None,
@@ -139,6 +150,10 @@ pub fn of(doc: &Document, all: &[Arc<Element>]) -> Mixed {
             _ => None,
         })),
         fill: differ(shapes.iter().map(|s| s.fill.as_ref())),
+        fill_alpha: differ_f32(shapes.iter().filter_map(|s| match s.fill {
+            Some(Paint::Solid(c)) => Some(c.sanitized().a),
+            _ => None,
+        })),
         bitmap: differ(shapes.iter().filter_map(|s| match &s.fill {
             Some(Paint::Bitmap { bitmap, .. }) => Some(*bitmap),
             _ => None,
@@ -277,6 +292,28 @@ mod tests {
         assert!(!m.blend && !m.filters);
     }
 
+    /// ADR 0099: text takes filters, so its Filters row compares with movie clips' and other
+    /// text's.
+    #[test]
+    fn the_filters_row_compares_text_too() {
+        if anicraft_engine::text::Fonts::get().families().is_empty() {
+            return; // No fonts on this computer: no text to make.
+        }
+        let (mut s, [a, _, _], _) = session();
+        let t1 = id(&run(&mut s, "text.create", json!({"text": "One", "x": 20, "y": 20})));
+        let t2 = id(&run(&mut s, "text.create", json!({"text": "Two", "x": 20, "y": 80})));
+        select(&mut s, &[t1, t2]);
+        assert!(!mixed(&s).filters);
+        select(&mut s, &[t1]);
+        run(&mut s, "element.set_filters", json!({"filters": [{"type": "drop_shadow"}]}));
+        select(&mut s, &[t1, t2]);
+        assert!(mixed(&s).filters, "one text has a shadow, the other none");
+        // A movie clip beside them is compared with them; setting the list makes all alike.
+        select(&mut s, &[t1, t2, a]);
+        run(&mut s, "element.set_filters", json!({"filters": [{"type": "glow"}]}));
+        assert!(!mixed(&s).filters);
+    }
+
     #[test]
     fn looping_and_first_frame_rows_compare_graphics_only() {
         let (mut s, [a, _, g], _) = session();
@@ -317,9 +354,13 @@ mod tests {
         select(&mut s, &[r2]);
         run(&mut s, "element.set_fill", json!({"color": "#00ff00"}));
         select(&mut s, &[r1, r2]);
-        assert!(mixed(&s).fill);
+        assert!(mixed(&s).fill && !mixed(&s).fill_alpha);
+        select(&mut s, &[r2]);
+        run(&mut s, "element.set_fill", json!({"color": "#00ff0080"}));
+        select(&mut s, &[r1, r2]);
+        assert!(mixed(&s).fill && mixed(&s).fill_alpha);
         run(&mut s, "element.set_fill", json!({"color": "#0000ff"}));
-        assert!(!mixed(&s).fill);
+        assert!(!mixed(&s).fill && !mixed(&s).fill_alpha);
         // Fill on beside fill off is mixed.
         select(&mut s, &[r1]);
         run(&mut s, "element.set_fill", json!({"color": null}));

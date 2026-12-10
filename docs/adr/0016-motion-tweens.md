@@ -1,6 +1,6 @@
 # ADR 0016: Motion tweens and the Motion Editor
 
-* Status: accepted (2026-11-09)
+* Status: accepted (2026-11-09); point 7 changed by [ADR 0136](0136-the-third-issue-batch-what-merged-what-is-held.md) (2026-11-27): raw artwork is always converted, and the window asks first
 * Relates to: roadmap M2 (motion tween + Motion Editor curves), ADR 0001 (persistent document),
   ADR 0003 (file format), ADR 0004 (destructive actions), ADR 0009 (XFL import)
 
@@ -74,12 +74,15 @@ Headless: `timeline.create_motion_tween`, `timeline.remove_tween`, `motion.set_k
 ## Consequences
 
 * A motion tween animates one object. Artwork added to a motion span later holds still.
-* Resizing a span does not rescale its property keys yet: keys past a shortened end are kept
-  but not reached, and a lengthened span holds its last values.
+* Resizing a span rescales its property keys since ADR 0083 (Shift keeps them in place, as
+  this slice did): keys past a shortened end are kept but not reached.
 * Motion paths drawn and edited on the stage, with orient to path, came in ADR 0030.
 * Tint colour (red, green, blue), brightness and the eight Advanced properties came in ADR
   0056, with one colour effect style per tween as in Animate (keys in several styles compose).
-* Not yet (later PRs): dragging keys in time in the Motion Editor, ease presets with
-  strengths and saved custom eases, 3D rotation and position, Split Motion and joining tweens as commands, Lottie
+* Ease presets (Classic Ease and nine families), custom eases of several segments and saved
+  eases came in ADR 0081; a segment whose ease one Bézier can't draw is shaped in the Custom
+  Ease window.
+* Dragging keys in time, moving and copying spans, and Split / Join Motion came in ADR 0083.
+* Not yet (later PRs): 3D rotation and position, Lottie
   export of property curves as eased keyframes (it exports frame-accurate hold keys today),
   and importing motion tweens from XFL (`motionObjectXML`; still reported, kept as keyframes).

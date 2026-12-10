@@ -9,7 +9,7 @@ use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::theme::{T, TARGET, Type, color, font, text};
-use egui::{Align2, Rect, Sense, Stroke, StrokeKind, Vec2, WidgetType, pos2, vec2};
+use egui::{Align2, Rect, Sense, Stroke, StrokeKind, Vec2, Role, pos2, vec2};
 use serde_json::json;
 
 /// A New preset: its name (English, translated where drawn), stage width and height.
@@ -53,6 +53,9 @@ pub fn new_params(width: u32, height: u32, fps: f32) -> serde_json::Value {
 
 /// Shows the start screen (File › Start Screen, and at launch).
 pub fn open(app: &mut App) {
+    if crate::array_panel::blocked(app) {
+        return;
+    }
     app.playing = false;
     app.start = Some(StartScreen { fps: app.s.doc.stage.fps, ..StartScreen::default() });
     crate::templates::rescan(app);
@@ -101,8 +104,12 @@ fn header(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.add(egui::Image::new((crate::app::app_mark(ctx).id(), vec2(44.0, 44.0))));
         ui.add_space(8.0);
         ui.vertical(|ui| {
-            ui.label(text(Type::Title, "AniCraft")); // i18n-exempt: the product name
-            ui.label(text(Type::Caption, tr!("Version {version} · {stage}", version = env!("CARGO_PKG_VERSION"), stage = crate::i18n::t(crate::app::RELEASE_STAGE))));
+            ui.label(text(Type::Title, crate::platform::name()));
+            if crate::platform::stable_services_allowed() {
+                ui.label(text(Type::Caption, tr!("Version {version} · {stage}", version = env!("ANICRAFT_BUILT_VERSION"), stage = crate::i18n::t(crate::app::RELEASE_STAGE))));
+            } else {
+                ui.label(text(Type::Caption, tr!("Version {version}", version = env!("ANICRAFT_BUILT_VERSION"))));
+            }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let back = ui.add(egui::Button::new(tr!("Back to the document")).shortcut_text(text(Type::Key, "Esc"))); // i18n-exempt: a key name
@@ -118,7 +125,7 @@ fn tile(ui: &mut egui::Ui, name: &str, w: u32, h: u32) -> egui::Response {
     let size = vec2(118.0, 112.0);
     let (r, resp) = ui.allocate_exact_size(size, Sense::click());
     let size_text = format!("{w} × {h}");
-    a11y::control(ui, &resp, WidgetType::Button, &tr!("New {name}, {size}", name = name, size = size_text), None);
+    a11y::control(ui, &resp, Role::Button, &tr!("New {name}, {size}", name = name, size = size_text), None);
     let p = ui.painter();
     let hot = resp.hovered() || resp.has_focus();
     p.rect_filled(r, T.rc(), if hot { T.hover } else { T.panel_alt });
@@ -216,7 +223,7 @@ fn card(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, i: usize, e: &ani
         ui.set_width(thumb.x);
         let (r, resp) = ui.allocate_exact_size(thumb, if missing { Sense::hover() } else { Sense::click() });
         let label = if missing { tr!("{name}, missing", name = name) } else if e.pinned { tr!("Open {name}, pinned", name = name) } else { tr!("Open {name}", name = name) };
-        a11y::control(ui, &resp, WidgetType::Button, &label, None);
+        a11y::control(ui, &resp, Role::Button, &label, None);
         let hot = !missing && (resp.hovered() || resp.has_focus());
         let p = ui.painter();
         p.rect_filled(r, T.rc(), T.panel_alt);
@@ -307,14 +314,16 @@ mod tests {
     }
 
     #[test]
-    fn over_unsaved_work_new_asks_first_and_esc_goes_back() {
+    fn over_unsaved_work_new_opens_a_tab_and_esc_goes_back() {
         let (mut app, ctx) = app();
         app.run("draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10}));
         crate::start::open(&mut app);
         app.request("file.new", new_params(1920, 1080, 24.0));
-        assert!(app.confirm.is_some(), "unsaved work asks first");
-        assert!(app.start.is_some(), "and the start screen waits for the answer");
-        app.confirm = None;
+        assert!(app.confirm.is_none(), "nothing to ask: the work stays open in its tab (ADR 0112)");
+        assert_eq!(app.tabs.len(), 2);
+        assert!(app.start.is_none());
+        assert!(crate::tabs::activate(&mut app, 0));
+        crate::start::open(&mut app);
         // Esc returns to the work, untouched.
         let input = egui::RawInput { events: vec![egui::Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }], ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| app.frame(ui));

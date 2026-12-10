@@ -7,7 +7,7 @@
 
 use super::*;
 use crate::binning::{self as bn, Binned, PAINT_VEC4S, TILE, piece_cover, solid_of};
-use anicraft_doc::{BlendMode, ColorEffect, ColorTransform, DisplayItem, ElementId, ElementKind, GradientStop, Group, LayerId, LayerKind, Paint, Rgba, Stroke, sample};
+use anicraft_doc::{BlendMode, ColorEffect, ColorTransform, DisplayItem, ElementId, ElementKind, Filter, GradientStop, Group, LayerId, LayerKind, MaskMode, Paint, Rgba, Stroke, sample};
 use anicraft_geom::{Affine, FillRule, Path, Vec2};
 use anicraft_render::{paint::Premul, render};
 use std::sync::OnceLock;
@@ -17,6 +17,7 @@ const MEAN_TARGET: f64 = 1.0;
 
 fn item(path: Path, fill: Paint) -> DisplayItem {
     DisplayItem {
+        joins: false,
         path: Arc::new(path),
         transform: Affine::IDENTITY,
         fill: Some(fill),
@@ -32,11 +33,12 @@ fn item(path: Path, fill: Paint) -> DisplayItem {
         group: None,
         image: None,
         smooth: true,
+        warp: None,
     }
 }
 
 fn list(items: Vec<DisplayItem>) -> DisplayList {
-    DisplayList { items, ..Default::default() }
+    DisplayList { clip_modes: Vec::new(), items, ..Default::default() }
 }
 
 fn view(w: u32, h: u32, bg: Option<Rgba>) -> View {
@@ -67,6 +69,256 @@ fn in_group(mut i: DisplayItem, g: u32) -> DisplayItem {
     i
 }
 
+#[test]
+fn filtered_scratch_policy_tracks_completions_and_lowers_the_discrete_budget_on_oom() {
+    use wgpu::{Backend, DeviceType};
+    for backend in [Backend::Vulkan, Backend::Dx12, Backend::Metal, Backend::Gl] {
+        assert!(fences(backend));
+        for device_type in [DeviceType::IntegratedGpu, DeviceType::VirtualGpu, DeviceType::Cpu, DeviceType::Other] {
+            assert_eq!(filter_budget(device_type), SHARED_FILTER_BYTES);
+        }
+        assert_eq!(filter_budget(DeviceType::DiscreteGpu), DISCRETE_FILTER_BYTES);
+    }
+    assert!(!fences(Backend::BrowserWebGpu));
+
+    let mut flight = FilteredFlight::new(DISCRETE_FILTER_BYTES);
+    let sixty = 60 << 20;
+    flight.submitted(10, sixty);
+    flight.submitted(20, sixty);
+    let mut waited = Vec::new();
+    flight.make_room(8 << 20, |id| { waited.push(*id); Ok(()) }).unwrap();
+    assert!(waited.is_empty(), "the larger allowance keeps two submissions in flight");
+    let fail = flight.make_room(9 << 20, |_| Err(wgpu::PollError::Timeout));
+    assert!(matches!(fail, Err(GpuError::TooLarge(_))));
+    assert_eq!(flight.bytes, sixty * 2, "a failed fence releases none of its memory");
+    flight.lower_after_oom();
+    assert!(matches!(flight.make_room(65 << 20, |_| panic!("over-budget jobs do not submit")), Err(GpuError::TooLarge(_))));
+    flight.make_room(5 << 20, |id| { waited.push(*id); Ok(()) }).unwrap();
+    assert_eq!(waited, [10, 20]);
+    assert_eq!(flight.bytes, 0);
+}
+
+#[test]
+fn dense_shadow_glow_budget_includes_small_filter_allocations() {
+    let v = view(24, 24, None);
+    let bin = || binning::bin(&prepare_scene(&list(vec![]), &v).unwrap().0, v.width, v.height).unwrap();
+    let ops: Vec<_> = ["drop_shadow", "glow"].iter().map(|name| {
+        let mut filter = Filter::new(name).unwrap();
+        filter.set_param(anicraft_doc::FilterParam::Quality, 3.0);
+        anicraft_render::filters::resolve(&filter, 1.0)
+    }).collect();
+    let mut root = Job { binned: bin(), layers: vec![] };
+    let cost = |job: &Job| {
+        let mut c = Cost::default();
+        job.cost(&mut c);
+        c.filtered_scratch()
+    };
+    assert_eq!(cost(&root), 0);
+    root.layers.extend((0..500).map(|_| LayerJob {
+        at: 0, job: Box::new(Job { binned: bin(), layers: vec![] }), view: v, ops: ops.clone(),
+    }));
+    let pixels_only = 500 * 60 * u64::from(v.width) * u64::from(v.height);
+    let charged = cost(&root);
+    assert!(charged > pixels_only + 500 * layers::passes(&ops) * 4096);
+    let mut flight = FilteredFlight::new(SHARED_FILTER_BYTES);
+    flight.submitted(1, charged);
+    let mut fenced = Vec::new();
+    flight.make_room(charged, |index| { fenced.push(*index); Ok(()) }).unwrap();
+    assert_eq!(fenced, [1], "two dense filtered generations cannot overlap their scratch reservations");
+}
+
+/// Run on a hardware adapter with `WGPU_BACKEND=vulkan`. Sample the driver's allocator
+/// after successive 512 px tile batches, keeping the same output textures between passes.
+#[test]
+#[ignore = "requires a hardware GPU and reports filtered-stage memory"]
+fn measure_filtered_tile_pressure() {
+    let gpu = GpuRenderer::new().expect("hardware GPU");
+    eprintln!("{}", gpu.adapter);
+    {
+        let mut flight = gpu.filtered_flight.lock().unwrap();
+        let limit = flight.limit;
+        assert!(matches!(flight.make_room(limit + 1, |_| panic!("too large before allocation")), Err(GpuError::TooLarge(_))));
+    }
+    let scale = 2.0;
+    // Keep one visible set and room for its replacement, as the Array stage does.
+    let retained_limit = 40;
+    for (name, kinds, quality, radial_first) in [
+        ("shadow low", &["drop_shadow"][..], 1, false),
+        ("shadow high", &["drop_shadow"][..], 3, false),
+        ("glow high", &["glow"][..], 3, false),
+        ("mixed low", &["drop_shadow", "glow"][..], 1, false),
+        ("mixed high", &["drop_shadow", "glow"][..], 3, false),
+        ("mixed high radial to linear", &["drop_shadow", "glow"][..], 3, true),
+    ] {
+        let filters: Arc<[Filter]> = kinds.iter().map(|kind| {
+            let mut f = Filter::new(kind).unwrap();
+            f.set_param(anicraft_doc::FilterParam::Quality, quality as f32);
+            f
+        }).collect();
+        let mut display = list((0..10).map(|i| in_group(item(Path::rect(-32.0, -32.0, 64.0, 64.0), Paint::Solid(Rgba::BLACK)), i)).collect());
+        display.groups = (0..10).map(|_| Group { filters: filters.clone(), ..group(None, 1.0, BlendMode::Normal) }).collect();
+        let mut retained = std::collections::VecDeque::new();
+        let mut peak = (0, 0, 0);
+        let mut latter_peak = 0;
+        let mut timings = Vec::new();
+        for step in 0..30 {
+            let shift = if step % 2 == 0 { step as f32 * 9.0 } else { -(step as f32) * 12.0 };
+            for (i, item) in display.items.iter_mut().enumerate() {
+                let i = i as f32;
+                item.transform = if radial_first && step == 0 {
+                    let theta = i * std::f32::consts::TAU / 10.0;
+                    Affine::translate(640.0 + 220.0 * theta.cos(), 400.0 + 220.0 * theta.sin())
+                } else {
+                    Affine::translate(110.0 + 107.0 * i + shift, 425.0 + shift * 0.25)
+                };
+            }
+            let started = Instant::now();
+            let results: Vec<_> = (0..20).into_par_iter().map(|tile| {
+                let transform = Affine::translate(-512.0 * (tile % 5) as f32, -512.0 * (tile / 5) as f32).mul(&Affine::scale(scale, scale));
+                let v = View { transform, ..view(512, 512, None) };
+                gpu.render_texture(&display, &v)
+            }).collect();
+            for result in results { retained.push_back(result.expect(name)); }
+            while retained.len() > retained_limit { retained.pop_front(); }
+            timings.push(ms(started));
+            if let Some(report) = gpu.device.generate_allocator_report() {
+                let scratch = report.allocations.iter().filter(|a| matches!(a.name.as_str(), "layer" | "layer-coverage" | "paints")).map(|a| a.size).sum();
+                peak.0 = peak.0.max(report.total_allocated_bytes);
+                peak.1 = peak.1.max(report.total_reserved_bytes);
+                peak.2 = peak.2.max(scratch);
+                if step >= 15 { latter_peak = latter_peak.max(report.total_allocated_bytes); }
+            }
+        }
+        gpu.wait_idle().unwrap();
+        timings.sort_by(f32::total_cmp);
+        let mb = |bytes: u64| bytes as f64 / 1048576.0;
+        if peak.0 > 0 {
+            eprintln!("{name:<27} peak live {:.1} MiB, second half {:.1} MiB, reserved {:.1} MiB, filtered scratch {:.1} MiB, tile batch p50 {:.2} ms", mb(peak.0), mb(latter_peak), mb(peak.1), mb(peak.2), timings[15]);
+        } else {
+            eprintln!("{name:<27} allocator report unavailable, tile batch p50 {:.2} ms", timings[15]);
+        }
+        let flight = gpu.filtered_flight.lock().unwrap();
+        assert!(flight.bytes <= flight.limit);
+        drop(flight);
+        drop(retained);
+        gpu.wait_idle().unwrap();
+    }
+}
+
+#[test]
+fn a_scratch_fence_timeout_falls_back_and_keeps_the_timed_out_submission_charged() {
+    let mut flight = FilteredFlight::new(100);
+    flight.submitted(1, 20);
+    flight.submitted(2, 50);
+    let mut waited = Vec::new();
+    let result = flight.make_room(70, |index| {
+        waited.push(*index);
+        if *index == 1 { Ok(()) } else { Err(wgpu::PollError::Timeout) }
+    });
+    assert!(matches!(result, Err(GpuError::TooLarge(_))));
+    assert_eq!(waited, [1, 2]);
+    assert_eq!(flight.bytes, 50, "only the completed fence releases its charge");
+
+    waited.clear();
+    flight.make_room(70, |index| {
+        waited.push(*index);
+        Ok(())
+    }).unwrap();
+    assert_eq!(waited, [2], "a later render retries the outstanding fence");
+    assert_eq!(flight.bytes, 0);
+}
+
+#[test]
+fn an_oom_with_a_device_error_lowers_the_budget_and_reports_the_device_error() {
+    fn cause() -> wgpu::ErrorSource {
+        Box::new(std::io::Error::other("test GPU error"))
+    }
+    let oom = || wgpu::Error::OutOfMemory { source: cause() };
+    for error in [
+        wgpu::Error::Validation { source: cause(), description: "invalid binding".into() },
+        wgpu::Error::Internal { source: cause(), description: "internal error".into() },
+    ] {
+        let description = describe(&error);
+        let flight = Mutex::new(FilteredFlight::<u32>::new(SHARED_FILTER_BYTES));
+        assert!(matches!(
+            render_scope_result((Some(oom()), Some(error)), &flight),
+            Err(GpuError::Device(message)) if message == description
+        ));
+        let mut flight = flight.into_inner().unwrap();
+        assert!(matches!(
+            flight.make_room(SHARED_FILTER_BYTES, |_| panic!("an over-budget render must fall back before waiting")),
+            Err(GpuError::TooLarge(_))
+        ));
+    }
+
+    let flight = Mutex::new(FilteredFlight::<u32>::new(DISCRETE_FILTER_BYTES));
+    assert!(matches!(render_scope_result((Some(oom()), None), &flight), Err(GpuError::TooLarge(_))));
+    assert!(flight.into_inner().unwrap().limit < DISCRETE_FILTER_BYTES);
+}
+
+#[test]
+fn filtered_scratch_counts_the_extra_allocations_for_higher_filter_quality() {
+    use anicraft_doc::{Filter, FilterParam};
+
+    let v = view(24, 24, None);
+    let bin = || binning::bin(&prepare_scene(&list(vec![]), &v).unwrap().0, v.width, v.height).unwrap();
+    let mut job = Job { binned: bin(), layers: vec![] };
+    let cost = |job: &Job| {
+        let mut cost = Cost::default();
+        job.cost(&mut cost);
+        cost.filtered_scratch()
+    };
+    assert_eq!(cost(&job), 0, "unfiltered frames bypass the scratch allowance");
+    let mut shadow = Filter::new("drop_shadow").unwrap();
+    shadow.set_param(FilterParam::Quality, 1.0);
+    job.layers.push(LayerJob {
+        at: 0, job: Box::new(Job { binned: bin(), layers: vec![] }), view: v,
+        ops: vec![anicraft_render::filters::resolve(&shadow, 1.0)],
+    });
+    let low_quality = cost(&job);
+    shadow.set_param(FilterParam::Quality, 3.0);
+    job.layers[0].ops[0] = anicraft_render::filters::resolve(&shadow, 1.0);
+    assert!(cost(&job) > low_quality, "extra passes have scratch costs at the same layer size");
+}
+
+/// Fills of one merged drawing (ADR 0138), each after the first joining the one before: the
+/// two halves of a square cut by a curve, a strip along its right side, and an ellipse lying
+/// over all three (a shape moved onto the drawing and not merged yet), turned off the pixel
+/// grid so the shared edges cross pixels and tiles every way. `alpha` fades every other fill.
+fn joined_parts(alpha: f32) -> Vec<DisplayItem> {
+    let v = Vec2::new;
+    let mut a = Path::new();
+    a.move_to(v(0.0, 0.0));
+    a.line_to(v(40.0, 0.0));
+    a.cubic_to(v(63.0, 25.0), v(17.0, 55.0), v(40.0, 80.0));
+    a.line_to(v(0.0, 80.0));
+    a.close();
+    let mut b = Path::new();
+    b.move_to(v(40.0, 0.0));
+    b.line_to(v(80.0, 0.0));
+    b.line_to(v(80.0, 80.0));
+    b.line_to(v(40.0, 80.0));
+    b.cubic_to(v(17.0, 55.0), v(63.0, 25.0), v(40.0, 0.0));
+    b.close();
+    let parts = [
+        (a, Rgba::new(0.9, 0.1, 0.1, 1.0)),
+        (b, Rgba::new(0.1, 0.2, 0.9, alpha)),
+        (Path::rect(80.0, 0.0, 30.0, 80.0), Rgba::new(0.2, 0.7, 0.3, 1.0)),
+        (Path::ellipse(70.0, 40.0, 30.0, 21.0), Rgba::new(1.0, 0.9, 0.2, alpha)),
+    ];
+    let place = Affine::translate(21.3, 7.6).mul(&Affine::rotate(0.1));
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(n, (path, color))| {
+            let mut i = item(path, Paint::Solid(color));
+            i.transform = place;
+            i.joins = n > 0;
+            i
+        })
+        .collect()
+}
+
 /// Analytic scenes: each stresses one part of the coverage or paint model.
 fn scenes() -> Vec<(&'static str, DisplayList, View)> {
     let red = Rgba::new(0.9, 0.1, 0.1, 1.0);
@@ -84,15 +336,57 @@ fn scenes() -> Vec<(&'static str, DisplayList, View)> {
     let mut nz = item(ring, Paint::Solid(blue));
     nz.transform = Affine::translate(60.0, 10.0);
     out.push(("fill rules", list(vec![eo, nz]), view(140, 80, Some(Rgba::WHITE))));
+    // Lines whose pieces overlap (ADR 0110): a wide wave, a see-through knot that crosses
+    // itself, dashes whose round caps run into one another, and mitered corners. The oracle
+    // hands over one outline for each, so both renderers cover every pixel once.
+    let line = |d: &str, color: Rgba, width: f32, style: anicraft_doc::StrokeStyle| {
+        let mut i = item(Path::from_svg(d).unwrap_or_default(), Paint::Solid(Rgba::WHITE));
+        i.fill = None;
+        i.stroke = Some(anicraft_doc::Stroke::new(color, width).with_style(style));
+        i
+    };
+    let round = anicraft_doc::StrokeStyle::default();
+    let close = anicraft_doc::StrokeStyle { dash: anicraft_doc::Dash::dashed(12.0, 5.0), ..round.clone() };
+    let miter = anicraft_doc::StrokeStyle { cap: anicraft_doc::Cap::Square, join: anicraft_doc::Join::Miter, miter_limit: 8.0, dash: None };
+    out.push((
+        "lines",
+        list(vec![
+            line("M10 60C40 -20 60 140 90 60C120 -20 140 140 170 60", Rgba::BLACK, 11.0, round.clone()),
+            line("M20 130C150 130 20 220 150 220C20 220 150 130 20 200", Rgba::new(0.8, 0.1, 0.2, 0.5), 9.0, round),
+            line("M180 20C230 60 150 120 200 170", blue, 8.0, close),
+            line("M120 230L150 150L170 225L205 150", Rgba::new(0.1, 0.5, 0.2, 0.7), 7.0, miter),
+        ]),
+        view(220, 240, Some(Rgba::WHITE)),
+    ));
     // A self-intersecting star: winding 2 in the middle.
     let mut star = item(Path::star(40.0, 40.0, 36.0, 14.0, 5), Paint::Solid(Rgba::new(0.2, 0.6, 0.3, 1.0)));
     star.fill_rule = FillRule::EvenOdd;
     out.push(("star", list(vec![star]), view(80, 80, Some(Rgba::WHITE))));
     // Gradients under rotation and scale.
-    let mut lin = item(Path::rect(0.0, 0.0, 100.0, 60.0), Paint::Linear { start: Vec2::new(0.0, 0.0), end: Vec2::new(100.0, 0.0), stops: stops(&[(0.0, red), (0.5, Rgba::WHITE), (1.0, blue)]) });
+    let mut lin = item(Path::rect(0.0, 0.0, 100.0, 60.0), Paint::linear(Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), stops(&[(0.0, red), (0.5, Rgba::WHITE), (1.0, blue)])));
     lin.transform = Affine::translate(70.0, 10.0).mul(&Affine::rotate(0.4)).mul(&Affine::scale(1.2, 0.8));
-    let rad = item(Path::ellipse(60.0, 90.0, 50.0, 30.0), Paint::Radial { center: Vec2::new(60.0, 90.0), radius: 50.0, stops: stops(&[(0.0, Rgba::WHITE), (1.0, Rgba::new(0.0, 0.0, 0.0, 0.3))]) });
+    let rad = item(Path::ellipse(60.0, 90.0, 50.0, 30.0), Paint::radial(Vec2::new(60.0, 90.0), 50.0, stops(&[(0.0, Rgba::WHITE), (1.0, Rgba::new(0.0, 0.0, 0.0, 0.3))])));
     out.push(("gradients", list(vec![lin, rad]), view(180, 130, Some(Rgba::new(0.9, 0.9, 0.85, 1.0)))));
+    // Gradient options (ADR 0074): reflect and repeat, linear light, a focal point on a turned
+    // ellipse that repeats.
+    let three = stops(&[(0.0, red), (0.5, Rgba::new(1.0, 0.9, 0.3, 1.0)), (1.0, blue)]);
+    let mut refl = Paint::linear(Vec2::new(20.0, 0.0), Vec2::new(50.0, 0.0), three.clone());
+    if let Paint::Linear { spread, linear_rgb, .. } = &mut refl {
+        *spread = anicraft_doc::Spread::Reflect;
+        *linear_rgb = true;
+    }
+    let mut rep = Paint::linear(Vec2::new(0.0, 0.0), Vec2::new(14.0, 9.0), three.clone());
+    if let Paint::Linear { spread, .. } = &mut rep {
+        *spread = anicraft_doc::Spread::Repeat;
+    }
+    let mut foc = Paint::radial(Vec2::ZERO, 1.0, three).with_frame(&Affine::translate(140.0, 60.0).mul(&Affine::rotate(0.6)).mul(&Affine::scale(40.0, 20.0)), None);
+    if let Paint::Radial { focal, spread, .. } = &mut foc {
+        *focal = 0.6;
+        *spread = anicraft_doc::Spread::Repeat;
+    }
+    let mut rep_item = item(Path::rect(0.0, 60.0, 90.0, 50.0), rep);
+    rep_item.transform = Affine::translate(5.0, 0.0);
+    out.push(("gradient options", list(vec![item(Path::rect(0.0, 0.0, 90.0, 55.0), refl), rep_item, item(Path::ellipse(140.0, 60.0, 60.0, 50.0), foc)]), view(210, 120, Some(Rgba::WHITE))));
     // Strokes: wide, thin (sub-pixel, faded), on open and closed paths.
     let mut wide = item(Path::line(Vec2::new(10.0, 20.0), Vec2::new(150.0, 70.0)), Paint::Solid(red));
     wide.fill = None;
@@ -128,6 +422,8 @@ fn scenes() -> Vec<(&'static str, DisplayList, View)> {
     huge.color = ColorTransform::alpha(0.5).concat(&ColorTransform::tint(Rgba::hex(0x4cd07d), 0.7));
     out.push(("off-surface", list(vec![huge]), view(100, 80, Some(Rgba::WHITE))));
     out.push(("outlines", outlined(), view(150, 110, Some(Rgba::WHITE))));
+    out.push(("joined fills", list(joined_parts(1.0)), view(150, 110, Some(Rgba::WHITE))));
+    out.push(("joined fills, faded", list(joined_parts(0.5)), view(150, 110, None)));
     out.extend(composited_scenes());
     out
 }
@@ -166,10 +462,11 @@ fn composited_scenes() -> Vec<(&'static str, DisplayList, View)> {
     let red = Rgba::new(0.9, 0.1, 0.1, 1.0);
     let blue = Rgba::new(0.1, 0.2, 0.9, 0.6);
     let green = Rgba::new(0.2, 0.7, 0.3, 0.8);
-    let grad = || Paint::Linear { start: Vec2::new(0.0, 0.0), end: Vec2::new(120.0, 40.0), stops: stops(&[(0.0, red), (0.5, Rgba::new(1.0, 0.9, 0.3, 1.0)), (1.0, blue)]) };
+    let grad = || Paint::linear(Vec2::new(0.0, 0.0), Vec2::new(120.0, 40.0), stops(&[(0.0, red), (0.5, Rgba::new(1.0, 0.9, 0.3, 1.0)), (1.0, blue)]));
     let mut out = Vec::new();
     // A mask: a gradient seen through a circle, an unclipped shape over it, and one under it.
-    let dl = DisplayList {
+    let dl = DisplayList { left_out: false, links: Vec::new(),
+        clip_modes: Vec::new(),
         items: vec![item(Path::rect(70.0, 0.0, 50.0, 100.0), Paint::Solid(green)), clipped(item(Path::rect(0.0, 0.0, 120.0, 100.0), grad()), 0), mask(Path::ellipse(50.0, 50.0, 37.3, 33.1), 0), item(Path::rect(10.0, 60.0, 30.0, 30.0), Paint::Solid(blue))],
         clip_parents: vec![None],
         groups: Vec::new(),
@@ -191,10 +488,11 @@ fn composited_scenes() -> Vec<(&'static str, DisplayList, View)> {
     }
     let mut items = stripes;
     items.extend([eo, mask(Path::ellipse(95.0, 20.0, 30.0, 18.0), 0), star]);
-    out.push(("nested masks", DisplayList { items, clip_parents: vec![None, Some(0)], groups: Vec::new() }, view(130, 110, Some(Rgba::new(0.95, 0.95, 0.9, 1.0)))));
+    out.push(("nested masks", DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items, clip_parents: vec![None, Some(0)], groups: Vec::new() }, view(130, 110, Some(Rgba::new(0.95, 0.95, 0.9, 1.0)))));
     // Group alpha: overlapping shapes fade as one; nested groups multiply; a group spans tiles
     // and the render bands; a top-level shape between two groups.
-    let dl = DisplayList {
+    let dl = DisplayList { left_out: false, links: Vec::new(),
+        clip_modes: Vec::new(),
         items: vec![
             in_group(item(Path::rect(5.0, 5.0, 60.0, 50.0), Paint::Solid(red)), 0),
             in_group(item(Path::ellipse(55.0, 40.0, 35.0, 30.0), grad()), 0),
@@ -221,9 +519,10 @@ fn composited_scenes() -> Vec<(&'static str, DisplayList, View)> {
         items.push(in_group(item(Path::ellipse(x + 12.0, 30.0, 11.0, 28.0), grad()), g));
         items.push(in_group(item(Path::rect(x + 2.0, 60.0, 20.0, 30.0), Paint::Solid(Rgba::new(0.9, 0.5, 0.2, 0.7))), g));
     }
-    out.push(("blend modes", DisplayList { items, clip_parents: Vec::new(), groups }, view(14 * 24, 96, Some(Rgba::new(0.3, 0.3, 0.5, 0.8)))));
+    out.push(("blend modes", DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items, clip_parents: Vec::new(), groups }, view(14 * 24, 96, Some(Rgba::new(0.3, 0.3, 0.5, 0.8)))));
     // Masks inside groups and groups inside masks, with a blend mode, on transparent.
-    let dl = DisplayList {
+    let dl = DisplayList { left_out: false, links: Vec::new(),
+        clip_modes: Vec::new(),
         items: vec![
             in_group(clipped(item(Path::rect(0.0, 0.0, 100.0, 60.0), grad()), 0), 0),
             in_group(item(Path::ellipse(70.0, 40.0, 30.0, 30.0), Paint::Solid(blue)), 0),
@@ -238,7 +537,8 @@ fn composited_scenes() -> Vec<(&'static str, DisplayList, View)> {
     out.push(("masks and groups", dl, view(110, 90, None)));
     // Malformed links, as the oracle treats them: a clip whose parent is later (empty, hides
     // what it clips), a group whose parent is later (top-level), a clip index past the list.
-    let dl = DisplayList {
+    let dl = DisplayList { left_out: false, links: Vec::new(),
+        clip_modes: Vec::new(),
         items: vec![
             clipped(item(Path::rect(0.0, 0.0, 40.0, 40.0), Paint::Solid(red)), 0),
             mask(Path::rect(0.0, 0.0, 30.0, 30.0), 0),
@@ -250,6 +550,54 @@ fn composited_scenes() -> Vec<(&'static str, DisplayList, View)> {
         groups: vec![group(Some(1), 0.5, BlendMode::Normal), group(Some(1), 0.5, BlendMode::Difference)],
     };
     out.push(("malformed links", dl, view(50, 50, Some(Rgba::WHITE))));
+    // Soft masks (ADR 0070): an alpha gradient fading a shape out, a luminance mask with a
+    // stroke and overlapping faded art, and a soft mask inside a coverage one.
+    let fade = Paint::linear(Vec2::new(10.0, 0.0), Vec2::new(110.0, 0.0), stops(&[(0.0, Rgba::new(1.0, 1.0, 1.0, 0.0)), (1.0, Rgba::new(0.2, 0.9, 0.4, 1.0))]));
+    let soft_art = |path: Path, paint: Paint, clip: u32| {
+        let mut m = item(path, paint);
+        m.masks = Some(clip);
+        m
+    };
+    let mut ring = soft_art(Path::ellipse(60.0, 50.0, 30.0, 26.0), Paint::Solid(Rgba::new(0.5, 0.5, 0.5, 0.7)), 1);
+    ring.stroke = Some(Stroke::new(Rgba::WHITE, 6.0));
+    let mut faded = soft_art(Path::rect(50.0, 10.0, 60.0, 30.0), Paint::Solid(Rgba::new(0.9, 0.2, 0.1, 1.0)), 1);
+    faded.color = ColorTransform::alpha(0.6);
+    let mut inner = soft_art(Path::rect(0.0, 0.0, 120.0, 100.0), Paint::Solid(Rgba::new(1.0, 1.0, 1.0, 0.5)), 3);
+    inner.clip = Some(2);
+    let mut dl = DisplayList {
+        items: vec![
+            item(Path::rect(0.0, 0.0, 120.0, 100.0), Paint::Solid(Rgba::new(0.95, 0.9, 0.8, 1.0))),
+            clipped(item(Path::rect(0.0, 0.0, 120.0, 50.0), grad()), 0),
+            soft_art(Path::rect(10.0, 0.0, 100.0, 60.0), fade, 0),
+            clipped(item(Path::rect(0.0, 30.0, 120.0, 70.0), Paint::Solid(red)), 1),
+            ring,
+            faded,
+            clipped(item(Path::star(60.0, 60.0, 40.0, 15.0, 5), Paint::Solid(blue)), 3),
+            mask(Path::rect(20.0, 40.0, 50.0, 60.0), 2),
+            inner,
+        ],
+        clip_parents: vec![None, None, None, Some(2)],
+        ..Default::default()
+    };
+    dl.set_clip_mode(0, MaskMode::Alpha);
+    dl.set_clip_mode(1, MaskMode::Luminance);
+    dl.set_clip_mode(3, MaskMode::Alpha);
+    out.push(("soft masks", dl, view(120, 100, Some(Rgba::WHITE))));
+    // Joined fills (ADR 0138) as a mask's artwork, as a soft mask's, inside a mask, and in a
+    // group that fades.
+    let art = |clip: u32, alpha: f32| joined_parts(alpha).into_iter().map(move |mut i| {
+        i.masks = Some(clip);
+        i
+    });
+    let mut items = vec![clipped(item(Path::rect(0.0, 0.0, 150.0, 110.0), grad()), 0)];
+    items.extend(art(0, 1.0));
+    items.push(clipped(item(Path::rect(0.0, 0.0, 150.0, 110.0), Paint::Solid(blue)), 1));
+    items.extend(art(1, 0.5));
+    items.extend(joined_parts(0.5).into_iter().map(|i| in_group(clipped(i, 2), 0)));
+    items.push(mask(Path::ellipse(75.0, 50.0, 61.3, 44.1), 2));
+    let mut dl = DisplayList { items, clip_parents: vec![None, None, None], groups: vec![group(None, 0.7, BlendMode::Normal)], ..Default::default() };
+    dl.set_clip_mode(1, MaskMode::Alpha);
+    out.push(("joined fills in masks and a group", dl, view(150, 110, Some(Rgba::WHITE))));
     out
 }
 
@@ -266,8 +614,31 @@ fn emulate(b: &Binned, v: &View) -> Vec<Premul> {
             let mut c = bg;
             let mut stack: Vec<Premul> = Vec::new();
             let (mut mask, mut level) = (1.0f32, 0.0f32);
-            for i in 0..count {
+            let (mut level_mode, mut level_colour) = (0u32, [0.0f32; 4]);
+            // The run of joined fills being added up (ADR 0138), as `fine.wgsl` keeps it.
+            let (mut run, mut run_c, mut run_k, mut run_m, mut run_art) = (0u32, [0.0f32; 4], 0.0f32, 1.0f32, false);
+            for i in 0..=count {
+                // One more turn after the last entry ends a run the list ends with.
                 let e = b.entries_at as usize + (start + i) * 4;
+                let id = if i == count || b.index[e] & bn::CTRL != 0 { 0 } else { b.op_heads[b.index[e] as usize * 4 + 3] >> bn::RUN_SHIFT };
+                if run != 0 && run != id {
+                    if run_art && level_mode != 0 {
+                        for k in 0..4 {
+                            level_colour[k] = run_c[k] + level_colour[k] * (1.0 - run_c[3]);
+                        }
+                    } else if run_art {
+                        level = level + run_k - level * run_k;
+                    } else {
+                        let s = run_c.map(|v| v * run_m);
+                        for k in 0..4 {
+                            c[k] = s[k] + c[k] * (1.0 - s[3]);
+                        }
+                    }
+                    run = 0;
+                }
+                if i == count {
+                    break;
+                }
                 let (op, first, n, bd) = (b.index[e] as usize, b.index[e + 1] as usize, b.index[e + 2] as usize, b.index[e + 3]);
                 match b.index[e] {
                     bn::OPEN => {
@@ -287,10 +658,13 @@ fn emulate(b: &Binned, v: &View) -> Vec<Premul> {
                     }
                     bn::LEVEL_BEGIN => {
                         level = 0.0;
+                        level_mode = b.index[e + 1];
+                        level_colour = [0.0; 4];
                         continue;
                     }
                     bn::LEVEL_END => {
-                        mask *= level;
+                        let mode = [MaskMode::Coverage, MaskMode::Alpha, MaskMode::Luminance][level_mode as usize];
+                        mask *= if mode.is_soft() { mode.reveal(level_colour) } else { level };
                         continue;
                     }
                     k => assert_eq!(k & bn::CTRL, 0, "unknown control entry {k:x}"),
@@ -298,7 +672,65 @@ fn emulate(b: &Binned, v: &View) -> Vec<Premul> {
                 let hd = op * 4;
                 let mut cov = entry_cover(&b.geo[first..first + n], bd, b.op_heads[hd + 1], lx, ly);
                 let flags = b.op_heads[hd + 3];
+                let shade = || match b.op_heads[hd] {
+                    0 => solid_of(b, op),
+                    kind => {
+                        let base = op * PAINT_VEC4S;
+                        let (m, nn, g) = (b.paints[base + 1], b.paints[base + 2], b.paints[base + 3]);
+                        let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+                        let q = Vec2::new(m[0] * p.x + m[2] * p.y + nn[0], m[1] * p.x + m[3] * p.y + nn[1]);
+                        let d = q - Vec2::new(nn[2], nn[3]);
+                        // As fine.wgsl: spread code and focal point in the first vec4.
+                        let o = b.paints[base];
+                        let t = if kind == 1 { d.x * g[0] + d.y * g[1] } else { anicraft_render::paint::focal_t(d * g[2], o[1]) };
+                        let t = match o[0] as u32 {
+                            1 => anicraft_doc::Spread::Reflect.apply(t),
+                            2 => anicraft_doc::Spread::Repeat.apply(t),
+                            _ => t,
+                        };
+                        let i = (t.clamp(0.0, 1.0) * 255.0 + 0.5) as usize & 255;
+                        b.paints[b.op_heads[hd + 2] as usize + i]
+                    }
+                };
+                if id != 0 {
+                    if run == 0 {
+                        (run, run_c, run_k, run_art) = (id, [0.0; 4], 0.0, flags & bn::ART != 0);
+                        run_m = if flags & bn::CLIPPED != 0 { mask } else { 1.0 };
+                    }
+                    let k = cov.min(1.0);
+                    if k > 1e-4 {
+                        let s = shade();
+                        if k >= 1.0 && run_k <= 0.0 && !run_art {
+                            if run_m > 1e-4 {
+                                for j in 0..4 {
+                                    c[j] = s[j] * run_m + c[j] * (1.0 - s[3] * run_m);
+                                }
+                            }
+                            continue;
+                        }
+                        let over = run_k + k - 1.0;
+                        if over > 0.0 && run_k > 0.0 {
+                            let keep = 1.0 - over / run_k * s[3];
+                            run_c = run_c.map(|v| v * keep);
+                        }
+                        for j in 0..4 {
+                            run_c[j] += s[j] * k;
+                        }
+                        run_k = (run_k + k).min(1.0);
+                    }
+                    continue;
+                }
                 if flags & bn::ART != 0 {
+                    if level_mode != 0 {
+                        if cov > 1e-4 {
+                            let s = shade();
+                            let sa = s[3] * cov;
+                            for k in 0..4 {
+                                level_colour[k] = s[k] * cov + level_colour[k] * (1.0 - sa);
+                            }
+                        }
+                        continue;
+                    }
                     let k = cov.clamp(0.0, 1.0);
                     level = level + k - level * k;
                     continue;
@@ -309,19 +741,7 @@ fn emulate(b: &Binned, v: &View) -> Vec<Premul> {
                 if cov <= 1e-4 {
                     continue;
                 }
-                let s = match b.op_heads[hd] {
-                    0 => solid_of(b, op),
-                    kind => {
-                        let base = op * PAINT_VEC4S;
-                        let (m, nn, g) = (b.paints[base + 1], b.paints[base + 2], b.paints[base + 3]);
-                        let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                        let q = Vec2::new(m[0] * p.x + m[2] * p.y + nn[0], m[1] * p.x + m[3] * p.y + nn[1]);
-                        let d = q - Vec2::new(nn[2], nn[3]);
-                        let t = if kind == 1 { d.x * g[0] + d.y * g[1] } else { d.length() * g[2] };
-                        let i = (t.clamp(0.0, 1.0) * 255.0 + 0.5) as usize & 255;
-                        b.paints[b.op_heads[hd + 2] as usize + i]
-                    }
-                };
+                let s = shade();
                 let sa = s[3] * cov;
                 for k in 0..4 {
                     c[k] = s[k] * cov + c[k] * (1.0 - sa);
@@ -420,7 +840,7 @@ fn f32_diff(a: &[Premul], b: &[Premul]) -> (f64, f32) {
 /// deep, so every transform the camera adds reaches the GPU's fills.
 fn camera_sample() -> anicraft_doc::Document {
     let mut doc = sample::demo();
-    let cam = anicraft_doc::Camera { center: Vec2::new(700.0, 380.0), zoom: 1.6, rotation: -0.15, tint: Rgba::hex(0x3366ff), tint_amount: 0.3 };
+    let cam = anicraft_doc::Camera { center: Vec2::new(700.0, 380.0), zoom: 1.6, rotation: -0.15, color: anicraft_doc::ColorEffect::Tint { color: Rgba::hex(0x3366ff), amount: 0.3 } };
     let mut layer = anicraft_doc::Layer::new(LayerId(9_000), "Camera");
     layer.kind = anicraft_doc::LayerKind::Camera;
     let mut k = anicraft_doc::Keyframe::new(0, doc.frame_count());
@@ -477,7 +897,7 @@ fn nine_slice_sample() -> anicraft_doc::Document {
     let mut l = Layer::new(LayerId(3), "art");
     l.keyframes = vec![std::sync::Arc::new(k)];
     d.library.push(std::sync::Arc::new(Symbol { id: SymbolId(4), name: "Panel".into(), kind: SymbolKind::MovieClip, linkage: None, scale_grid_kept: None, scale_grid: Some(ScaleGrid { left: 8.0, right: 52.0, top: 8.0, bottom: 22.0 }), timeline: Timeline { layers: vec![std::sync::Arc::new(l)] } }));
-    let inst = |id, xf| el(id, xf, ElementKind::Symbol { symbol: SymbolId(4), loop_mode: Default::default(), first_frame: 0, blend: Default::default(), filters: Vec::new(), events: Vec::new() });
+    let inst = |id, xf| el(id, xf, ElementKind::Symbol { symbol: SymbolId(4), loop_mode: Default::default(), first_frame: 0, blend: Default::default(), filters: Vec::new(), events: Vec::new(), pivot: None });
     let mut k = Keyframe::new(0, 1);
     k.elements.push(inst(5, Affine::translate(10.0, 10.0).mul(&Affine::scale(4.5, 1.2))));
     k.elements.push(inst(6, Affine::translate(30.0, 70.0).mul(&Affine::scale(2.0, 3.5))));
@@ -568,7 +988,8 @@ fn binning_shapes_the_scene_into_tiles() {
     assert!(b.index.iter().all(|&v| v == 0));
     // A group in one tile: open, the fill, close; a clipped fill: the clip's level first. In
     // the middle tile the mask has no artwork, so the clipped fill is left out there.
-    let dl = DisplayList {
+    let dl = DisplayList { left_out: false, links: Vec::new(),
+        clip_modes: Vec::new(),
         items: vec![
             in_group(item(Path::rect(1.0, 1.0, 4.0, 4.0), Paint::Solid(Rgba::BLACK)), 0),
             clipped(item(Path::rect(0.0, 0.0, 40.0, 16.0), Paint::Solid(Rgba::BLACK)), 0),
@@ -596,7 +1017,8 @@ fn binning_shapes_the_scene_into_tiles() {
 
 #[test]
 fn nesting_deeper_than_the_shader_holds_goes_to_the_cpu() {
-    let deep = |n: usize| DisplayList {
+    let deep = |n: usize| DisplayList { left_out: false, links: Vec::new(),
+        clip_modes: Vec::new(),
         items: vec![in_group(item(Path::rect(0.0, 0.0, 8.0, 8.0), Paint::Solid(Rgba::BLACK)), n as u32 - 1)],
         clip_parents: Vec::new(),
         groups: (0..n).map(|i| group(i.checked_sub(1).map(|p| p as u32), 0.9, BlendMode::Normal)).collect(),
@@ -608,7 +1030,7 @@ fn nesting_deeper_than_the_shader_holds_goes_to_the_cpu() {
     let masks = |n: usize| {
         let mut items: Vec<DisplayItem> = (0..n).map(|c| mask(Path::rect(0.0, 0.0, 8.0, 8.0), c as u32)).collect();
         items.push(clipped(item(Path::rect(0.0, 0.0, 8.0, 8.0), Paint::Solid(Rgba::BLACK)), n as u32 - 1));
-        DisplayList { items, clip_parents: (0..n).map(|i| i.checked_sub(1).map(|p| p as u32)).collect(), groups: Vec::new() }
+        DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items, clip_parents: (0..n).map(|i| i.checked_sub(1).map(|p| p as u32)).collect(), groups: Vec::new() }
     };
     assert!(bin(&masks(bn::MAX_CLIP_DEPTH)).is_ok());
     assert_eq!(bin(&masks(bn::MAX_CLIP_DEPTH + 1)).err(), Some(NeedsFull::Clips));
@@ -637,6 +1059,7 @@ fn degenerate_geometry_bins_without_trouble() {
         group,
         layer: None,
         hairline: false,
+        run: 0,
     };
     // A fill naming a layer that isn't there draws nothing.
     let mut lost = fill(None, None);
@@ -779,7 +1202,7 @@ fn gpu_hands_back_what_it_does_not_draw_and_stays_usable() {
             .collect();
         let mut it = in_group(item(Path::rect(2.0, 2.0, 8.0, 8.0), Paint::Solid(Rgba::BLACK)), depth as u32 - 1);
         it.color = ColorTransform::alpha(0.5);
-        DisplayList { items: vec![it], clip_parents: Vec::new(), groups }
+        DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items: vec![it], clip_parents: Vec::new(), groups }
     };
     let deep = nested(MAX_FILTER_DEPTH + 1);
     assert!(matches!(g.render(&deep, &view(12, 12, None), Output::Premul8), Err(GpuError::NeedsFull(NeedsFull::Filters))));
@@ -792,6 +1215,39 @@ fn gpu_hands_back_what_it_does_not_draw_and_stays_usable() {
     let f = g.render(&list(vec![]), &view(20, 3, Some(Rgba::new(0.0, 1.0, 0.0, 1.0))), Output::Premul8).unwrap();
     assert!(f.premul8.as_chunks::<4>().0.iter().all(|p| *p == [0, 255, 0, 255]));
     assert!(g.broken().is_none());
+}
+
+/// ADR 0092: a device lost mid-session (here destroyed on purpose, the way a driver reset
+/// takes it) never panics: every later call is an error saying why, so the stage hands the
+/// frame to the CPU. A renderer told from outside (the window's device was lost) refuses too.
+#[test]
+fn a_lost_device_turns_every_call_into_an_error_and_says_why() {
+    // A device of its own: the shared one stays for the other tests.
+    let opened = GpuRenderer::new().or_else(|_| GpuRenderer::software());
+    let Ok(g) = opened else {
+        eprintln!("skipping the lost-device test: no GPU");
+        return;
+    };
+    let dl = list(vec![item(Path::rect(1.0, 1.0, 6.0, 6.0), Paint::Solid(Rgba::BLACK))]);
+    assert!(g.render(&dl, &view(8, 8, None), Output::Premul8).is_ok());
+    g.device.destroy();
+    let _ = g.wait_idle();
+    let first = g.render(&dl, &view(8, 8, None), Output::Premul8);
+    assert!(matches!(first, Err(GpuError::Device(_))), "a lost device fails the frame");
+    assert!(g.broken().is_some(), "and the renderer says it is broken");
+    assert!(matches!(g.render_texture(&dl, &view(8, 8, None)), Err(GpuError::Device(_))));
+    // Told from outside: the first reason stays.
+    let why = g.broken();
+    g.fail("the window's device was lost");
+    assert_eq!(g.broken(), why);
+    // A fresh renderer told from outside refuses at once, with that reason.
+    if let Ok(h) = GpuRenderer::new().or_else(|_| GpuRenderer::software()) {
+        h.fail("the window's device was lost");
+        match h.render(&dl, &view(8, 8, None), Output::Premul8) {
+            Err(GpuError::Device(e)) => assert!(e.contains("window's device"), "{e}"),
+            other => panic!("expected a device error, got {:?}", other.map(|f| f.width)),
+        }
+    }
 }
 
 #[test]
@@ -855,9 +1311,9 @@ fn bitmap_scenes() -> Vec<(&'static str, DisplayList, View)> {
     let empty = Arc::new(anicraft_doc::Pixels { width: 0, height: 3, rgba: Vec::new() });
     out.push(("malformed bitmaps", list(vec![bitmap_item(Path::rect(0.0, 0.0, 30.0, 30.0), &short, false, Affine::scale(7.0, 7.0)), bitmap_item(Path::rect(10.0, 0.0, 10.0, 30.0), &empty, true, Affine::IDENTITY)]), view(32, 32, white)));
     // Inside a mask and a faded group, over a gradient.
-    let grad = item(Path::rect(0.0, 0.0, 80.0, 60.0), Paint::Linear { start: Vec2::new(0.0, 0.0), end: Vec2::new(80.0, 60.0), stops: stops(&[(0.0, Rgba::BLACK), (1.0, Rgba::new(1.0, 0.8, 0.0, 1.0))]) });
+    let grad = item(Path::rect(0.0, 0.0, 80.0, 60.0), Paint::linear(Vec2::new(0.0, 0.0), Vec2::new(80.0, 60.0), stops(&[(0.0, Rgba::BLACK), (1.0, Rgba::new(1.0, 0.8, 0.0, 1.0))])));
     let inside = in_group(clipped(bitmap_item(Path::rect(4.0, 4.0, 72.0, 52.0), &a, true, turned), 0), 0);
-    let dl = DisplayList { items: vec![grad, inside, mask(Path::ellipse(40.0, 30.0, 30.0, 22.0), 0)], clip_parents: vec![None], groups: vec![group(None, 0.7, BlendMode::Multiply)] };
+    let dl = DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items: vec![grad, inside, mask(Path::ellipse(40.0, 30.0, 30.0, 22.0), 0)], clip_parents: vec![None], groups: vec![group(None, 0.7, BlendMode::Multiply)] };
     out.push(("bitmap masked and multiplied", dl, view(80, 60, white)));
     // Without smoothing (ADR 0050): the nearest pixel, magnified, turned and repeated.
     let mut hard = bitmap_item(Path::rect(2.0, 3.0, 90.0, 70.0), &a, false, turned);
@@ -865,6 +1321,16 @@ fn bitmap_scenes() -> Vec<(&'static str, DisplayList, View)> {
     let mut hard_tiled = bitmap_item(Path::ellipse(50.0, 40.0, 45.0, 35.0), &c, true, Affine::scale(4.0, 3.0));
     hard_tiled.smooth = false;
     out.push(("bitmaps without smoothing", list(vec![hard_tiled, hard]), view(100, 80, white)));
+    // Warped (ADR 0079): bent by three pins, folded a little, faded; the oracle's prepared image.
+    use anicraft_doc::warp::{Pin, PinId, Warp};
+    let pin = |id: u64, rest: (f32, f32), at: (f32, f32)| Pin { id: PinId(id), rest: Vec2::new(rest.0, rest.1), at: Vec2::new(at.0, at.1) };
+    let mut warp = Warp::new(Arc::new(Path::rect(0.0, 0.0, 40.0, 30.0)), 8);
+    warp.pins = vec![pin(1, (2.0, 15.0), (6.0, 20.0)), pin(2, (20.0, 15.0), (24.0, 14.0)), pin(3, (38.0, 15.0), (52.0, 40.0))];
+    let mut bent = bitmap_item(warp.outline().as_ref().clone(), &c, false, Affine::IDENTITY);
+    bent.warp = warp.mesh().map(Arc::new);
+    bent.transform = Affine::scale(1.4, 1.4);
+    bent.color = ColorTransform::alpha(0.8);
+    out.push(("warped bitmap", list(vec![bent]), view(90, 72, white)));
     out
 }
 
@@ -892,6 +1358,81 @@ fn gpu_matches_the_oracle_on_bitmap_fills() {
 
 fn filtered_group(filters: Vec<anicraft_doc::Filter>) -> Group {
     Group { parent: None, alpha: 1.0, blend: BlendMode::Normal, filters: Arc::from(filters), clip: None }
+}
+
+#[test]
+fn failed_filtered_renders_keep_uploads_charged_until_the_queue_fence() {
+    let g = match GpuRenderer::new().or_else(|_| GpuRenderer::software()) {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("skipping the failed filtered render test: {e}");
+            return;
+        }
+    };
+    let wait = |index: &wgpu::SubmissionIndex| g.device.poll(wgpu::PollType::Wait {
+        submission_index: Some(index.clone()),
+        timeout: Some(std::time::Duration::from_secs(2)),
+    }).map(|_| ());
+    // Only the failed render should have a charge when we test the fence.
+    {
+        let mut flight = g.filtered_flight.lock().unwrap();
+        let limit = flight.limit;
+        flight.make_room(limit, wait).unwrap();
+    }
+    let oversized = Arc::new(anicraft_doc::Pixels {
+        width: g.limits.max_texture_dimension_2d + 1,
+        height: 1,
+        rgba: Vec::new(),
+    });
+    let view = view(64, 64, None);
+    for (binning, texture) in [(Binning::Gpu, false), (Binning::Cpu, true), (Binning::Cpu, false)] {
+        if matches!(binning, Binning::Gpu) && let Some(reason) = g.gpu_binning_off() {
+            eprintln!("skipping GPU binning for the failed filtered render test: {reason}");
+            continue;
+        }
+        let target = if texture { "texture" } else { "readback" };
+        eprintln!("failed filtered render test on {} ({binning:?}, {target})", g.adapter);
+        // A fresh bitmap makes each child queue a texture write before the parent rejects
+        // its oversized bitmap, even when the child uses CPU binning.
+        let bitmap = pixels(1, 1, 1);
+        let mut items = symbol_items(0);
+        items.push(in_group(bitmap_item(Path::rect(16.0, 16.0, 8.0, 8.0), &bitmap, true, Affine::IDENTITY), 0));
+        let mut dl = list(items.clone());
+        dl.items.push(bitmap_item(Path::rect(52.0, 6.0, 10.0, 10.0), &oversized, true, Affine::IDENTITY));
+        dl.groups.push(filtered_group(vec![anicraft_doc::Filter::Blur { blur_x: 4.0, blur_y: 4.0, quality: 1 }]));
+        let (mut job, _, _, _) = g.prepare(&dl, &view, Binning::Cpu).unwrap();
+        let [child] = job.layers.as_mut_slice() else { panic!("expected one filtered child") };
+
+        let (cached, _) = g.cached_images();
+        let result = if matches!(binning, Binning::Gpu) {
+            // Filter preparation keeps the neutralized group on its fills, which forces CPU
+            // binning. Plan the same child artwork without the group to exercise GPU uploads
+            // through the real readback recording and abort path.
+            for item in &mut items {
+                item.group = None;
+            }
+            *child.job = g.prepare(&list(items), &child.view, binning).unwrap().0;
+            let binned = &child.job.binned;
+            let plan = binned.gpu.as_ref().expect("the filtered child must have a GPU binning plan");
+            assert!(!plan.headers.is_empty() && !binned.op_heads.is_empty(), "the child must upload both index ranges");
+            let mut cost = Cost::default();
+            job.cost(&mut cost);
+            g.run_readback(&job, &view, Output::Premul8, cost.filtered_scratch()).map(|_| ())
+        } else if texture {
+            g.render_texture_with(&dl, &view, binning).map(|_| ())
+        } else {
+            g.render_with(&dl, &view, Output::Premul8, binning).map(|_| ())
+        };
+        assert!(matches!(result, Err(GpuError::NeedsFull(NeedsFull::Bitmaps))), "{result:?}");
+        assert_eq!(g.cached_images().0, cached + 1, "the child's bitmap must be uploaded before recording fails");
+        assert!(g.broken().is_none());
+
+        let mut flight = g.filtered_flight.lock().unwrap();
+        let limit = flight.limit;
+        assert!(matches!(flight.make_room(limit, |_| Err(wgpu::PollError::Timeout)), Err(GpuError::TooLarge(_))),
+            "{binning:?}, {target}: a later render must wait for the abandoned frame's uploads");
+        flight.make_room(limit, wait).unwrap();
+    }
 }
 
 /// Every filter, its sides and switches, on a small symbol: a red square with a translucent
@@ -935,12 +1476,12 @@ fn symbol_items(g: u32) -> Vec<DisplayItem> {
 #[test]
 fn gpu_matches_the_oracle_on_every_filter() {
     let Some(g) = gpu() else { return };
-    let backdrop = item(Path::rect(0.0, 0.0, 70.0, 60.0), Paint::Linear { start: Vec2::new(0.0, 0.0), end: Vec2::new(70.0, 0.0), stops: stops(&[(0.0, Rgba::new(0.9, 0.9, 0.8, 1.0)), (1.0, Rgba::new(0.2, 0.4, 0.5, 1.0))]) });
+    let backdrop = item(Path::rect(0.0, 0.0, 70.0, 60.0), Paint::linear(Vec2::new(0.0, 0.0), Vec2::new(70.0, 0.0), stops(&[(0.0, Rgba::new(0.9, 0.9, 0.8, 1.0)), (1.0, Rgba::new(0.2, 0.4, 0.5, 1.0))])));
     let mut worst: f64 = 0.0;
     for (name, f) in filters_to_test() {
         let mut items = vec![backdrop.clone()];
         items.extend(symbol_items(0));
-        let dl = DisplayList { items, clip_parents: Vec::new(), groups: vec![filtered_group(vec![f])] };
+        let dl = DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items, clip_parents: Vec::new(), groups: vec![filtered_group(vec![f])] };
         // At 1:1; zoomed, so sizes scale; and panned so the layer reaches past the surface.
         for v in [view(70, 60, Some(Rgba::WHITE)), View { transform: Affine::scale(1.5, 1.5), width: 105, height: 90, background: None }, View { transform: Affine::translate(-20.0, -15.0), width: 40, height: 33, background: Some(Rgba::WHITE) }] {
             let d = assert_parity(g, name, &dl, &v);
@@ -953,19 +1494,46 @@ fn gpu_matches_the_oracle_on_every_filter() {
 #[test]
 fn gpu_matches_the_oracle_on_filtered_symbols_in_context() {
     let Some(g) = gpu() else { return };
-    use anicraft_doc::Filter as F;
+    use anicraft_doc::{Filter as F, FilterParam, FilterSide};
     let blur = F::Blur { blur_x: 4.0, blur_y: 4.0, quality: 2 };
     let shadow = F::DropShadow { blur_x: 4.0, blur_y: 4.0, strength: 1.0, quality: 1, angle: 45.0, distance: 5.0, color: Rgba::BLACK, inner: false, knockout: false, hide_object: false };
     let glow = F::Glow { blur_x: 6.0, blur_y: 6.0, strength: 1.5, quality: 1, color: Rgba::new(1.0, 0.9, 0.0, 1.0), inner: false, knockout: false };
     let white = Some(Rgba::WHITE);
     let bg = item(Path::rect(0.0, 0.0, 80.0, 64.0), Paint::Solid(Rgba::new(0.3, 0.6, 0.4, 1.0)));
     let mut scenes: Vec<(&str, DisplayList)> = Vec::new();
+    let bevel = F::Bevel { blur_x: 5.0, blur_y: 7.0, strength: 1.8, angle: 310.0, distance: 8.0, quality: 3,
+        shadow_color: Rgba::new(0.3, 0.02, 0.35, 0.7), highlight_color: Rgba::new(0.9, 0.8, 0.6, 0.55), side: FilterSide::Full, knockout: false };
+    let mut high_quality = vec![blur.clone(), shadow.clone(), glow.clone(), bevel];
+    for filter in &mut high_quality { assert!(filter.set_param(FilterParam::Quality, 3.0)); }
+    let mut gradient_stack = high_quality.clone();
+    gradient_stack.push(F::GradientGlow { blur_x: 9.0, blur_y: 11.0, strength: 1.5, angle: 310.0, distance: 5.0, quality: 3,
+        stops: stops(&[(0.0, Rgba::TRANSPARENT), (0.3, Rgba::new(0.42, 0.17, 0.86, 0.55)), (1.0, Rgba::new(0.1, 0.85, 0.75, 1.0))]),
+        side: FilterSide::Full, knockout: false });
+    let mut gradient_bevel_stack = gradient_stack.clone();
+    gradient_bevel_stack.push(F::GradientBevel { blur_x: 10.0, blur_y: 8.0, strength: 1.9, angle: 35.0, distance: 6.0, quality: 3,
+        stops: stops(&[(0.0, Rgba::WHITE), (0.32, Rgba::new(0.94, 0.72, 0.3, 0.6)), (0.5, Rgba::TRANSPARENT),
+            (0.8, Rgba::new(0.35, 0.18, 0.52, 0.6)), (1.0, Rgba::new(0.14, 0.26, 0.38, 1.0))]),
+        side: FilterSide::Full, knockout: false });
+    let mut all_filters = gradient_bevel_stack.clone();
+    all_filters.push(F::AdjustColor { brightness: 8.0, contrast: 16.0, saturation: -20.0, hue: -65.0 });
+    for (name, filters) in [
+        ("High-quality Blur, Drop Shadow, Glow and Bevel", high_quality),
+        ("High-quality mixed stack with Gradient Glow", gradient_stack),
+        ("High-quality mixed stack with Gradient Bevel", gradient_bevel_stack),
+        ("High-quality mixed stack with all seven filters", all_filters),
+    ] {
+        let mut items = vec![bg.clone()];
+        items.extend(symbol_items(0));
+        scenes.push((name, DisplayList {
+            left_out: false, links: Vec::new(), clip_modes: Vec::new(), items, clip_parents: Vec::new(), groups: vec![filtered_group(filters)],
+        }));
+    }
     // Several filters in a row, at part opacity, multiplied.
     let mut grp = filtered_group(vec![shadow.clone(), glow.clone(), F::AdjustColor { brightness: 10.0, contrast: 0.0, saturation: -40.0, hue: 25.0 }]);
     (grp.alpha, grp.blend) = (0.7, BlendMode::Multiply);
     let mut items = vec![bg.clone()];
     items.extend(symbol_items(0));
-    scenes.push(("filters in a row, faded and multiplied", DisplayList { items, clip_parents: Vec::new(), groups: vec![grp] }));
+    scenes.push(("filters in a row, faded and multiplied", DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items, clip_parents: Vec::new(), groups: vec![grp] }));
     // A filtered symbol inside a filtered symbol, inside a faded one.
     let mut outer = filtered_group(vec![shadow.clone()]);
     outer.parent = Some(0);
@@ -973,22 +1541,22 @@ fn gpu_matches_the_oracle_on_filtered_symbols_in_context() {
     inner.parent = Some(1);
     let mut items = vec![bg.clone(), in_group(item(Path::rect(4.0, 40.0, 30.0, 16.0), Paint::Solid(Rgba::new(0.9, 0.6, 0.0, 1.0))), 1)];
     items.extend(symbol_items(2));
-    scenes.push(("nested filtered symbols", DisplayList { items, clip_parents: Vec::new(), groups: vec![group(None, 0.8, BlendMode::Normal), outer, inner] }));
+    scenes.push(("nested filtered symbols", DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items, clip_parents: Vec::new(), groups: vec![group(None, 0.8, BlendMode::Normal), outer, inner] }));
     // Masked from outside (after filtering) and inside (before).
     let mut clipped_grp = filtered_group(vec![glow.clone()]);
     clipped_grp.clip = Some(0);
     let mut items = vec![bg.clone()];
     items.extend(symbol_items(0).into_iter().map(|i| clipped(i, 0)));
     items.push(mask(Path::ellipse(36.0, 30.0, 24.0, 20.0), 0));
-    scenes.push(("masked after filtering", DisplayList { items, clip_parents: vec![None], groups: vec![clipped_grp] }));
+    scenes.push(("masked after filtering", DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items, clip_parents: vec![None], groups: vec![clipped_grp] }));
     let mut items = vec![bg.clone()];
     items.extend(symbol_items(0).into_iter().map(|i| clipped(i, 0)));
     items.push(in_group(mask(Path::rect(20.0, 10.0, 16.0, 40.0), 0), 0));
-    scenes.push(("masked inside the symbol", DisplayList { items, clip_parents: vec![None], groups: vec![filtered_group(vec![shadow.clone()])] }));
+    scenes.push(("masked inside the symbol", DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items, clip_parents: vec![None], groups: vec![filtered_group(vec![shadow.clone()])] }));
     // A bitmap inside a filtered symbol.
     let px = pixels(9, 7, 4);
     let items = vec![bg.clone(), in_group(bitmap_item(Path::ellipse(40.0, 32.0, 26.0, 20.0), &px, true, Affine::scale(4.0, 4.0)), 0)];
-    scenes.push(("filtered bitmap", DisplayList { items, clip_parents: Vec::new(), groups: vec![filtered_group(vec![blur, glow])] }));
+    scenes.push(("filtered bitmap", DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items, clip_parents: Vec::new(), groups: vec![filtered_group(vec![blur, glow])] }));
     for (name, dl) in scenes {
         for v in [view(80, 64, white), View { transform: Affine::translate(-37.0, -5.0).mul(&Affine::scale(1.3, 1.3)), width: 48, height: 48, background: white }] {
             let d = assert_parity(g, name, &dl, &v);
@@ -1011,15 +1579,15 @@ fn filtered_sample() -> anicraft_doc::Document {
         for k in &mut l.keyframes {
             for e in &mut Arc::make_mut(k).elements {
                 if let ElementKind::Symbol { filters, .. } = &mut Arc::make_mut(e).kind {
-                    *filters = match i {
+                    *filters = Vec::from_iter(match i {
                         0 => vec![F::DropShadow { blur_x: 8.0, blur_y: 8.0, strength: 0.8, quality: 2, angle: 45.0, distance: 10.0, color: Rgba::BLACK, inner: false, knockout: false, hide_object: false }, F::Bevel { blur_x: 5.0, blur_y: 5.0, strength: 1.0, quality: 1, angle: 45.0, distance: 4.0, shadow_color: Rgba::BLACK, highlight_color: Rgba::WHITE, side: anicraft_doc::FilterSide::Inner, knockout: false }],
                         _ => vec![F::Glow { blur_x: 12.0, blur_y: 12.0, strength: 1.4, quality: 2, color: Rgba::new(1.0, 0.85, 0.2, 1.0), inner: false, knockout: false }],
-                    };
+                    }.into_iter().map(anicraft_doc::FilterEntry::from));
                 }
             }
         }
     }
-    let shape = anicraft_doc::Shape { path: Arc::new(Path::rect(0.0, 0.0, 1280.0, 300.0)), merge: false, fill: Some(Paint::Bitmap { bitmap: anicraft_doc::BitmapId(77), repeat: true, matrix: Affine::scale(5.0, 5.0) }), stroke: None, fill_rule: FillRule::NonZero };
+    let shape = anicraft_doc::Shape { path: Arc::new(Path::rect(0.0, 0.0, 1280.0, 300.0)), merge: false, fill: Some(Paint::Bitmap { bitmap: anicraft_doc::BitmapId(77), repeat: true, matrix: Affine::scale(5.0, 5.0) }), stroke: None, fill_rule: FillRule::NonZero, warp: None, primitive: None };
     let sky = anicraft_doc::Element { id: ElementId(9_100), name: "sky".into(), transform: Affine::IDENTITY, color: ColorEffect::default(), kind: ElementKind::Shape(shape) };
     let frames = doc.frame_count();
     let mut k = anicraft_doc::Keyframe::new(0, frames);
@@ -1046,6 +1614,55 @@ fn gpu_matches_the_oracle_on_the_filtered_sample() {
     }
 }
 
+
+/// ADR 0099: text with filters reaches the renderers as a filtered group like a movie clip's
+/// (no pass changed), so the GPU stage draws it as the oracle does: static text with a bevel,
+/// and a half-transparent dynamic field (box, clipped text and border) with a shadow and a
+/// glow.
+#[test]
+fn gpu_matches_the_oracle_on_filtered_text() {
+    use anicraft_doc::{Filter as F, FilterSide, TextBlock, TextField, TextKind};
+    let Some(g) = gpu() else { return };
+    let mut glyphs = Path::ellipse(30.0, 22.0, 18.0, 14.0);
+    glyphs.cmds.extend(Path::rect(56.0, 8.0, 14.0, 30.0).cmds);
+    glyphs.cmds.extend(Path::rect(78.0, 8.0, 60.0, 9.0).cmds);
+    let block = |field: Option<TextField>, filters: Vec<F>| TextBlock {
+        text: "Hi".into(),
+        font: "Test".into(),
+        size: 30.0,
+        bold: false,
+        italic: false,
+        color: Rgba::new(0.1, 0.2, 0.5, 1.0),
+        align: Default::default(),
+        letter_spacing: 0.0,
+        line_spacing: 0.0,
+        width: None,
+        outline: Arc::new(glyphs.clone()),
+        box_width: 120.0,
+        box_height: 44.0,
+        field,
+        on_path: None,
+        filters: filters.into_iter().map(anicraft_doc::FilterEntry::from).collect(),
+        ..TextBlock::default()
+    };
+    let mut field = TextField::new(TextKind::Dynamic);
+    (field.border, field.background, field.background_color) = (true, true, Rgba::new(1.0, 0.95, 0.8, 1.0));
+    let shadow = F::DropShadow { blur_x: 6.0, blur_y: 6.0, strength: 0.8, quality: 2, angle: 45.0, distance: 8.0, color: Rgba::BLACK, inner: false, knockout: false, hide_object: false };
+    let glow = F::Glow { blur_x: 10.0, blur_y: 10.0, strength: 1.5, quality: 2, color: Rgba::new(1.0, 0.3, 0.1, 1.0), inner: false, knockout: false };
+    let bevel = F::Bevel { blur_x: 4.0, blur_y: 4.0, strength: 1.2, quality: 2, angle: 45.0, distance: 3.0, shadow_color: Rgba::BLACK, highlight_color: Rgba::WHITE, side: FilterSide::Inner, knockout: false };
+    let mut doc = anicraft_doc::Document { stage: anicraft_doc::Stage { width: 220, height: 160, fps: 24.0, background: Rgba::new(0.9, 0.95, 1.0, 1.0) }, ..Default::default() };
+    let text = |id: u64, at: (f32, f32), color: ColorEffect, block: TextBlock| Arc::new(anicraft_doc::Element { id: ElementId(id), name: String::new(), transform: Affine::translate(at.0, at.1).mul(&Affine::rotate(0.08)), color, kind: ElementKind::Text(Arc::new(block)) });
+    let els = vec![text(1, (20.0, 12.0), ColorEffect::default(), block(None, vec![bevel])), text(2, (40.0, 84.0), ColorEffect::Alpha(0.5), block(Some(field), vec![shadow, glow]))];
+    if let Some(k) = Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0) {
+        k.elements = els;
+    }
+    let dl = anicraft_doc::evaluate(&doc, 0);
+    assert_eq!(dl.groups.iter().map(|g| g.filters.len()).collect::<Vec<_>>(), [1, 2], "each text is a filtered group");
+    for s in [1.0f32, 0.5, 1.7] {
+        let d = assert_parity(g, "filtered text", &dl, &View::stage(&doc, s));
+        eprintln!("filtered text at {s}: mean {:.5} / max {} / {} of {} px differ", d.mean, d.max, d.differing, d.pixels);
+    }
+}
 
 // ----- binning on the GPU (ADR 0048) ----------------------------------------------------------
 
@@ -1140,5 +1757,46 @@ fn gpu_binned_frames_match_the_oracle() {
         assert_eq!(f.gpu_binned, !uses(&dl), "{name}: binned on the GPU {}", f.gpu_binned);
         let (oracle, _) = render(&dl, &v).unwrap();
         assert!(compare_premul8(&f.premul8, &oracle.to_premul_rgba8()).unwrap().max <= 2, "{name}");
+    }
+}
+
+/// The sample with faded layers (ADR 0111): every scene layer at its own opacity, one of them
+/// in a faded folder, and the layers inside every symbol at 70 %.
+fn faded_layers_sample() -> anicraft_doc::Document {
+    let mut doc = sample::demo();
+    for sym in doc.library.iter_mut() {
+        for l in Arc::make_mut(sym).timeline.layers.iter_mut() {
+            Arc::make_mut(l).opacity = 0.7;
+        }
+    }
+    let tl = doc.timeline_mut(0);
+    for (i, layer) in tl.layers.iter_mut().enumerate() {
+        Arc::make_mut(layer).opacity = [0.35, 0.8, 0.5, 0.65][i % 4];
+    }
+    let mut folder = anicraft_doc::Layer::new(LayerId(9_100), "Folder");
+    folder.kind = LayerKind::Folder;
+    folder.opacity = 0.5;
+    if let Some(first) = tl.layers.first_mut() {
+        Arc::make_mut(first).parent = Some(LayerId(9_100));
+    }
+    tl.layers.insert(0, Arc::new(folder));
+    doc
+}
+
+#[test]
+fn faded_layers_are_groups_the_binner_takes() {
+    let doc = faded_layers_sample();
+    let dl = anicraft_doc::evaluate(&doc, 7);
+    assert!(dl.groups.len() >= 4 && dl.groups.iter().any(|g| g.parent.is_some()), "{} groups", dl.groups.len());
+    assert!(dl.groups.iter().any(|g| (g.alpha - 0.175).abs() < 1e-6), "the folder's opacity multiplies in");
+}
+
+#[test]
+fn gpu_matches_the_oracle_on_faded_layers() {
+    let Some(g) = gpu() else { return };
+    let doc = faded_layers_sample();
+    for (f, s) in [(0u32, 1.0f32), (7, 0.5), (24, 1.5), (40, 0.37)] {
+        let d = assert_parity(g, "faded layers", &anicraft_doc::evaluate(&doc, f), &View::stage(&doc, s));
+        eprintln!("faded layers {f} at {s}: mean {:.5} / max {} / {} of {} px differ", d.mean, d.max, d.differing, d.pixels);
     }
 }

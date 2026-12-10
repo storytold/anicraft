@@ -12,7 +12,8 @@
 //! that the registration point travels along by arc length. The X/Y curves then decide only
 //! *when* it gets where: the share of the way along the path at a frame is the share of the
 //! distance the X/Y curves have covered by then. With *orient to path* the object also turns
-//! as the path turns. Without a path the X/Y curves place the object, as before.
+//! as the path turns. Explicit path timing can supply normalized progress in place of the
+//! X/Y chord measurements. Without a path the X/Y curves place the object, as before.
 //!
 //! Anchors of the path may be *pinned* to frames (ADR 0049): the object passes a pinned anchor
 //! exactly on its frame, and the X/Y keys there hold the anchor's place. The ends are always
@@ -21,12 +22,18 @@
 //! time the whole path when only the ends are pinned. Anchors that aren't pinned shape the path
 //! only.
 
-use crate::{ColorEffect, ColorStyle, ColorTransform, Element, ElementId, Easing, Rgba};
+use crate::{ColorEffect, ColorStyle, ColorTransform, Element, ElementId, Easing, FilterParam, FilterProp, MAX_FILTER_SLOTS, Rgba};
+use std::borrow::Cow;
 use anicraft_geom::edit::ANCHOR;
 use anicraft_geom::walk::CurveWalk;
 use anicraft_geom::{Affine, Decomposed, Path, PathCmd, Vec2};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
+
+mod retime;
+mod timing;
+use timing::PathTiming;
+pub use retime::KeyRef;
 
 /// Most keys one track keeps (files and commands alike).
 pub const MAX_KEYS: usize = 10_000;
@@ -36,8 +43,9 @@ pub const MAX_PATH_SEGMENTS: usize = 1_000;
 
 /// A property a motion tween animates. Values are in the units the Motion Editor shows:
 /// pixels, percent, degrees, and 0–255 for colour channels and offsets (as Animate shows them).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// In files and commands a property is its [`Property::key`]: `x`, `scale_x`, `alpha`…, and a
+/// filter's number `filter.<slot>.<param>` (`filter.0.blur_x`, ADR 0092).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Property {
     /// Registration point, stage pixels.
     X,
@@ -67,9 +75,26 @@ pub enum Property {
     GreenOffset,
     BlueOffset,
     AlphaOffset,
+    /// A value of a filter on the target (ADR 0092), by the filter's place in its list: a
+    /// number, a channel of one of its colours, or quality and the switches, which are stepped
+    /// (ADR 0099).
+    Filter(FilterProp),
 }
 
-/// How many properties there are.
+impl Serialize for Property {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.key())
+    }
+}
+
+impl<'de> Deserialize<'de> for Property {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let k = Cow::<str>::deserialize(d)?;
+        Property::from_key(&k).ok_or_else(|| serde::de::Error::custom(format!("unknown motion tween property '{k}'")))
+    }
+}
+
+/// How many properties there are (besides the filters' numbers).
 pub const PROPERTIES: usize = 20;
 
 impl Property {
@@ -108,9 +133,9 @@ impl Property {
         Property::AlphaOffset,
     ];
 
-    /// The name used in files and commands (`x`, `scale_x`, `alpha`…).
-    pub fn key(self) -> &'static str {
-        match self {
+    /// The name used in files and commands (`x`, `scale_x`, `alpha`…, `filter.0.blur_x`).
+    pub fn key(self) -> Cow<'static, str> {
+        Cow::Borrowed(match self {
             Property::X => "x",
             Property::Y => "y",
             Property::ScaleX => "scale_x",
@@ -131,9 +156,23 @@ impl Property {
             Property::GreenOffset => "green_offset",
             Property::BlueOffset => "blue_offset",
             Property::AlphaOffset => "alpha_offset",
+            Property::Filter(f) => return Cow::Owned(format!("filter.{}.{}", f.slot, f.param.key())),
+        })
+    }
+
+    /// The filter number this is, if it is one.
+    pub fn filter(self) -> Option<FilterProp> {
+        match self {
+            Property::Filter(f) => Some(f),
+            _ => None,
         }
     }
 
+    pub fn is_filter(self) -> bool {
+        self.filter().is_some()
+    }
+
+    /// The label (for a filter's number, the number's: the Motion Editor shows the filter above).
     pub fn label(self) -> &'static str {
         match self {
             Property::X => "X",
@@ -156,11 +195,13 @@ impl Property {
             Property::GreenOffset => "Green offset",
             Property::BlueOffset => "Blue offset",
             Property::AlphaOffset => "Alpha offset",
+            Property::Filter(f) => f.param.label(),
         }
     }
 
     pub fn unit(self) -> &'static str {
         match self {
+            Property::Filter(f) => f.param.unit(),
             Property::X | Property::Y => "px",
             Property::ScaleX | Property::ScaleY | Property::Alpha | Property::Brightness | Property::Tint => "%",
             Property::RedMultiplier | Property::GreenMultiplier | Property::BlueMultiplier | Property::AlphaMultiplier => "%",
@@ -169,8 +210,11 @@ impl Property {
         }
     }
 
-    /// The Motion Editor's groups: Position, Transform, Colour effect.
+    /// The Motion Editor's groups: Position, Transform, Colour effect, Filters.
     pub fn group(self) -> &'static str {
+        if self.is_filter() {
+            return "Filters";
+        }
         match self.style() {
             None if matches!(self, Property::X | Property::Y) => "Position",
             None => "Transform",
@@ -178,9 +222,11 @@ impl Property {
         }
     }
 
-    /// The colour effect style a colour property belongs to (`None` for position and transform).
+    /// The colour effect style a colour property belongs to (`None` for position, transform
+    /// and filters).
     pub fn style(self) -> Option<ColorStyle> {
         match self {
+            Property::Filter(_) => None,
             Property::X | Property::Y | Property::ScaleX | Property::ScaleY | Property::Rotation | Property::Skew => None,
             Property::Alpha => Some(ColorStyle::Alpha),
             Property::Brightness => Some(ColorStyle::Brightness),
@@ -190,6 +236,12 @@ impl Property {
     }
 
     pub fn from_key(s: &str) -> Option<Property> {
+        // `filter.<slot>.<param>`: a filter's number, by the filter's place in the list.
+        if let Some(rest) = s.trim().strip_prefix("filter.") {
+            let (slot, param) = rest.split_once('.')?;
+            let slot = slot.trim().parse::<u8>().ok().filter(|n| *n < MAX_FILTER_SLOTS)?;
+            return Some(Property::Filter(FilterProp { slot, param: FilterParam::from_key(param)? }));
+        }
         let s = s.trim().to_ascii_lowercase().replace([' ', '-'], "_");
         let s = match s.as_str() {
             "scalex" => "scale_x",
@@ -205,6 +257,7 @@ impl Property {
     /// Values a key may hold (commands reject others; files are clamped into it).
     pub fn range(self) -> std::ops::RangeInclusive<f32> {
         match self {
+            Property::Filter(f) => f.param.range(),
             Property::X | Property::Y => -1_000_000.0..=1_000_000.0,
             Property::ScaleX | Property::ScaleY => -1_000_000.0..=1_000_000.0,
             Property::Rotation => -100_000.0..=100_000.0,
@@ -216,17 +269,30 @@ impl Property {
         }
     }
 
-    fn index(self) -> usize {
-        Property::ALL.iter().position(|p| *p == self).unwrap_or(0)
+    /// Its place in a tween's track list: [`Property::ALL`]'s order, then the filters' numbers
+    /// by slot. Only the first [`PROPERTIES`] index into [`Props`].
+    pub(crate) fn index(self) -> usize {
+        match self {
+            Property::Filter(f) => PROPERTIES + f.index(),
+            p => Property::ALL.iter().position(|q| *q == p).unwrap_or(0),
+        }
     }
 
-    fn is_transform(self) -> bool {
-        self.style().is_none()
+    /// Whether a key of this property holds until the next key instead of travelling to it
+    /// (ADR 0099): a filter's quality and switches. Their values are whole numbers.
+    pub fn is_stepped(self) -> bool {
+        self.filter().is_some_and(|f| f.param.is_stepped())
+    }
+
+    /// Position and transform (the properties the element's matrix holds).
+    pub fn is_transform(self) -> bool {
+        self.style().is_none() && !self.is_filter()
     }
 
     fn clamp(self, v: f32) -> f32 {
         let r = self.range();
-        if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { 0.0 }
+        let v = if v.is_finite() { v.clamp(*r.start(), *r.end()) } else { 0.0f32.clamp(*r.start(), *r.end()) };
+        if self.is_stepped() { v.round() } else { v }
     }
 }
 
@@ -311,8 +377,49 @@ impl Props {
     }
 }
 
+/// The transform `props` give `base` (whose own values are `base_props`). With a
+/// transformation point (ADR 0111) the position values carry the point, and the object turns,
+/// scales and skews about it. What a motion tween's curves and a data binding (ADR 0118) place
+/// their object by.
+pub(crate) fn placed(base: &Element, base_props: &Props, props: &Props) -> Affine {
+    let mut m = props.transform();
+    if let Some(p) = base.pivot() {
+        let (d0, d1) = (base_props.transform().translation(), m.translation());
+        let at = base.transform.apply(p) + (d1 - d0);
+        let about = Affine { m: [m.m[0], m.m[1], m.m[2], m.m[3], 0.0, 0.0] };
+        let o = about.apply(p);
+        m = Affine::translate(at.x - o.x, at.y - o.y).mul(&about);
+    }
+    m
+}
+
+/// The object's own value of `p`: its transform's and colour effect's, or a filter's number
+/// (`None` when it has no filter there with that number, ADR 0092).
+pub fn own_value(el: &Element, p: Property) -> Option<f32> {
+    match p {
+        Property::Filter(f) => filter_entry(el, f.slot).and_then(|e| e.filter.param(f.param)),
+        p => Some(Props::of(el).get(p)),
+    }
+}
+
+fn filter_entry(el: &Element, slot: u8) -> Option<&crate::FilterEntry> {
+    el.kind.filters()?.get(usize::from(slot))
+}
+
+/// Every filter value the object has that a tween can animate, in its list's order (the Motion
+/// Editor's filter rows): each filter's numbers, colour channels, quality and switches.
+pub fn filter_properties(el: &Element) -> Vec<Property> {
+    let Some(filters) = el.kind.filters() else { return Vec::new() };
+    filters
+        .iter()
+        .take(usize::from(MAX_FILTER_SLOTS))
+        .enumerate()
+        .flat_map(|(slot, e)| e.filter.params().into_iter().map(move |param| Property::Filter(FilterProp { slot: slot as u8, param })))
+        .collect()
+}
+
 /// A property keyframe.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PropertyKey {
     /// Frames from the span's first frame.
     pub frame: u32,
@@ -338,6 +445,12 @@ impl Track {
     /// The value at `frame` (fractional frames sample the curve between frames): the first
     /// key's value before it, the last key's after it, the segment's ease in between.
     pub fn value_at(&self, frame: f32) -> Option<f32> {
+        self.sample(frame, false)
+    }
+
+    /// [`Track::value_at`], going geometrically between keys when `geometric` (a scale track
+    /// of a tween that keeps area, ADR 0115) instead of in a straight line.
+    pub fn sample(&self, frame: f32, geometric: bool) -> Option<f32> {
         let first = self.keys.first()?;
         let last = self.keys.last()?;
         if !frame.is_finite() || frame <= first.frame as f32 {
@@ -349,8 +462,16 @@ impl Track {
         // The segment [a, b) holding `frame`: binary search on the key frames.
         let i = self.keys.partition_point(|k| k.frame as f32 <= frame);
         let (a, b) = (self.keys.get(i.checked_sub(1)?)?, self.keys.get(i)?);
+        // A stepped property holds its key until the next one (ADR 0099): no ease, nothing in
+        // between, and exactly the next key's value from its frame on.
+        if self.property.is_stepped() {
+            return Some(a.value);
+        }
         let span = (b.frame - a.frame).max(1) as f32;
         let t = a.ease.apply((frame - a.frame as f32) / span);
+        if geometric {
+            return Some(anicraft_geom::lerp_geometric(a.value, b.value, t));
+        }
         Some(a.value + (b.value - a.value) * t)
     }
 
@@ -377,7 +498,7 @@ impl Track {
                 }
             }
             Err(i) => {
-                let ease = i.checked_sub(1).and_then(|p| self.keys.get(p)).map_or(Easing::Linear, |k| k.ease);
+                let ease = i.checked_sub(1).and_then(|p| self.keys.get(p)).map_or(Easing::Linear, |k| k.ease.clone());
                 if self.keys.len() < MAX_KEYS {
                     self.keys.insert(i, PropertyKey { frame, value, ease });
                 }
@@ -433,26 +554,71 @@ pub enum PinError {
 }
 
 /// A motion tween on a keyframe span (see the module docs).
+///
+/// In files the filters' tracks are kept apart, under `filter_tracks` (ADR 0092): a build from
+/// before them ignores that key and opens the file, the filters then holding still.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "TweenFile", into = "TweenFile")]
 pub struct MotionTween {
     /// The object it animates. When no element has this id but the keyframe holds exactly one
     /// element, that one is the target (so edits that replace the object keep its motion).
     pub target: ElementId,
-    /// At most one per property, in [`Property::ALL`] order.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// At most one per property, in [`Property::ALL`] order, then the filters' numbers by slot.
     pub tracks: Vec<Track>,
     /// The motion path (ADR 0030), in the layer's space: a move and cubics (see
     /// [`motion_path`]). Its ends are the start and end positions; the X/Y curves give the
     /// timing along it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<Path>,
+    path_timing: Option<PathTiming>,
+    exact_path_affine: bool,
     /// Orient to path: the object turns as the path turns (relative to its turn at the start).
-    #[serde(default, skip_serializing_if = "is_false")]
     pub orient: bool,
     /// Anchors between the ends pinned to frames (ADR 0049), by frame; both frames and anchors
     /// increase. Files from before pins have none: only the ends are pinned.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<Pin>,
+    /// Keep area (ADR 0115): the scale curves go geometrically between their keys, and a
+    /// scale axis without keys of its own follows the other inversely, so the area the object
+    /// has on the span's first frame stays. See [`MotionTween::scale_at`].
+    pub keep_area: bool,
+}
+
+/// A [`MotionTween`] as files hold it.
+#[derive(Clone, Serialize, Deserialize)]
+struct TweenFile {
+    target: ElementId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    tracks: Vec<Track>,
+    /// The filters' tracks (ADR 0092).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    filter_tracks: Vec<Track>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path: Option<Path>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    path_timing: Option<PathTiming>,
+    /// Older documents use the native property decomposition and limits.
+    #[serde(default, skip_serializing_if = "is_false")]
+    exact_path_affine: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    orient: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pins: Vec<Pin>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    keep_area: bool,
+}
+
+impl From<TweenFile> for MotionTween {
+    fn from(f: TweenFile) -> MotionTween {
+        let mut tracks = f.tracks;
+        tracks.extend(f.filter_tracks);
+        MotionTween { target: f.target, tracks, path: f.path, path_timing: f.path_timing, exact_path_affine: f.exact_path_affine, orient: f.orient, pins: f.pins, keep_area: f.keep_area }
+    }
+}
+
+impl From<MotionTween> for TweenFile {
+    fn from(m: MotionTween) -> TweenFile {
+        let (filter_tracks, tracks) = m.tracks.into_iter().partition(|t| t.property.is_filter());
+        TweenFile { target: m.target, tracks, filter_tracks, path: m.path, path_timing: m.path_timing, exact_path_affine: m.exact_path_affine, orient: m.orient, pins: m.pins, keep_area: m.keep_area }
+    }
 }
 
 fn is_false(b: &bool) -> bool {
@@ -531,6 +697,8 @@ pub struct OnPath<'a> {
     /// Where the legs start and end: the first position key, each pin and the last position key,
     /// as an index into `keys` and the distance along the path of the anchor pinned there.
     stations: Vec<(usize, f32)>,
+    /// Frame and distance at the pin where explicitly timed motion ends, before any extension.
+    timed_end: Option<(f32, f32)>,
     /// Direction of travel at the start, radians.
     start_angle: f32,
 }
@@ -538,6 +706,10 @@ pub struct OnPath<'a> {
 impl OnPath<'_> {
     pub fn walk(&self) -> &CurveWalk {
         &self.walk
+    }
+
+    fn timing_end_frame(&self, last: f32) -> f32 {
+        self.timed_end.map_or(last, |(frame, _)| frame)
     }
 
     /// The share of the path covered `frame` frames into the span (see [`OnPath::distance`]).
@@ -568,6 +740,14 @@ impl OnPath<'_> {
         let leg = self.stations.partition_point(|st| st.0 <= i).saturating_sub(1);
         let (Some(&(ka, sa)), Some(&(kb, sb))) = (self.stations.get(leg), self.stations.get(leg + 1)) else { return l };
         let (Some(a), Some(b), Some(fa), Some(fb)) = (self.keys.get(i), self.keys.get(i + 1), self.keys.get(ka), self.keys.get(kb)) else { return l };
+        let timed_end = self.timing_end_frame(last.0);
+        if let Some(timing) = &self.tween.path_timing && fb.0 <= timed_end {
+            let progress = |at: f32| timing.progress((at - first.0) / (timed_end - first.0));
+            let (p0, p1) = (progress(fa.0), progress(fb.0));
+            // Pins still fix the path distance on their own frames.
+            let p = if p1 > p0 { (progress(frame) - p0) / (p1 - p0) } else { (frame - fa.0) / (fb.0 - fa.0) };
+            return sa + p * (sb - sa);
+        }
         let c0 = self.cum.get(ka).copied().unwrap_or(0.0);
         let total = self.cum.get(kb).copied().unwrap_or(0.0) - c0;
         let p = if total <= 1e-4 {
@@ -595,6 +775,23 @@ impl OnPath<'_> {
         }
     }
 
+    fn timed_progress(&self, frame: f32) -> f32 {
+        let (end, length) = self.timed_end.unwrap_or((frame, self.walk.length()));
+        if length > 0.0 { self.distance(frame.min(end)) / length } else { 0.0 }
+    }
+
+    /// Signed path rotation, separate from the Rotation track.
+    fn path_rotation(&self, frame: f32) -> f32 {
+        let (Some(first), Some(last)) = (self.keys.first(), self.keys.last()) else { return 0.0 };
+        if last.0 <= first.0 || !frame.is_finite() {
+            return 0.0;
+        }
+        self.tween.path_timing.as_ref().map_or(0.0, |timing| {
+            let end = self.timed_end.map_or(last.0, |(frame, _)| frame);
+            timing.rotation((frame - first.0) / (end - first.0), || self.timed_progress(frame))
+        })
+    }
+
     /// How far the path has turned at `frame` since its start, degrees clockwise on screen
     /// (within ±180).
     pub fn turn(&self, frame: f32) -> f32 {
@@ -607,7 +804,64 @@ impl OnPath<'_> {
 
 impl MotionTween {
     pub fn new(target: ElementId) -> MotionTween {
-        MotionTween { target, tracks: Vec::new(), path: None, orient: false, pins: Vec::new() }
+        MotionTween { target, tracks: Vec::new(), path: None, path_timing: None, exact_path_affine: false, orient: false, pins: Vec::new(), keep_area: false }
+    }
+
+    /// Whether the saved tween contains explicit path timing or opts into exact affine evaluation.
+    pub fn has_extended_path_options(&self) -> bool {
+        self.path_timing.is_some() || self.exact_path_affine
+    }
+
+    /// Whether a pin ends the saved explicit timing before the end of the path.
+    pub fn has_path_timing_boundary(&self) -> bool {
+        self.path_timing.as_ref().is_some_and(|timing| timing.end_frame.is_some())
+    }
+
+    /// Whether the position segment starting at or containing `frame` is explicitly timed.
+    /// The boundary pin is the start of the ordinary extension's first segment.
+    pub fn position_uses_explicit_path_timing(&self, base: &Props, frame: u32) -> bool {
+        if self.path_timing.is_none() {
+            return false;
+        }
+        let Some(path) = self.on_path(base) else { return false };
+        let (Some(first), Some(last)) = (path.keys.first(), path.keys.last()) else { return false };
+        let frame = frame as f32;
+        first.0 <= frame && frame < path.timing_end_frame(last.0)
+    }
+
+    /// Opt in to preserving the source matrix on position-only paths and on paths
+    /// that can rotate it directly. Ordinary Motion Tweens use the legacy evaluator.
+    pub fn preserve_path_affine(&mut self) {
+        self.exact_path_affine = true;
+    }
+
+    /// Use an explicit monotonic path timing curve. Each segment starts at the same
+    /// normalized time and distance. The last segment ends at 1. A signed turn, in
+    /// degrees, follows path progress independently of the target's Rotation track.
+    pub fn set_path_timing(&mut self, segments: Vec<(f32, Easing)>, turn: f32) -> bool {
+        if self.path.is_none() {
+            return false;
+        }
+        let Some(timing) = PathTiming::new(segments, turn) else { return false };
+        self.path_timing = Some(timing);
+        true
+    }
+
+    /// Apply the segment eases to normalized time, then map that parameter to normalized
+    /// arc distance. The distance map endpoints must be (0, 0) and (1, 1). Optional
+    /// signed rotation follows the eased parameter, including where the path holds still.
+    pub fn set_path_distance_map(&mut self, segments: Vec<(f32, Easing)>, distances: Vec<(f32, f32)>, turn: f32) -> bool {
+        if self.path.is_none() {
+            return false;
+        }
+        let Some(timing) = PathTiming::from_distances(segments, distances, turn) else { return false };
+        self.path_timing = Some(timing);
+        true
+    }
+
+    /// Remove explicit timing when removing the path.
+    pub fn clear_path_timing(&mut self) {
+        self.path_timing = None;
     }
 
     /// The first and last frames holding an X or Y key.
@@ -640,18 +894,23 @@ impl MotionTween {
             cum.push(d);
         }
         let mut stations = vec![(0usize, 0.0f32)];
+        let timing_end_frame = self.path_timing.as_ref().and_then(|timing| timing.end_frame);
+        let mut timed_end = None;
         for pin in &pins {
             if let (Ok(i), Some(s)) = (frames.binary_search(&pin.frame), walk.anchor_distance(pin.anchor as usize))
                 && stations.last().is_some_and(|l| l.0 < i)
             {
                 stations.push((i, s));
+                if timing_end_frame == Some(pin.frame) {
+                    timed_end = Some((pin.frame as f32, s));
+                }
             }
         }
         if keys.len() > 1 {
             stations.push((keys.len() - 1, walk.length()));
         }
         let t = walk.tangent(0.0);
-        Some(OnPath { tween: self, base: *base, start_angle: t.y.atan2(t.x), walk, keys, cum, stations })
+        Some(OnPath { tween: self, base: *base, start_angle: t.y.atan2(t.x), walk, keys, cum, stations, timed_end })
     }
 
     /// The registration point on each of the span's first `frames` frames (at most a day of
@@ -792,6 +1051,9 @@ impl MotionTween {
 
     /// Removes the X/Y keys a pin held on `frame`, unless that frame is an end's.
     fn remove_pin_keys(&mut self, frame: u32) {
+        if let Some(timing) = &mut self.path_timing && timing.end_frame == Some(frame) {
+            timing.end_frame = None;
+        }
         if self.position_range().is_some_and(|(f0, f1)| f0 < frame && frame < f1) {
             self.remove_track_key(Property::X, frame);
             self.remove_track_key(Property::Y, frame);
@@ -822,7 +1084,11 @@ impl MotionTween {
         }
         self.pins = live;
         if let Some(old) = self.pins.iter().find(|p| p.anchor == a && p.frame != frame).copied() {
+            let timed_end = self.path_timing.as_ref().and_then(|timing| timing.end_frame) == Some(old.frame);
             self.unpin(old.frame);
+            if timed_end && let Some(timing) = &mut self.path_timing {
+                timing.end_frame = Some(frame);
+            }
         }
         self.pins.retain(|p| p.frame != frame);
         let i = self.pins.partition_point(|p| p.frame < frame);
@@ -936,6 +1202,11 @@ impl MotionTween {
         longer.line_to(to);
         let Some(longer) = motion_path(&longer).filter(|p| p.cmds.len() == n + 1) else { return false };
         let mut pins = self.live_pins();
+        if let Some(timing) = &mut self.path_timing
+            && !pins.iter().any(|pin| Some(pin.frame) == timing.end_frame)
+        {
+            timing.end_frame = Some(f1);
+        }
         pins.push(Pin { frame: f1, anchor: (n - 1) as u32 });
         self.set_key(Property::X, frame, to.x, base.get(Property::X));
         self.set_key(Property::Y, frame, to.y, base.get(Property::Y));
@@ -978,6 +1249,89 @@ impl MotionTween {
         true
     }
 
+    /// Places the whole motion by `m` (ADR 0113): the target, whose own transform the caller
+    /// places the same way, then shows at `m` times where it showed, on every frame that has a
+    /// key. A move alone shifts the path and the X/Y keys ([`MotionTween::translate`]); a turn,
+    /// scale or skew rewrites the transform keys at each keyed frame (between keys the
+    /// properties interpolate as before, each on its own), and the path is carried along.
+    /// `base` is the target as it is before the caller places it.
+    pub fn place(&mut self, base: &Element, m: &Affine) {
+        if !m.is_finite() || (self.path.is_none() && !self.tracks.iter().any(|t| t.property.is_transform())) {
+            return;
+        }
+        let [a, b, c, d, tx, ty] = m.m;
+        if (a, b, c, d) == (1.0, 0.0, 0.0, 1.0) {
+            self.translate(Vec2::new(tx, ty));
+            return;
+        }
+        const TRANSFORM: [Property; 6] = [Property::X, Property::Y, Property::ScaleX, Property::ScaleY, Property::Rotation, Property::Skew];
+        let mut frames: Vec<u32> = self.tracks.iter().filter(|t| t.property.is_transform()).flat_map(|t| t.keys.iter().map(|k| k.frame)).collect();
+        frames.push(0);
+        frames.sort_unstable();
+        frames.dedup();
+        let base_props = Props::of(base);
+        let mut placed = base.clone();
+        placed.transform = m.mul(&base.transform);
+        let new_base = Props::of(&placed);
+        // Every keyed frame's values as they will be, read before any key changes.
+        let mut values: Vec<(u32, Props)> = Vec::with_capacity(frames.len());
+        for &f in &frames {
+            let old = self.props_at(&base_props, f as f32);
+            let was = old.transform();
+            placed.transform = m.mul(&was);
+            let mut now = Props::of(&placed);
+            // Rotation keeps its turns: the keyed value moves by how far the placing turns it.
+            let turn = (now.get(Property::Rotation) - Props::of(&Element { transform: was, ..placed.clone() }).get(Property::Rotation)).rem_euclid(360.0);
+            let turn = if turn > 180.0 { turn - 360.0 } else { turn };
+            now.set(Property::Rotation, old.get(Property::Rotation) + turn);
+            values.push((f, now));
+        }
+        for p in TRANSFORM {
+            let varies = values.iter().any(|(_, v)| (v.get(p) - new_base.get(p)).abs() > 1e-3);
+            if self.track(p).is_none() && !varies {
+                continue;
+            }
+            for (f, v) in &values {
+                if v.get(p).is_finite() {
+                    self.set_key(p, *f, v.get(p), new_base.get(p));
+                }
+            }
+        }
+        if let Some(moved) = self.path.as_ref().and_then(|p| motion_path(&p.transformed(m))) {
+            self.path = Some(moved);
+        }
+    }
+
+    /// Places the whole motion by an even scale `k` (positive) and a move `d`, exactly: every
+    /// frame then shows the target scaled and moved so, eases and all, since each curve only
+    /// changes by a factor and an offset. The caller places the target's own transform the
+    /// same way. `false`, changing nothing, when a value would leave its property's range.
+    pub fn place_scaled(&mut self, k: f32, d: Vec2) -> bool {
+        if !(k.is_finite() && k > 0.0 && d.is_finite()) {
+            return false;
+        }
+        let map = |p: Property, v: f32| match p {
+            Property::X => Some(v * k + d.x),
+            Property::Y => Some(v * k + d.y),
+            Property::ScaleX | Property::ScaleY => Some(v * k),
+            _ => None,
+        };
+        let fits = self.tracks.iter().all(|t| t.keys.iter().all(|key| map(t.property, key.value).is_none_or(|v| t.property.range().contains(&v))));
+        let path = self.path.as_ref().map(|p| motion_path(&p.transformed(&Affine::translate(d.x, d.y).mul(&Affine::scale(k, k)))));
+        if !fits || matches!(path, Some(None)) {
+            return false;
+        }
+        for t in &mut self.tracks {
+            for key in &mut t.keys {
+                if let Some(v) = map(t.property, key.value) {
+                    key.value = v;
+                }
+            }
+        }
+        self.path = path.flatten();
+        true
+    }
+
     pub fn track(&self, p: Property) -> Option<&Track> {
         self.tracks.iter().find(|t| t.property == p)
     }
@@ -1000,7 +1354,64 @@ impl MotionTween {
                 out.set(t.property, v);
             }
         }
+        if self.keep_area {
+            let (sx, sy) = self.scale_at(base, frame);
+            out.set(Property::ScaleX, sx);
+            out.set(Property::ScaleY, sy);
+        }
         out
+    }
+
+    /// Scale X and Y (percent) at `frame`, as the tween shows them. Without Keep area these
+    /// are the two curves. With it (ADR 0115):
+    ///
+    /// * each curve goes geometrically between its keys, so keys of one area keep it on the
+    ///   frames between them;
+    /// * an axis that isn't animated (no track, or fewer than two keys) follows the animated
+    ///   one inversely, holding the area of the span's first frame: stretch one axis and the
+    ///   other squashes by itself.
+    pub fn scale_at(&self, base: &Props, frame: f32) -> (f32, f32) {
+        let geo = self.keep_area;
+        let v = |p: Property, f: f32| self.track(p).and_then(|t| t.sample(f, geo)).unwrap_or(base.get(p));
+        let (x, y) = (v(Property::ScaleX, frame), v(Property::ScaleY, frame));
+        if !geo {
+            return (x, y);
+        }
+        let animated = |p: Property| self.track(p).is_some_and(|t| t.keys.len() >= 2);
+        // `follower` at its own (constant) value times how far the driver has shrunk.
+        let derived = |driver: Property, now: f32, follower: f32| {
+            let start = v(driver, 0.0);
+            let d = follower * start / now;
+            if now != 0.0 && d.is_finite() { Property::ScaleX.clamp(d) } else { follower }
+        };
+        match (animated(Property::ScaleX), animated(Property::ScaleY)) {
+            (true, false) => (x, derived(Property::ScaleX, x, y)),
+            (false, true) => (derived(Property::ScaleY, y, x), y),
+            _ => (x, y),
+        }
+    }
+
+    /// Property `p` at `frame` as the tween shows it: its curve (the object's own value where
+    /// it has none), or for a scale axis of a tween that keeps area the curve
+    /// [`MotionTween::scale_at`] derives. What the Motion Editor draws.
+    pub fn shown_value(&self, base: &Props, p: Property, frame: f32) -> f32 {
+        match p {
+            Property::ScaleX if self.keep_area => self.scale_at(base, frame).0,
+            Property::ScaleY if self.keep_area => self.scale_at(base, frame).1,
+            p => self.track(p).and_then(|t| t.value_at(frame)).unwrap_or(base.get(p)),
+        }
+    }
+
+    /// Whether Keep area derives `p` from the other scale axis (it has no curve of its own to
+    /// edit while the other axis is animated).
+    pub fn is_derived(&self, p: Property) -> bool {
+        let animated = |p: Property| self.track(p).is_some_and(|t| t.keys.len() >= 2);
+        self.keep_area
+            && match p {
+                Property::ScaleX => !animated(Property::ScaleX) && animated(Property::ScaleY),
+                Property::ScaleY => !animated(Property::ScaleY) && animated(Property::ScaleX),
+                _ => false,
+            }
     }
 
     /// The target as it looks `frame` frames into the span. Untracked properties keep the
@@ -1009,6 +1420,19 @@ impl MotionTween {
         let mut el = base.clone();
         if self.tracks.is_empty() && self.path.is_none() {
             return el;
+        }
+        // The filters' numbers (ADR 0092): a track whose filter isn't there, or has no such
+        // number, does nothing (its filter was replaced by another kind).
+        if self.tracks.iter().any(|t| t.property.is_filter())
+            && let Some(filters) = el.kind.filters_mut()
+        {
+            for t in self.tracks.iter().filter(|t| t.property.is_filter()) {
+                if let (Some(f), Some(v)) = (t.property.filter(), t.value_at(frame))
+                    && let Some(e) = filters.get_mut(usize::from(f.slot))
+                {
+                    e.filter.set_param(f.param, v);
+                }
+            }
         }
         let base_props = Props::of(base);
         let mut props = self.props_at(&base_props, frame);
@@ -1021,14 +1445,43 @@ impl MotionTween {
                 props.set(Property::Rotation, props.get(Property::Rotation) + op.turn(frame));
             }
         }
-        if on_path.is_some() || self.tracks.iter().any(|t| t.property.is_transform()) {
-            let m = props.transform();
+        // A position-only path can translate the exact source matrix. A path with
+        // rotation keys and a registration pivot can turn that matrix directly too.
+        // This avoids decomposing a constant shear, reflection or collapsed axis.
+        if self.exact_path_affine && on_path.is_some() && !self.orient && !self.keep_area
+            && !self.tracks.iter().any(|t| matches!(t.property, Property::ScaleX | Property::ScaleY | Property::Skew)
+                || (t.property == Property::Rotation && base.pivot().is_some_and(|p| p != Vec2::ZERO)))
+        {
+            let rotation = Property::Rotation.clamp(props.get(Property::Rotation)) - base_props.get(Property::Rotation);
+            let mut transform = base.transform;
+            if rotation != 0.0 {
+                transform = Affine::rotate(rotation.to_radians()).mul(&transform);
+            }
+            transform.m[4] = Property::X.clamp(props.get(Property::X));
+            transform.m[5] = Property::Y.clamp(props.get(Property::Y));
+            if transform.is_finite() {
+                el.transform = transform;
+            }
+        } else if on_path.is_some() || self.tracks.iter().any(|t| t.property.is_transform()) {
+            let m = placed(base, &base_props, &props);
             if m.is_finite() {
                 el.transform = m;
             }
         }
+        if let Some(op) = &on_path {
+            let angle = op.path_rotation(frame);
+            if angle != 0.0 {
+                let at = el.transform.translation();
+                let mut turned = Affine::rotate(angle.to_radians()).mul(&el.transform);
+                turned.m[4] = at.x;
+                turned.m[5] = at.y;
+                if turned.is_finite() {
+                    el.transform = turned;
+                }
+            }
+        }
         // Colour: the styles keyed here and the target's own, composed (ADR 0056).
-        if self.tracks.iter().any(|t| !t.property.is_transform()) {
+        if self.tracks.iter().any(|t| t.property.style().is_some()) {
             el.color = props.color_effect(&self.colour_styles(&base.color));
         }
         el
@@ -1058,8 +1511,8 @@ impl MotionTween {
             if frame > 0 {
                 keys.push(PropertyKey { frame: 0, value: p.clamp(base), ease: Easing::Linear });
             }
-            let at = Property::ALL.iter().position(|x| *x == p).unwrap_or(0);
-            let pos = self.tracks.partition_point(|t| Property::ALL.iter().position(|x| *x == t.property).unwrap_or(0) < at);
+            let at = p.index();
+            let pos = self.tracks.partition_point(|t| t.property.index() < at);
             self.tracks.insert(pos, Track { property: p, keys });
         }
         if let Some(t) = self.track_mut(p) {
@@ -1083,6 +1536,7 @@ impl MotionTween {
         let had = self.remove_track_key(p, frame);
         // An end's key gone may leave pins outside the motion: they go, never to come back.
         self.pins = self.live_pins();
+        self.keep_timing_pin();
         had
     }
 
@@ -1106,20 +1560,22 @@ impl MotionTween {
     /// two keeps the motion: each track gets a key at the cut with the value it had there, and
     /// the motion path is cut where the object is). `base` is the object's own values; the
     /// second half's object must be this one as it looks at `frame`.
-    pub fn split_at(&self, base: &Props, frame: u32) -> MotionTween {
+    /// Returns `None` if rebasing explicit path rotation would clip a Rotation key.
+    pub fn split_at(&self, base: &Props, frame: u32) -> Option<MotionTween> {
         let tracks = self
             .tracks
             .iter()
             .filter_map(|t| {
-                let v = t.value_at(frame as f32)?;
-                let ease = t.segment_at(frame).and_then(|i| t.keys.get(i)).map_or(Easing::Linear, |k| k.ease);
+                // A scale curve of a tween that keeps area is cut where it shows (ADR 0115).
+                let v = t.sample(frame as f32, self.keep_area && matches!(t.property, Property::ScaleX | Property::ScaleY))?;
+                let ease = t.segment_at(frame).and_then(|i| t.keys.get(i)).map_or(Easing::Linear, |k| k.ease.clone());
                 let mut keys = vec![PropertyKey { frame: 0, value: v, ease }];
-                keys.extend(t.keys.iter().filter(|k| k.frame > frame).map(|k| PropertyKey { frame: k.frame - frame, ..*k }));
+                keys.extend(t.keys.iter().filter(|k| k.frame > frame).map(|k| PropertyKey { frame: k.frame - frame, ..k.clone() }));
                 Some(Track { property: t.property, keys })
             })
             .collect();
-        let mut tail = MotionTween { target: self.target, tracks, path: None, orient: self.orient, pins: Vec::new() };
-        let Some(op) = self.on_path(base) else { return tail };
+        let mut tail = MotionTween { target: self.target, tracks, path: None, path_timing: None, exact_path_affine: self.exact_path_affine, orient: self.orient, pins: Vec::new(), keep_area: self.keep_area };
+        let Some(op) = self.on_path(base) else { return Some(tail) };
         let f = frame as f32;
         match op.walk().tail(op.distance(f)) {
             // The cut path starts where the object is; the X/Y keys go on timing it, and the
@@ -1128,6 +1584,24 @@ impl MotionTween {
                 let (cmd, _) = op.walk().locate(op.distance(f));
                 tail.pins = self.live_pins().into_iter().filter(|q| q.frame > frame && q.anchor as usize >= cmd).map(|q| Pin { frame: q.frame - frame, anchor: q.anchor + 1 - cmd as u32 }).collect();
                 tail.path = Some(p);
+                if let Some(timing) = &self.path_timing
+                    && let Some((a, b)) = self.position_range().filter(|(a, b)| a < b)
+                {
+                    if frame < a {
+                        // The synthetic keys at zero would start explicit timing during the hold.
+                        for p in [Property::X, Property::Y] {
+                            if let Some(track) = tail.track_mut(p) {
+                                track.keys.remove(0);
+                            }
+                        }
+                    }
+                    let end = op.timed_end.map_or(b as f32, |(frame, _)| frame);
+                    let time = (f - a as f32) / (end - a as f32);
+                    tail.path_timing = timing.tail(time, op.timed_progress(f));
+                    if let Some(timing) = &mut tail.path_timing {
+                        timing.end_frame = timing.end_frame.and_then(|end| end.checked_sub(frame));
+                    }
+                }
             }
             // Past the path's end: the object holds where the path ended.
             None => {
@@ -1138,21 +1612,147 @@ impl MotionTween {
             }
         }
         // What the path has turned the object so far, the second half starts from.
-        if self.orient
-            && let Some(t) = tail.track_mut(Property::Rotation)
-        {
-            let turn = op.turn(f);
+        let path_turn = op.path_rotation(f);
+        let turn = path_turn + if self.orient { op.turn(f) } else { 0.0 };
+        if turn != 0.0 && let Some(t) = tail.track_mut(Property::Rotation) {
             for k in &mut t.keys {
-                k.value = Property::Rotation.clamp(k.value + turn);
+                let shifted = k.value + turn;
+                // The explicit turn was applied after the original Rotation clamp. Clipping it
+                // here loses part of that turn. Tangent-only orientation keeps its legacy clamp.
+                if path_turn != 0.0 && !Property::Rotation.range().contains(&shifted) {
+                    return None;
+                }
+                k.value = Property::Rotation.clamp(shifted);
             }
         }
-        tail
+        Some(tail)
+    }
+
+    /// The tween played backwards over a span whose last frame is `last` frames in (Reverse
+    /// Frames, ADR 0140): the object as the span's last frame shows it, which the reversed
+    /// span holds as its own, and the tween that takes it back to how the first frame showed
+    /// it. Frame `f` of the result shows what frame `last − f` showed.
+    ///
+    /// Every curve is mirrored in time with its eases played backwards (a held property
+    /// changes on the frames it changed on), the motion path runs the other way with its
+    /// pins on the same anchors, and a turning path's turn so far goes into the rotation
+    /// curve. A curve with keys past `last` is cut there, its last ease kept as it is.
+    ///
+    /// Returns `None` for extended paths, whose timing or exact affine poses cannot be
+    /// preserved by this reversal.
+    pub fn reversed(&self, base: &Element, last: u32) -> Option<(Element, MotionTween)> {
+        if self.has_extended_path_options() {
+            return None;
+        }
+        let start = self.apply(base, last as f32);
+        let own = Props::of(base);
+        let mut tracks: Vec<Track> = self.tracks.iter().filter_map(|t| self.track_reversed(t, last)).collect();
+        // On a path the X and Y curves only time the travel, from the object's own position
+        // where one is missing: that position is another one now, so it is written down.
+        if self.path.is_some() {
+            for p in [Property::X, Property::Y] {
+                if !tracks.iter().any(|t| t.property == p) {
+                    let at = tracks.partition_point(|t| t.property.index() < p.index());
+                    tracks.insert(at, Track { property: p, keys: vec![PropertyKey { frame: 0, value: p.clamp(own.get(p)), ease: Easing::Linear }] });
+                }
+            }
+        }
+        let mut out = MotionTween { tracks, orient: self.orient, keep_area: self.keep_area, ..MotionTween::new(self.target) };
+        if let Some(path) = &self.path {
+            let pts: Vec<Vec2> = path
+                .cmds
+                .iter()
+                .flat_map(|c| match *c {
+                    PathCmd::MoveTo(p) | PathCmd::LineTo(p) => vec![p],
+                    PathCmd::QuadTo(a, p) => vec![a, p],
+                    PathCmd::CubicTo(a, b, p) => vec![a, b, p],
+                    PathCmd::Close => Vec::new(),
+                })
+                .collect();
+            // A motion path is a move and cubics: its points backwards are one again.
+            let mut back = Path::new();
+            let mut it = pts.iter().rev().copied();
+            if let Some(p) = it.next() {
+                back.move_to(p);
+            }
+            while let (Some(a), Some(b), Some(p)) = (it.next(), it.next(), it.next()) {
+                back.cubic_to(a, b, p);
+            }
+            let anchors = path.cmds.len() as u32;
+            out.path = motion_path(&back);
+            out.pins = self.live_pins().into_iter().rev().filter(|p| p.frame <= last && p.anchor < anchors).map(|p| Pin { frame: last - p.frame, anchor: anchors - 1 - p.anchor }).collect();
+            // What the path had turned the object by the end, the way back starts from.
+            if self.orient
+                && let Some(op) = self.on_path(&own)
+            {
+                let turn = op.turn(last as f32);
+                if let Some(t) = out.track_mut(Property::Rotation) {
+                    for k in &mut t.keys {
+                        k.value = Property::Rotation.clamp(k.value + turn);
+                    }
+                }
+            }
+        }
+        out.sanitize();
+        Some((start, out))
+    }
+
+    /// One curve mirrored over frames `0..=last` (see [`MotionTween::reversed`]).
+    fn track_reversed(&self, t: &Track, last: u32) -> Option<Track> {
+        let geometric = self.keep_area && matches!(t.property, Property::ScaleX | Property::ScaleY);
+        let mut old: Vec<PropertyKey> = t.keys.iter().filter(|k| k.frame <= last).cloned().collect();
+        if old.len() < t.keys.len() {
+            // Keys past the span's end: the curve ends with the value it shows there.
+            let value = t.sample(last as f32, geometric)?;
+            if old.last().is_none_or(|k| k.frame < last) {
+                let ease = old.last().map_or(Easing::Linear, |k| k.ease.clone());
+                old.push(PropertyKey { frame: last, value, ease });
+            }
+        }
+        let mut keys: Vec<PropertyKey> = Vec::with_capacity(old.len());
+        if t.property.is_stepped() {
+            // A held value shows from its key up to the next one: mirrored, it starts one
+            // frame after where the next one was.
+            for (i, k) in old.iter().enumerate().rev() {
+                let until = old.get(i + 1).map_or(last.saturating_add(1), |n| n.frame);
+                keys.push(PropertyKey { frame: last.saturating_add(1).saturating_sub(until), value: k.value, ease: Easing::Linear });
+            }
+        } else {
+            for (i, k) in old.iter().enumerate().rev() {
+                // The ease into this key from the one before it, played backwards, leaves it.
+                let ease = i.checked_sub(1).and_then(|p| old.get(p)).map_or(Easing::Linear, |p| p.ease.reversed());
+                keys.push(PropertyKey { frame: last - k.frame, value: k.value, ease });
+            }
+        }
+        (!keys.is_empty()).then_some(Track { property: t.property, keys })
+    }
+
+    /// The target's filter list changed shape (ADR 0092): `map[old]` is where the filter that
+    /// was at slot `old` is now (`None`: it went). Its tracks follow it; the tracks of filters
+    /// that went go too.
+    pub fn remap_filters(&mut self, map: &[Option<usize>]) {
+        self.tracks.retain_mut(|t| {
+            let Some(f) = t.property.filter() else { return true };
+            match map.get(usize::from(f.slot)).copied().flatten().and_then(|n| u8::try_from(n).ok()).filter(|n| *n < MAX_FILTER_SLOTS) {
+                Some(slot) => {
+                    t.property = Property::Filter(FilterProp { slot, ..f });
+                    true
+                }
+                None => false,
+            }
+        });
+        self.tracks.sort_by_key(|t| t.property.index());
+        self.tracks.dedup_by_key(|t| t.property);
     }
 
     /// Whether loading must repair it (unsorted or duplicate keys, values out of range,
     /// duplicate or empty tracks).
     pub fn is_sane(&self) -> bool {
         self.path.as_ref().is_none_or(|p| motion_path(p).as_ref() == Some(p))
+            && self.path_timing.as_ref().is_none_or(|t| {
+                self.path.is_some() && t.is_sane()
+                    && t.end_frame.is_none_or(|end| self.pins.iter().any(|pin| pin.frame == end))
+            })
             && self.pins == self.live_pins()
             && self.tracks.iter().all(|t| !t.keys.is_empty() && t.is_sane()) && self.tracks.windows(2).all(|w| matches!(w, [a, b] if a.property.index() < b.property.index()))
     }
@@ -1160,6 +1760,9 @@ impl MotionTween {
     /// Repairs a loaded tween.
     pub fn sanitize(&mut self) {
         self.path = self.path.as_ref().and_then(motion_path);
+        if self.path.is_none() || self.path_timing.as_ref().is_some_and(|t| !t.is_sane()) {
+            self.path_timing = None;
+        }
         for t in &mut self.tracks {
             t.sanitize();
         }
@@ -1170,6 +1773,13 @@ impl MotionTween {
         self.pins.sort_by_key(|p| p.frame);
         self.pins.dedup_by_key(|p| p.frame);
         self.pins = self.live_pins();
+        self.keep_timing_pin();
+    }
+
+    fn keep_timing_pin(&mut self) {
+        if let Some(timing) = &mut self.path_timing {
+            timing.end_frame = timing.end_frame.filter(|end| self.pins.iter().any(|pin| pin.frame == *end));
+        }
     }
 }
 
@@ -1190,7 +1800,76 @@ mod tests {
     }
 
     fn track(p: Property, keys: &[(u32, f32, Easing)]) -> Track {
-        Track { property: p, keys: keys.iter().map(|&(frame, value, ease)| PropertyKey { frame, value, ease }).collect() }
+        Track { property: p, keys: keys.iter().map(|(frame, value, ease)| PropertyKey { frame: *frame, value: *value, ease: ease.clone() }).collect() }
+    }
+
+    /// Scale X and Y (percent) of `m`'s target at `frame`, and their product.
+    fn scale(m: &MotionTween, base: &Element, frame: f32) -> (f32, f32, f32) {
+        let d = m.apply(base, frame).transform.decompose();
+        (d.sx * 100.0, d.sy * 100.0, d.sx * d.sy)
+    }
+
+    #[test]
+    fn keep_area_goes_geometrically_between_scale_keys() {
+        // Issue #408 on a motion tween: both axes keyed, 100 x 100 % to 200 x 50 % and back.
+        let base = el(1, 0.0, 0.0);
+        let mut m = MotionTween::new(ElementId(1));
+        m.tracks = vec![
+            track(Property::ScaleX, &[(0, 100.0, Easing::QuadOut), (10, 200.0, Easing::BackIn), (20, 100.0, Easing::Linear)]),
+            track(Property::ScaleY, &[(0, 100.0, Easing::QuadOut), (10, 50.0, Easing::BackIn), (20, 100.0, Easing::Linear)]),
+        ];
+        assert!((scale(&m, &base, 5.0).2 - 1.0).abs() > 0.05, "straight lines bulge");
+        let before: Vec<_> = (0..=20).map(|f| m.apply(&base, f as f32).transform.m.map(f32::to_bits)).collect();
+        m.keep_area = true;
+        for f in 0..=40 {
+            let (x, y, a) = scale(&m, &base, f as f32 / 2.0);
+            assert!((a - 1.0).abs() < 2e-5, "frame {}: {x} x {y} = {a}", f as f32 / 2.0);
+        }
+        // The keys show as they are, and the option round-trips through a file.
+        assert_eq!(scale(&m, &base, 10.0).0, 200.0);
+        let back: MotionTween = serde_json::from_str(&serde_json::to_string(&m).unwrap()).unwrap();
+        assert_eq!(back, m);
+        // Off again: bit for bit what it was, and nothing about it in the file.
+        m.keep_area = false;
+        assert_eq!((0..=20).map(|f| m.apply(&base, f as f32).transform.m.map(f32::to_bits)).collect::<Vec<_>>(), before);
+        assert!(!serde_json::to_string(&m).unwrap().contains("keep_area"));
+    }
+
+    #[test]
+    fn keep_area_makes_an_unkeyed_scale_axis_follow_the_other_inversely() {
+        // Only Scale X is keyed: Scale Y is derived so the first frame's area (150 % x 80 %)
+        // stays, whatever the ease does (Back overshoots).
+        let mut base = el(1, 0.0, 0.0);
+        base.transform = Decomposed { tx: 3.0, ty: 4.0, sx: 1.5, sy: 0.8, rotation: 0.4, skew: 0.0 }.compose();
+        let mut m = MotionTween::new(ElementId(1));
+        m.tracks = vec![track(Property::ScaleX, &[(0, 150.0, Easing::BackOut), (8, 300.0, Easing::Linear), (16, 60.0, Easing::Linear)])];
+        m.keep_area = true;
+        let props = Props::of(&base);
+        assert!(m.is_derived(Property::ScaleY) && !m.is_derived(Property::ScaleX));
+        for f in 0..=32 {
+            let f = f as f32 / 2.0;
+            let (x, y, a) = scale(&m, &base, f);
+            assert!((a - 1.2).abs() < 1e-4, "frame {f}: {x} x {y} = {a}");
+            // The Motion Editor draws the derived curve from the same numbers.
+            assert!((m.shown_value(&props, Property::ScaleY, f) - y).abs() < 1e-2, "frame {f}");
+        }
+        assert!((scale(&m, &base, 8.0).1 - 40.0).abs() < 1e-3, "twice as wide, half as tall");
+        // Cutting the span keeps what shows on both sides.
+        let tail = m.split_at(&props, 10).unwrap();
+        let tail_base = m.apply(&base, 10.0);
+        for f in 10..=16 {
+            let (a, b) = (scale(&m, &base, f as f32), scale(&tail, &tail_base, (f - 10) as f32));
+            assert!((a.0 - b.0).abs() < 1e-2 && (a.1 - b.1).abs() < 1e-2, "frame {f}: {a:?} vs {b:?}");
+        }
+        // Y keyed too: both curves are the user's, nothing is derived.
+        m.tracks.push(track(Property::ScaleY, &[(0, 80.0, Easing::Linear), (16, 80.0, Easing::Linear)]));
+        assert!(!m.is_derived(Property::ScaleY));
+        assert!((scale(&m, &base, 8.0).1 - 80.0).abs() < 1e-3);
+        // A driver through zero or a flip never divides by zero.
+        m.tracks = vec![track(Property::ScaleX, &[(0, 100.0, Easing::Linear), (10, -100.0, Easing::Linear)])];
+        for f in 0..=10 {
+            assert!(m.apply(&base, f as f32).transform.is_finite(), "frame {f}");
+        }
     }
 
     #[test]
@@ -1250,7 +1929,7 @@ mod tests {
             t.keys[0].ease = Easing::CubicOut;
         }
         m.set_key(Property::X, 4, 70.0, 50.0);
-        assert_eq!(m.track(Property::X).map(|t| t.keys[1].ease), Some(Easing::CubicOut));
+        assert_eq!(m.track(Property::X).map(|t| t.keys[1].ease.clone()), Some(Easing::CubicOut));
         assert!(m.remove_key(Property::X, 4) && !m.remove_key(Property::X, 4));
         assert!(m.remove_key(Property::X, 0) && m.remove_key(Property::X, 10));
         assert!(m.tracks.is_empty(), "an emptied track goes");
@@ -1277,7 +1956,7 @@ mod tests {
         let mut m = MotionTween::new(ElementId(1));
         m.set_key(Property::X, 10, 100.0, 0.0);
         m.set_key(Property::Y, 6, 60.0, 0.0);
-        let tail = m.split_at(&Props::of(&base), 4);
+        let tail = m.split_at(&Props::of(&base), 4).unwrap();
         let tail_base = m.apply(&base, 4.0);
         for f in 4..=12u32 {
             let a = m.apply(&base, f as f32).transform.translation();
@@ -1316,7 +1995,7 @@ mod tests {
     #[test]
     fn property_keys_round_trip() {
         for p in Property::ALL {
-            assert_eq!(Property::from_key(p.key()), Some(p));
+            assert_eq!(Property::from_key(&p.key()), Some(p));
             assert!(!p.label().is_empty() && (!p.unit().is_empty() || p.range() == (0.0..=255.0) || p.range() == (-255.0..=255.0)) && !p.group().is_empty());
         }
         assert_eq!(Property::from_key("Scale X"), Some(Property::ScaleX));
@@ -1347,15 +2026,59 @@ mod tests {
     /// X 0 → 100 and Y 0 → 100 over frames 0..20 with `ease` on both.
     fn diagonal(ease: Easing) -> MotionTween {
         let mut m = MotionTween::new(ElementId(1));
-        m.tracks = vec![track(Property::X, &[(0, 0.0, ease), (20, 100.0, Easing::Linear)]), track(Property::Y, &[(0, 0.0, ease), (20, 100.0, Easing::Linear)])];
+        m.tracks = vec![track(Property::X, &[(0, 0.0, ease.clone()), (20, 100.0, Easing::Linear)]), track(Property::Y, &[(0, 0.0, ease), (20, 100.0, Easing::Linear)])];
         m
+    }
+
+    #[test]
+    fn a_split_path_retains_the_remaining_explicit_timing_and_turn() {
+        let base = el(1, 0.0, 0.0);
+        let props = Props::of(&base);
+        let mut motion = MotionTween::new(base.id);
+        assert!(motion.set_path(&s_path(), &props, 48));
+        assert!(motion.set_path_timing(vec![(0.0, Easing::QuadIn), (0.5, Easing::CubicOut)], -360.0));
+        let cut = 17;
+        let tail = motion.split_at(&props, cut).unwrap();
+        let pose = motion.apply(&base, cut as f32);
+        for frame in [cut, 20, 24, 35, 48] {
+            let original = motion.apply(&base, frame as f32);
+            let split = tail.apply(&pose, (frame - cut) as f32);
+            assert!(original.transform.translation().distance(split.transform.translation()) < 0.05);
+            for (a, b) in original.transform.m[..4].iter().zip(&split.transform.m[..4]) {
+                assert!((a - b).abs() < 0.001, "frame {frame}: {a} vs {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn splitting_before_explicit_path_motion_preserves_the_initial_hold() {
+        let base = el(1, 0.0, 0.0);
+        let props = Props::of(&base);
+        let mut motion = MotionTween::new(base.id);
+        assert!(motion.set_path(&s_path(), &props, 12));
+        for p in [Property::X, Property::Y] {
+            motion.track_mut(p).unwrap().keys[0].frame = 4;
+        }
+        assert!(motion.set_path_timing(vec![(0.0, Easing::QuadIn)], -360.0));
+
+        let cut = 2;
+        let tail = motion.split_at(&props, cut).unwrap();
+        let pose = motion.apply(&base, cut as f32);
+        for frame in cut..=12 {
+            let original = motion.apply(&base, frame as f32);
+            let split = tail.apply(&pose, (frame - cut) as f32);
+            assert!(original.transform.translation().distance(split.transform.translation()) < 0.002, "frame {frame}");
+            for (a, b) in original.transform.m[..4].iter().zip(&split.transform.m[..4]) {
+                assert!((a - b).abs() < 0.001, "frame {frame}: {a} vs {b}");
+            }
+        }
     }
 
     #[test]
     fn a_straight_path_reproduces_linear_and_eased_xy() {
         let base = el(1, 0.0, 0.0);
         for ease in [Easing::Linear, Easing::QuadIn, Easing::CubicBezier(0.2, 0.9, 0.4, 1.3)] {
-            let plain = diagonal(ease);
+            let plain = diagonal(ease.clone());
             let mut m = plain.clone();
             assert!(m.set_path(&line((0.0, 0.0), (100.0, 100.0)), &Props::of(&base), 20));
             assert_eq!(m.tracks, plain.tracks, "ends already in place: the keys stay as they were");
@@ -1429,7 +2152,7 @@ mod tests {
         m.orient = true;
         m.set_key(Property::Rotation, 20, 45.0, 0.0);
         for cut in [7u32, 20, 25] {
-            let tail = m.split_at(&Props::of(&base), cut);
+            let tail = m.split_at(&Props::of(&base), cut).unwrap();
             let tail_base = m.apply(&base, cut as f32);
             for f in cut..=30 {
                 let (a, b) = (m.apply(&base, f as f32), tail.apply(&tail_base, (f - cut) as f32));
@@ -1607,7 +2330,7 @@ mod tests {
             assert!(m.set_path(&p, &Props::of(&base), 20));
             assert_eq!(m.pin(1, 10, &Props::of(&base)), Ok(()));
             if let Some(t) = m.track_mut(Property::X) {
-                t.keys[1].ease = second;
+                t.keys[1].ease = second.clone();
             }
             let x = m.track(Property::X).cloned().unwrap();
             for i in 0..=80 {
@@ -1702,7 +2425,7 @@ mod tests {
         let props = Props::of(&base);
         let mut cases = Vec::new();
         for ease in [Easing::Linear, Easing::QuadOut, Easing::CubicBezier(0.2, 0.9, 0.4, 1.3), Easing::CubicBezier(0.5, -0.6, 0.5, 1.6)] {
-            let mut m = diagonal(ease);
+            let mut m = diagonal(ease.clone());
             assert!(m.set_path(&quarter(100.0), &props, 20));
             cases.push(m.clone());
             // Position keys in the middle are timing keys, not pins, in ADR 0030 files.
@@ -1759,7 +2482,7 @@ mod tests {
         let props = Props::of(&base);
         assert_eq!(m.pin(1, 6, &props), Ok(()));
         for cut in [3u32, 6, 10] {
-            let tail = m.split_at(&props, cut);
+            let tail = m.split_at(&props, cut).unwrap();
             let tail_base = m.apply(&base, cut as f32);
             assert_eq!(tail.pins.len(), usize::from(cut < 6), "cut {cut}");
             for f in cut..=24 {
@@ -1786,6 +2509,72 @@ mod tests {
     }
 
     #[test]
+    fn extending_an_explicitly_timed_path_keeps_the_original_motion() {
+        let base = el(1, 0.0, 0.0);
+        let props = Props::of(&base);
+        let mut path = Path::new();
+        path.move_to(Vec2::ZERO);
+        path.line_to(Vec2::new(100.0, 0.0));
+        let mut motion = MotionTween::new(base.id);
+        assert!(motion.set_path(&path, &props, 10));
+        assert!(motion.set_path_timing(vec![(0.0, Easing::QuadOut)], 0.0));
+        let before: Vec<_> = (0..=10).map(|frame| at(&motion, &base, frame as f32)).collect();
+        assert!((before[5].x - 75.0).abs() < 0.002);
+
+        assert!(motion.extend_to(20, Vec2::new(200.0, 0.0), &props));
+        let midpoint = at(&motion, &base, 5.0).x;
+        assert!((midpoint - 75.0).abs() < 0.002, "frame 5: expected 75 px, got {midpoint}");
+        for (frame, expected) in before.into_iter().enumerate() {
+            assert!(at(&motion, &base, frame as f32).distance(expected) < 0.002, "frame {frame}");
+        }
+        for (frame, x) in [(10.0, 100.0), (15.0, 150.0), (20.0, 200.0)] {
+            assert!(at(&motion, &base, frame).distance(Vec2::new(x, 0.0)) < 0.002, "frame {frame}");
+        }
+    }
+
+    #[test]
+    fn repeated_extensions_keep_explicit_pacing_and_turn_through_reload_and_retime() {
+        let base = el(1, 0.0, 0.0);
+        let props = Props::of(&base);
+        let mut path = Path::new();
+        path.move_to(Vec2::ZERO);
+        path.line_to(Vec2::new(100.0, 0.0));
+        for angular in [false, true] {
+            let mut motion = MotionTween::new(base.id);
+            assert!(motion.set_path(&path, &props, 10));
+            let ease = vec![(0.0, Easing::QuadOut)];
+            if angular {
+                assert!(motion.set_path_distance_map(ease, vec![(0.0, 0.0), (0.5, 0.2), (1.0, 1.0)], 120.0));
+            } else {
+                assert!(motion.set_path_timing(ease, 120.0));
+            }
+            let poses = (0..=10).map(|frame| motion.apply(&base, frame as f32).transform).collect::<Vec<_>>();
+            assert!(motion.extend_to(20, Vec2::new(200.0, 0.0), &props));
+            assert!(motion.extend_to(30, Vec2::new(300.0, 0.0), &props));
+
+            let mut reopened: MotionTween = serde_json::from_str(&serde_json::to_string(&motion).unwrap()).unwrap();
+            reopened.sanitize();
+            assert_eq!(reopened, motion);
+            reopened.stretch(31, 61);
+            for (frame, expected) in poses.iter().enumerate() {
+                let actual = reopened.apply(&base, (2 * frame) as f32).transform;
+                for (a, b) in actual.m.into_iter().zip(expected.m) {
+                    assert!((a - b).abs() < 0.002, "frame {frame}: {a} vs {b}");
+                }
+            }
+            let (moved, _) = reopened.move_keys(&[(Property::X, 20)], 4, 60);
+            assert_eq!(moved, 4);
+            let midpoint = reopened.apply(&base, 12.0).transform;
+            assert!(midpoint.translation().distance(poses[5].translation()) < 0.002);
+            let extension = reopened.apply(&base, 32.0).transform;
+            assert!(extension.translation().distance(Vec2::new(150.0, 0.0)) < 0.002);
+            for (a, b) in extension.m[..4].iter().zip(&poses[10].m[..4]) {
+                assert!((a - b).abs() < 0.002, "the explicit turn holds after the old end");
+            }
+        }
+    }
+
+    #[test]
     fn loading_drops_pins_that_cannot_hold() {
         let (mut m, _) = along_s(Easing::Linear);
         m.pins = vec![Pin { frame: 5, anchor: 9 }, Pin { frame: 3, anchor: 1 }, Pin { frame: 3, anchor: 1 }, Pin { frame: 25, anchor: 1 }, Pin { frame: 0, anchor: 1 }];
@@ -1802,4 +2591,310 @@ mod tests {
         m.sanitize();
         assert!(m.pins.is_empty());
     }
+
+    /// A movie clip instance with `filters`, at (x, 0).
+    fn clip(x: f32, filters: Vec<crate::Filter>) -> Element {
+        Element {
+            kind: ElementKind::Symbol { symbol: crate::SymbolId(1), loop_mode: Default::default(), first_frame: 0, blend: Default::default(), filters: filters.into_iter().map(crate::FilterEntry::from).collect(), events: Vec::new(), pivot: None },
+            ..el(1, x, 0.0)
+        }
+    }
+
+    fn blur_x(e: &Element, slot: usize) -> Option<f32> {
+        e.kind.filters()?.get(slot).and_then(|f| f.filter.param(FilterParam::BlurX))
+    }
+
+    /// ADR 0099: a filter's colour tweens channel by channel, in the units and the space of the
+    /// colour effect's tint (straight sRGB, 0–255; alpha in percent), each on its own curve.
+    #[test]
+    fn a_filter_colour_tweens_channel_by_channel() {
+        use crate::{Channel, FilterColor};
+        let glow = crate::Filter::Glow { blur_x: 5.0, blur_y: 5.0, strength: 1.0, quality: 1, color: Rgba::new(1.0, 0.0, 0.0, 1.0), inner: false, knockout: false };
+        let base = clip(0.0, vec![glow]);
+        let ch = |c: Channel| fp(0, FilterParam::Color(FilterColor::Color, c));
+        let colour = |e: &Element| e.kind.filters().and_then(|f| f.first()).and_then(|f| f.filter.color(FilterColor::Color)).unwrap();
+        // The object's own colour, in the Motion Editor's units.
+        assert_eq!([Channel::Red, Channel::Green, Channel::Blue, Channel::Alpha].map(|c| own_value(&base, ch(c))), [Some(255.0), Some(0.0), Some(0.0), Some(100.0)]);
+        // Red to blue, half transparent, over ten frames.
+        let mut m = MotionTween::new(ElementId(1));
+        for (c, to, own) in [(Channel::Red, 0.0, 255.0), (Channel::Blue, 255.0, 0.0), (Channel::Alpha, 50.0, 100.0)] {
+            m.set_key(ch(c), 10, to, own);
+        }
+        assert_eq!(colour(&m.apply(&base, 0.0)), Rgba::new(1.0, 0.0, 0.0, 1.0));
+        // The midpoint: each channel half way, exactly what a tint's tween gives.
+        let mid = colour(&m.apply(&base, 5.0));
+        assert_eq!(mid, Rgba::new(0.5, 0.0, 0.5, 0.75));
+        assert_eq!(mid, Rgba::new(1.0, 0.0, 0.0, 1.0).lerp(Rgba::new(0.0, 0.0, 1.0, 0.5), 0.5), "the same as the colour's own lerp");
+        assert_eq!(colour(&m.apply(&base, 10.0)), Rgba::new(0.0, 0.0, 1.0, 0.5));
+        // Green has no track: the object's own, bit for bit. Each channel eases on its own.
+        if let Some(k) = m.track_mut(ch(Channel::Blue)).and_then(|t| t.keys.first_mut()) {
+            k.ease = Easing::QuadIn;
+        }
+        let eased = colour(&m.apply(&base, 5.0));
+        assert_eq!((eased.r, eased.g, eased.b), (0.5, 0.0, 0.25));
+        // A bevel's two colours and a ramp's stops are addressed the same way; a stop the ramp
+        // doesn't have does nothing.
+        let bevel = crate::Filter::new("bevel").unwrap();
+        assert_eq!(bevel.colors(), [FilterColor::Shadow, FilterColor::Highlight]);
+        let ramp = crate::Filter::new("gradient_bevel").unwrap();
+        assert_eq!(ramp.colors(), [FilterColor::Stop(0), FilterColor::Stop(1), FilterColor::Stop(2)]);
+        let base = clip(0.0, vec![bevel, ramp.clone()]);
+        let mut m = MotionTween::new(ElementId(1));
+        m.set_key(fp(0, FilterParam::Color(FilterColor::Highlight, Channel::Blue)), 4, 0.0, 255.0);
+        m.set_key(fp(1, FilterParam::Color(FilterColor::Stop(2), Channel::Red)), 4, 255.0, 0.0);
+        m.set_key(fp(1, FilterParam::Color(FilterColor::Stop(9), Channel::Red)), 4, 255.0, 0.0);
+        let at = m.apply(&base, 2.0);
+        let f = at.kind.filters().unwrap();
+        assert_eq!(f[0].filter.color(FilterColor::Highlight), Some(Rgba::new(1.0, 1.0, 0.5, 1.0)));
+        assert_eq!(f[0].filter.color(FilterColor::Shadow), Some(Rgba::BLACK), "the shadow keeps its own");
+        assert_eq!(f[1].filter.color(FilterColor::Stop(2)), Some(Rgba::new(0.5, 0.0, 0.0, 1.0)));
+        assert_eq!(f[1].filter.color(FilterColor::Stop(9)), None);
+        assert_eq!(own_value(&base, fp(1, FilterParam::Color(FilterColor::Stop(9), Channel::Red))), None);
+        assert_eq!(own_value(&base, fp(0, FilterParam::Color(FilterColor::Color, Channel::Red))), None, "a bevel has no single colour");
+    }
+
+    /// ADR 0099: quality and the switches are stepped: a key holds until the next key's frame,
+    /// where the value is exactly that key's; nothing in between, whatever the ease.
+    #[test]
+    fn switches_and_quality_hold_their_keys() {
+        let shadow = crate::Filter::new("drop_shadow").unwrap();
+        let base = clip(0.0, vec![shadow]);
+        let (knock, quality, hide) = (fp(0, FilterParam::Knockout), fp(0, FilterParam::Quality), fp(0, FilterParam::HideObject));
+        assert!(knock.is_stepped() && quality.is_stepped() && !fp(0, FilterParam::BlurX).is_stepped() && !Property::X.is_stepped());
+        let mut m = MotionTween::new(ElementId(1));
+        m.set_key(knock, 6, 1.0, 0.0);
+        m.set_key(quality, 4, 3.0, 1.0);
+        m.set_key(quality, 8, 2.2, 1.0);
+        // An ease on a stepped track changes nothing.
+        for t in &mut m.tracks {
+            for k in &mut t.keys {
+                k.ease = Easing::QuadIn;
+            }
+        }
+        let at = |f: f32| {
+            let e = m.apply(&base, f);
+            let f = e.kind.filters().unwrap()[0].filter.clone();
+            (f.param(FilterParam::Knockout).unwrap(), f.param(FilterParam::Quality).unwrap())
+        };
+        assert_eq!(at(0.0), (0.0, 1.0));
+        assert_eq!(at(3.0), (0.0, 1.0), "held: no travel toward the next key");
+        assert_eq!(at(3.99), (0.0, 1.0));
+        assert_eq!(at(4.0), (0.0, 3.0), "exact at the key's frame");
+        assert_eq!(at(5.9), (0.0, 3.0));
+        assert_eq!(at(6.0), (1.0, 3.0));
+        assert_eq!(at(8.0), (1.0, 2.0), "a key's value is a whole number");
+        assert_eq!(at(20.0), (1.0, 2.0));
+        assert_eq!(m.track(quality).unwrap().keys.iter().map(|k| k.value).collect::<Vec<_>>(), [1.0, 3.0, 2.0]);
+        // The filter itself holds the switch and the quality, not numbers.
+        let e = m.apply(&base, 7.0);
+        assert!(matches!(e.kind.filters().unwrap()[0].filter, crate::Filter::DropShadow { knockout: true, quality: 3, hide_object: false, .. }));
+        // Splitting the span keeps every frame: the second half starts with what held there.
+        let tail = m.split_at(&Props::of(&base), 5).unwrap();
+        assert_eq!(tail.track(quality).unwrap().keys.iter().map(|k| (k.frame, k.value)).collect::<Vec<_>>(), [(0, 3.0), (3, 2.0)]);
+        assert_eq!(tail.track(knock).unwrap().keys.iter().map(|k| (k.frame, k.value)).collect::<Vec<_>>(), [(0, 0.0), (1, 1.0)]);
+        // A kind without the switch takes no key value from it (a blur has no Knockout).
+        assert_eq!(own_value(&clip(0.0, vec![crate::Filter::new("blur").unwrap()]), fp(0, FilterParam::Knockout)), None);
+        assert_eq!(own_value(&base, hide), Some(0.0));
+        // Files and repairs keep stepped values whole and in range.
+        let mut wild = m.clone();
+        if let Some(t) = wild.track_mut(quality) {
+            t.keys[1].value = 9.7;
+        }
+        assert!(!wild.is_sane());
+        wild.sanitize();
+        assert_eq!(wild.track(quality).unwrap().keys[1].value, 3.0);
+    }
+
+    /// ADR 0099: every value's name in files and commands reads back as itself, and the names
+    /// are the filter's own fields.
+    #[test]
+    fn filter_value_names_round_trip() {
+        use crate::{Channel, FilterColor};
+        let all = FilterParam::all();
+        assert_eq!(all.len(), crate::FILTER_PARAMS);
+        for (i, p) in all.iter().enumerate() {
+            assert_eq!(FilterParam::from_key(&p.key()), Some(*p), "{}", p.key());
+            assert_eq!(fp(0, *p).index(), PROPERTIES + i, "{}: tracks keep this order", p.key());
+            let r = p.range();
+            assert!(r.start() < r.end());
+        }
+        assert_eq!(fp(3, FilterParam::Color(FilterColor::Color, Channel::Red)).key(), "filter.3.color_red");
+        assert_eq!(fp(0, FilterParam::Color(FilterColor::Shadow, Channel::Alpha)).key(), "filter.0.shadow_color_alpha");
+        assert_eq!(fp(0, FilterParam::Color(FilterColor::Stop(14), Channel::Green)).key(), "filter.0.stop_14_green");
+        assert_eq!(Property::from_key("filter.2.Highlight-Color Blue"), Some(fp(2, FilterParam::Color(FilterColor::Highlight, Channel::Blue))));
+        assert_eq!(Property::from_key("filter.0.hide_object"), Some(fp(0, FilterParam::HideObject)));
+        for bad in ["filter.0.stop_15_red", "filter.0.stop_x_red", "filter.0.color", "filter.0.color_", "filter.0.colour_purple", "filter.0.stop_-1_red"] {
+            assert_eq!(Property::from_key(bad), None, "{bad}");
+        }
+        // In files they sit with the other filter tracks, apart from the twenty.
+        let mut m = MotionTween::new(ElementId(1));
+        m.set_key(fp(0, FilterParam::Color(FilterColor::Color, Channel::Red)), 4, 12.0, 255.0);
+        m.set_key(fp(0, FilterParam::Inner), 4, 1.0, 0.0);
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(v["filter_tracks"][0]["property"], "filter.0.color_red");
+        assert_eq!(v["filter_tracks"][1]["property"], "filter.0.inner");
+        assert!(v.get("tracks").is_none());
+        assert_eq!(serde_json::from_value::<MotionTween>(v).unwrap(), m);
+    }
+
+    /// ADR 0099: text takes filter tracks as a movie clip does.
+    #[test]
+    fn text_filters_tween_on_their_own_curves() {
+        let block = crate::TextBlock {
+            text: "Hi".into(),
+            font: "Test".into(),
+            size: 20.0,
+            bold: false,
+            italic: false,
+            color: Rgba::BLACK,
+            align: Default::default(),
+            letter_spacing: 0.0,
+            line_spacing: 0.0,
+            width: None,
+            outline: Arc::new(Path::rect(0.0, 0.0, 30.0, 16.0)),
+            box_width: 30.0,
+            box_height: 16.0,
+            field: None,
+            on_path: None,
+            filters: vec![crate::Filter::new("drop_shadow").unwrap().into()],
+            ..crate::TextBlock::default()
+        };
+        let text = Arc::new(block);
+        let base = Element { kind: ElementKind::Text(text.clone()), ..el(1, 0.0, 0.0) };
+        assert_eq!(filter_properties(&base).len(), 5 + 4 + 4);
+        let mut m = MotionTween::new(ElementId(1));
+        m.set_key(fp(0, FilterParam::Distance), 10, 24.0, 4.0);
+        assert_eq!(own_value(&m.apply(&base, 5.0), fp(0, FilterParam::Distance)), Some(14.0));
+        assert_eq!(text.filters[0].filter.param(FilterParam::Distance), Some(4.0), "the block the keyframe holds is untouched");
+        // Without filter tracks the block is shared, not copied.
+        let mut plain = MotionTween::new(ElementId(1));
+        plain.set_key(Property::X, 10, 50.0, 0.0);
+        let ElementKind::Text(t) = &plain.apply(&base, 5.0).kind else { panic!() };
+        assert!(Arc::ptr_eq(t, &text));
+    }
+
+    fn fp(slot: u8, param: FilterParam) -> Property {
+        Property::Filter(FilterProp { slot, param })
+    }
+
+    /// ADR 0092: a filter's number tweens like any property, eased per segment; untracked
+    /// numbers and the other filters keep the object's own.
+    #[test]
+    fn a_blur_tweens_on_its_own_curve() {
+        let blur = crate::Filter::new("blur").unwrap();
+        let shadow = crate::Filter::new("drop_shadow").unwrap();
+        let base = clip(0.0, vec![shadow.clone(), blur]);
+        let mut m = MotionTween::new(ElementId(1));
+        m.set_key(fp(1, FilterParam::BlurX), 10, 25.0, 5.0);
+        assert_eq!(m.track(fp(1, FilterParam::BlurX)).map(|t| t.keys.len()), Some(2), "the first key pins the span's start to the object's own value");
+        assert_eq!(blur_x(&m.apply(&base, 0.0), 1), Some(5.0));
+        assert_eq!(blur_x(&m.apply(&base, 4.0), 1), Some(13.0));
+        assert_eq!(blur_x(&m.apply(&base, 10.0), 1), Some(25.0));
+        assert_eq!(blur_x(&m.apply(&base, 4.0), 0), shadow.param(FilterParam::BlurX), "the shadow keeps its own blur");
+        let at4 = m.apply(&base, 4.0);
+        assert_eq!((at4.transform, at4.color), (base.transform, base.color), "a filter-only tween keeps the transform and colour bit for bit");
+        // Eased: CubicOut on 0..10.
+        if let Some(k) = m.track_mut(fp(1, FilterParam::BlurX)).and_then(|t| t.keys.first_mut()) {
+            k.ease = Easing::CubicOut;
+        }
+        let want = 5.0 + 20.0 * Easing::CubicOut.apply(0.4);
+        assert!((blur_x(&m.apply(&base, 4.0), 1).unwrap() - want).abs() < 1e-4);
+        // Strength is shown in percent; the filter holds a multiplier.
+        m.set_key(fp(0, FilterParam::Strength), 10, 300.0, 100.0);
+        let ElementKind::Symbol { filters, .. } = &m.apply(&base, 5.0).kind else { panic!() };
+        let crate::Filter::DropShadow { strength, .. } = filters[0].filter else { panic!() };
+        assert!((strength - 2.0).abs() < 1e-5, "{strength}");
+        // A track whose filter isn't there (or is another kind) does nothing, and never panics.
+        let plain = clip(0.0, vec![crate::Filter::new("adjust_color").unwrap()]);
+        assert_eq!(m.apply(&plain, 5.0).kind, plain.kind);
+        let shape = el(1, 0.0, 0.0);
+        assert_eq!(m.apply(&shape, 5.0), shape);
+        assert_eq!(own_value(&base, fp(1, FilterParam::BlurX)), Some(5.0));
+        assert_eq!(own_value(&base, fp(1, FilterParam::Angle)), None, "a blur has no angle");
+        assert_eq!(own_value(&base, fp(5, FilterParam::BlurX)), None);
+        // Every value a tween can animate: the shadow's five numbers, its colour's four
+        // channels, quality and three switches; the blur's two numbers and quality (ADR 0099).
+        assert_eq!(filter_properties(&base).len(), (5 + 4 + 4) + (2 + 1));
+    }
+
+    /// In files a filter's track sits under `filter_tracks`, addressed `filter.<slot>.<param>`,
+    /// so a build from before them still opens the file (the filters hold still there).
+    #[test]
+    fn filter_tracks_round_trip_apart_from_the_others() {
+        let mut m = MotionTween::new(ElementId(1));
+        m.set_key(Property::X, 10, 50.0, 0.0);
+        m.set_key(fp(2, FilterParam::Hue), 10, 90.0, 0.0);
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(v["tracks"].as_array().map(Vec::len), Some(1));
+        assert_eq!(v["tracks"][0]["property"], "x");
+        assert_eq!(v["filter_tracks"][0]["property"], "filter.2.hue");
+        let back: MotionTween = serde_json::from_value(v).unwrap();
+        assert_eq!(back, m);
+        // Without filter tracks the file is exactly as before.
+        let mut plain = MotionTween::new(ElementId(1));
+        plain.set_key(Property::X, 10, 50.0, 0.0);
+        assert!(serde_json::to_value(&plain).unwrap().get("filter_tracks").is_none());
+        // Keys parse and print the same; nonsense is refused.
+        for k in ["filter.0.blur_x", "filter.15.distance", "filter.3.strength"] {
+            assert_eq!(Property::from_key(k).map(Property::key).as_deref(), Some(k));
+        }
+        for k in ["filter.16.blur_x", "filter.0.sparkle", "filter.x.blur_x", "filter.", "filter.0"] {
+            assert_eq!(Property::from_key(k), None, "{k}");
+        }
+        assert!(serde_json::from_str::<MotionTween>(r#"{"target":1,"tracks":[{"property":"filter.99.blur_x","keys":[]}]}"#).is_err());
+        assert!(!fp(0, FilterParam::BlurX).is_transform() && fp(0, FilterParam::BlurX).style().is_none());
+        // Ordered after the twenty, by slot.
+        assert!(fp(0, FilterParam::Hue).index() > Property::AlphaOffset.index() && fp(1, FilterParam::BlurX).index() > fp(0, FilterParam::Hue).index());
+    }
+
+    /// Tracks follow their filter when the list is reordered, and go with it.
+    #[test]
+    fn filter_tracks_follow_their_filter() {
+        let mut m = MotionTween::new(ElementId(1));
+        m.set_key(fp(0, FilterParam::BlurX), 4, 10.0, 0.0);
+        m.set_key(fp(1, FilterParam::Strength), 4, 10.0, 0.0);
+        m.set_key(fp(2, FilterParam::Hue), 4, 10.0, 0.0);
+        // 0 → 2, 1 gone, 2 → 0.
+        m.remap_filters(&[Some(2), None, Some(0)]);
+        let props: Vec<Property> = m.tracks.iter().map(|t| t.property).collect();
+        assert_eq!(props, vec![fp(0, FilterParam::Hue), fp(2, FilterParam::BlurX)]);
+        assert!(m.is_sane());
+    }
+
+    /// Retiming and splitting treat filter keys as any other.
+    #[test]
+    fn filter_keys_retime_split_and_join() {
+        let base = clip(0.0, vec![crate::Filter::new("blur").unwrap()]);
+        let mut m = MotionTween::new(ElementId(1));
+        m.set_key(fp(0, FilterParam::BlurX), 10, 45.0, 5.0);
+        m.set_key(Property::X, 20, 100.0, 0.0);
+        let (by, now) = m.move_keys(&[(fp(0, FilterParam::BlurX), 10)], 4, 20);
+        assert_eq!((by, now), (4, vec![(fp(0, FilterParam::BlurX), 14)]));
+        let mut s = m.clone();
+        s.stretch(21, 41);
+        assert_eq!(s.track(fp(0, FilterParam::BlurX)).map(|t| t.keys.iter().map(|k| k.frame).collect::<Vec<_>>()), Some(vec![0, 28]));
+        // Split, then join: the same motion on every frame.
+        let props = Props::of(&base);
+        let tail = m.split_at(&props, 7).unwrap();
+        let tail_base = m.apply(&base, 7.0);
+        let j = m.join(&base, 7, &tail, &tail_base).expect("joins");
+        for f in 0..=20 {
+            assert_eq!(blur_x(&j.apply(&base, f as f32), 0), blur_x(&m.apply(&base, f as f32), 0), "frame {f}");
+        }
+        // Two tweens joined anew (not one split): each frame keeps its blur.
+        let mut a = MotionTween::new(ElementId(1));
+        a.set_key(fp(0, FilterParam::BlurX), 9, 30.0, 5.0);
+        let b_base = clip(0.0, vec![crate::Filter::Blur { blur_x: 2.0, blur_y: 5.0, quality: 1 }]);
+        let b = MotionTween::new(ElementId(1));
+        let j = a.join(&base, 10, &b, &b_base).expect("joins");
+        for f in 0..10 {
+            assert!((blur_x(&j.apply(&base, f as f32), 0).unwrap() - blur_x(&a.apply(&base, f as f32), 0).unwrap()).abs() < 1e-4, "frame {f}");
+        }
+        assert_eq!(blur_x(&j.apply(&base, 12.0), 0), Some(2.0), "the next span's own blur");
+        assert!(j.is_sane());
+    }
 }
+
+#[cfg(test)]
+#[path = "motion_reverse_tests.rs"]
+mod reverse_tests;

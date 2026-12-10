@@ -97,7 +97,7 @@ pub struct Plan {
 /// Why a file can't go there, in the interface language.
 fn refusal(kind: DropKind, start: bool) -> String {
     match kind {
-        DropKind::Unsupported => tr!("AniCraft opens .anicraft, .fla and .xfl documents, and imports SVG drawings, PNG and JPEG images, and WAV, Ogg and MP3 sounds").into(),
+        DropKind::Unsupported => tr!("AniCraft opens .anicraft, .fla and .xfl documents and Lottie animations, and imports SVG drawings, PNG, JPEG, BMP, WebP and GIF images, and WAV, Ogg and MP3 sounds").into(),
         _ if start => tr!("Open or create a document first, then drop drawings, images and sounds on its stage").into(),
         _ => tr!("Drop drawings, images and sounds on the stage or a layer's frame to place them, or on the Library to add them").into(),
     }
@@ -426,6 +426,9 @@ fn guess_name(mime: &str) -> &'static str {
         "image/svg+xml" => "drawing.svg",
         "image/png" => "image.png",
         "image/jpeg" => "image.jpg",
+        "image/bmp" | "image/x-ms-bmp" => "image.bmp",
+        "image/webp" => "image.webp",
+        "image/gif" => "image.gif",
         "audio/wav" | "audio/x-wav" | "audio/wave" => "sound.wav",
         "audio/ogg" => "sound.ogg",
         "audio/mpeg" | "audio/mp3" => "sound.mp3",
@@ -448,7 +451,7 @@ fn preview_point(app: &App, at: PreviewAt) -> Option<Pos2> {
 
 /// The drop highlight: what lands where, drawn over everything.
 fn highlight(app: &App, ctx: &egui::Context, files: &[PathBuf], p: Option<Pos2>) {
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("file_drop")));
+    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("file_drop")));
     let screen = ctx.content_rect().shrink(3.0);
     // Only the names are known while a browser drags (and sometimes not even those).
     let known: Vec<&PathBuf> = files.iter().filter(|f| !f.as_os_str().is_empty()).collect();
@@ -652,9 +655,10 @@ mod tests {
         run(&mut app, &[dir.join("notes.txt")], Spot::Stage(0.0, 0.0));
         assert!(app.s.doc == before);
         assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("notes.txt")));
-        // A document over unsaved work asks first.
+        // A document over unsaved work opens in a tab of its own (ADR 0112): nothing to ask.
         run(&mut app, &[dir.join("other.anicraft")], Spot::Stage(0.0, 0.0));
-        assert!(app.confirm.is_some());
+        assert!(app.confirm.is_none());
+        assert!(crate::tabs::infos(&app).iter().any(|t| t.dirty), "the unsaved work is still open");
     }
 
     /// Documents the system hands the running app (macOS Finder, the Dock; ADR 0062) arrive as
@@ -684,21 +688,26 @@ mod tests {
         assert_eq!(app.s.path.as_deref(), Some(walk.as_path()));
         assert!(app.start.is_none(), "the start screen gave way");
         assert!(app.status.as_ref().is_some_and(|s| s.text.contains("photo.png")), "{:?}", app.status.as_ref().map(|s| &s.text));
-        // While running, over unsaved work: it asks first, and nothing changes until it's answered.
+        // While running, over unsaved work: it opens in a tab of its own, and the work stays
+        // open in its tab (ADR 0112).
         app.run("layer.new", json!({}));
         assert!(app.s.is_dirty());
         push_request(SystemRequest::Open(vec![other.clone()]));
         frame(&mut app);
-        assert!(app.confirm.as_ref().is_some_and(|c| c.id == "file.open"), "the unsaved-changes guard asks");
-        assert_eq!(app.s.path.as_deref(), Some(walk.as_path()));
-        app.confirm = None;
+        assert!(app.confirm.is_none());
+        assert_eq!(app.s.path.as_deref(), Some(other.as_path()));
+        assert_eq!(crate::tabs::infos(&app).iter().map(|t| (t.path.clone(), t.dirty)).collect::<Vec<_>>(), [(Some(walk.clone()), true), (Some(other.clone()), false)]);
         // Only files AniCraft can't open: one clear message, nothing else.
         push_request(SystemRequest::Open(vec![dir.join("notes.txt")]));
         frame(&mut app);
         assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("notes.txt")));
         assert!(app.confirm.is_none());
-        // The Dock's Quit closes the editor's window, which the close guard intercepts.
+        // The Dock's Quit asks about unsaved work before closing the editor's window.
         push_request(SystemRequest::Quit);
+        frame(&mut app);
+        assert!(app.tabs.asking() && !app.allow_close);
+        assert_eq!(crate::tabs::asked_about(&app), ["walk.anicraft"]);
+        crate::tabs::answer(&mut app, crate::tabs::Answer::Discard);
         let out = frame(&mut app);
         let closes = out.viewport_output.get(&egui::ViewportId::ROOT).is_some_and(|v| v.commands.contains(&egui::ViewportCommand::Close));
         assert!(closes, "a quit request closes the editor's window");

@@ -31,8 +31,8 @@ pub fn transform(c: &Cubic, m: &Affine) -> Cubic {
     c.map(|p| m.apply(p))
 }
 
-/// `c` with its point at `t` moved by `d` and its ends kept: the smallest moves of the two
-/// control points that carry that point exactly, as [`Path::bend_segment`] does.
+/// `c` with its point at `t` moved by `d` and its ends kept: both control points move alike
+/// and carry that point, as [`Path::bend_segment`] does.
 pub fn bend(c: &Cubic, t: f32, d: Vec2) -> Option<Cubic> {
     let mut p = Path::new();
     p.move_to(c[0]).cubic_to(c[1], c[2], c[3]);
@@ -318,6 +318,17 @@ pub fn smooth_pair(a: &Seg, b: &Seg) -> Option<(Seg, Seg)> {
     let hb = at + dir * (at.distance(b.c[3]) / 3.0);
     let (na, nb) = (Seg { c: [at, ha, a.c[2], a.c[3]], line: false }, Seg { c: [at, hb, b.c[2], b.c[3]], line: false });
     (na.c.iter().chain(&nb.c).all(|p| p.is_finite())).then_some((na, nb))
+}
+
+/// `e` (leaving an anchor) with its handle at the anchor set to `handle` (stage-space position).
+/// Straight lines keep their far end as a corner. `None` when non-finite.
+pub fn with_handle(e: &Seg, handle: Vec2) -> Option<Seg> {
+    if !handle.is_finite() {
+        return None;
+    }
+    let far_h = if e.line { e.c[3] } else { e.c[2] };
+    let out = Seg { c: [e.c[0], handle, far_h, e.c[3]], line: false };
+    out.c.iter().all(|p| p.is_finite()).then_some(out)
 }
 
 /// `e` (leaving an anchor) with its handle at the anchor drawn in onto it: a corner there. `None`

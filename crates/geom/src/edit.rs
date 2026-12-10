@@ -15,6 +15,10 @@ pub const C2: u8 = 2;
 /// Points closer than this (stage units) are the same anchor.
 const LINK_EPS: f32 = 1e-3;
 
+/// How close to an end (in the segment's parameter) a bend still carries the grabbed point
+/// exactly: nearer than this, both handles would have to move more than 4.5 times the drag.
+pub const BEND_END: f32 = 0.08;
+
 impl Path {
     /// The point at `(cmd, slot)`.
     pub fn point(&self, cmd: usize, slot: u8) -> Option<Vec2> {
@@ -297,6 +301,60 @@ impl Path {
         true
     }
 
+    /// Writes the implicit closing edge of the subpath containing `cmd` as an explicit line,
+    /// without shifting `cmd`.
+    fn close_subpath_explicitly(&mut self, cmd: usize) {
+        let Some(m) = self.subpath_start(cmd) else { return };
+        let Some(PathCmd::MoveTo(start)) = self.cmds.get(m).copied() else { return };
+        let Some(end) = (cmd + 1..self.cmds.len()).find(|&j| !self.is_segment(j)) else { return };
+        if !matches!(self.cmds.get(end), Some(PathCmd::Close)) {
+            return;
+        }
+        let cur = end.checked_sub(1).and_then(|l| self.point(l, ANCHOR)).unwrap_or(start);
+        if cur.distance(start) > LINK_EPS {
+            self.cmds.insert(end, PathCmd::LineTo(start));
+        }
+    }
+
+    /// Turns a line or quadratic segment into a cubic before setting one of its handles: a
+    /// straight line keeps its far end as a corner (control point on the far anchor), and a
+    /// quadratic keeps its curve.
+    fn promote_for_handle(&mut self, cmd: usize, outgoing: bool) {
+        let Some(s) = self.segment_start(cmd) else { return };
+        let Some(c) = self.cmds.get_mut(cmd) else { return };
+        *c = match *c {
+            PathCmd::LineTo(p) => if outgoing { PathCmd::CubicTo(s, p, p) } else { PathCmd::CubicTo(s, s, p) },
+            PathCmd::QuadTo(q, p) => PathCmd::CubicTo(s + (q - s) * (2.0 / 3.0), p + (q - p) * (2.0 / 3.0), p),
+            other => other,
+        };
+    }
+
+    /// Sets mirrored handles at anchor `cmd` from `handle` (the vector from the anchor to the
+    /// handle on the outgoing side): the outgoing segment's `C1` goes to `anchor + handle`, the
+    /// incoming segment's `C2` to `anchor - handle`. Straight segments adjacent to the anchor
+    /// become cubics keeping their far end a corner; quadratics are raised to cubics first.
+    /// Zero or non-finite `handle` makes no change.
+    pub fn set_smooth_handles(&mut self, cmd: usize, handle: Vec2) -> bool {
+        if !handle.is_finite() || handle == Vec2::ZERO {
+            return false;
+        }
+        let Some(a) = self.point(cmd, ANCHOR) else { return false };
+        self.close_subpath_explicitly(cmd);
+        let (i, o) = self.anchor_segments(cmd);
+        if i.is_none() && o.is_none() {
+            return false;
+        }
+        if let Some(i) = i {
+            self.promote_for_handle(i, false);
+            self.set_point(i, C2, a - handle);
+        }
+        if let Some(o) = o {
+            self.promote_for_handle(o, true);
+            self.set_point(o, C1, a + handle);
+        }
+        true
+    }
+
     /// Converts segment `cmd` to an equivalent cubic (no-op for cubics and non-segments).
     pub fn to_cubic(&mut self, cmd: usize) {
         let Some(s) = self.segment_start(cmd) else { return };
@@ -324,20 +382,21 @@ impl Path {
     }
 
     /// Bends segment `cmd` so its point at `t` moves by `d` while its ends stay put: dragging a
-    /// curve, as the Selection tool does. The segment becomes a cubic and its two control
-    /// points take the smallest moves that carry that point exactly (the least-squares
-    /// solution of `b₁·o₁ + b₂·o₂ = d` with the Bernstein weights `b₁ = 3(1−t)²t`,
-    /// `b₂ = 3(1−t)t²`). `t` is kept off the very ends, where no handle move could reach.
+    /// curve, as the Selection tool does. The segment becomes a cubic and both control points
+    /// move by the same amount, `d / (3t(1−t))`, which carries that point exactly. So a straight
+    /// edge bends into one even arc between its ends wherever it is grabbed, as in Animate
+    /// (#186); giving each handle its own least move bulged the edge beside the grab instead.
+    /// Near an end no handle move could carry the point without flinging the middle away, so
+    /// there the bend is as for a grab [`BEND_END`] along and the point follows part of the way.
     pub fn bend_segment(&mut self, cmd: usize, t: f32, d: Vec2) -> bool {
         if !t.is_finite() || !d.is_finite() || self.segment_start(cmd).is_none() {
             return false;
         }
         self.to_cubic(cmd);
-        let t = t.clamp(0.02, 0.98);
-        let (b1, b2) = (3.0 * (1.0 - t) * (1.0 - t) * t, 3.0 * (1.0 - t) * t * t);
-        let norm = b1 * b1 + b2 * b2;
+        let t = t.clamp(BEND_END, 1.0 - BEND_END);
+        let o = d * (1.0 / (3.0 * t * (1.0 - t)));
         let (Some(c1), Some(c2)) = (self.point(cmd, C1), self.point(cmd, C2)) else { return false };
-        self.set_point(cmd, C1, c1 + d * (b1 / norm)) && self.set_point(cmd, C2, c2 + d * (b2 / norm))
+        self.set_point(cmd, C1, c1 + o) && self.set_point(cmd, C2, c2 + o)
     }
 
     /// The segment nearest to `p` (in the space `m` maps to): `(cmd, t, distance)`.
@@ -522,6 +581,20 @@ mod tests {
             assert_eq!(p.point(0, ANCHOR), Some(Vec2::new(0.0, 0.0)));
             assert_eq!(p.point(1, ANCHOR), Some(Vec2::new(40.0, 0.0)));
         }
+        // Grabbed off-centre, a straight edge still bends into an even arc: its two handles
+        // move alike, so the bulge is in the middle, not beside the grab (#186).
+        let mut p = Path::new();
+        p.move_to(Vec2::new(0.0, 0.0)).line_to(Vec2::new(90.0, 0.0));
+        assert!(p.bend_segment(1, 0.2, Vec2::new(0.0, 12.0)));
+        let (c1, c2) = (p.point(1, C1).unwrap(), p.point(1, C2).unwrap());
+        assert!((c1.y - c2.y).abs() < 1e-3 && c1.y > 12.0, "both handles moved alike: {c1:?} {c2:?}");
+        let (a, b) = (p.segment_point(1, 0.25).unwrap(), p.segment_point(1, 0.75).unwrap());
+        assert!((a.y - b.y).abs() < 1e-3 && (a.x + b.x - 90.0).abs() < 1e-3, "the arc is the same on both sides: {a:?} {b:?}");
+        // Right at an end the handles stay within reach.
+        let mut p = Path::new();
+        p.move_to(Vec2::new(0.0, 0.0)).line_to(Vec2::new(90.0, 0.0));
+        assert!(p.bend_segment(1, 0.001, Vec2::new(0.0, 10.0)));
+        assert!(p.point(1, C1).unwrap().y < 46.0);
         // A line bends into a curve.
         let mut p = cubic_path();
         assert!(p.bend_segment(2, 0.5, Vec2::new(10.0, 0.0)));
@@ -677,6 +750,26 @@ mod tests {
         assert!((i - a).dot(o - a) < 0.0, "on opposite sides");
         assert!(p.make_corner(1));
         assert_eq!(p.point(1, C2), Some(a));
+    }
+
+    #[test]
+    fn set_smooth_handles_on_segment_after_close_does_not_shift_command() {
+        // Segment after an earlier Close: closing the earlier subpath would shift cmd 3 to 4.
+        let mut p = Path::new();
+        p.move_to(Vec2::new(0.0, 0.0)).line_to(Vec2::new(100.0, 0.0)).close().line_to(Vec2::new(100.0, 100.0));
+        let h = Vec2::new(15.0, 5.0);
+        assert!(p.set_smooth_handles(3, h));
+        assert_eq!(p.point(3, ANCHOR), Some(Vec2::new(100.0, 100.0)), "cmd 3 must not shift");
+        assert_eq!(p.segment_start(3), Some(Vec2::new(0.0, 0.0)));
+        assert_eq!(p.point(3, C2), Some(Vec2::new(100.0, 100.0) - h));
+        // When followed by its own Close, the closing edge after cmd is made explicit without shifting cmd.
+        let mut q = Path::new();
+        q.move_to(Vec2::new(0.0, 0.0)).line_to(Vec2::new(100.0, 0.0)).close().line_to(Vec2::new(100.0, 100.0)).close();
+        assert!(q.set_smooth_handles(3, h));
+        let a = Vec2::new(100.0, 100.0);
+        assert_eq!(q.point(3, ANCHOR), Some(a));
+        assert_eq!(q.point(3, C2), Some(a - h));
+        assert_eq!(q.point(4, C1), Some(a + h));
     }
 
     #[test]

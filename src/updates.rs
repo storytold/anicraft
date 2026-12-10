@@ -9,6 +9,11 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A pinned, nightly, or unknown launcher choice must never be replaced by a stable update.
 fn stable_choice() -> Result<(), String> {
+    // The Nightly build's version is the Launcher's alone (`docs/nightly-release-preparation.md`),
+    // so its own updates are off whatever the pins say: it never reads the shared pins store.
+    if !crate::platform::stable_services_allowed() {
+        return Err(tr!("AniCraft Nightly is updated by ArtCraft Launcher. Change its version there.").into());
+    }
     if Pins::load_default().choice(APP.id) == Choice::Stable {
         Ok(())
     } else {
@@ -18,19 +23,21 @@ fn stable_choice() -> Result<(), String> {
 
 /// Whether an update may close the editor without losing pending document work.
 pub(crate) fn safe_to_install(app: &crate::app::App) -> bool {
-    !app.s.is_dirty()
+    !crate::tabs::any_dirty(app)
         && !app.s.in_gesture()
         && !app.playing
         && app.text_edit.is_none()
         && app.pen.is_none()
         && app.pencil.is_empty()
         && app.brush_samples.is_empty()
+        && app.ink.is_empty()
         && app.raw_touched.is_empty()
         && app.drag == crate::app::Drag::None
         && app.motion_drag.is_none()
         && app.tl_drag == crate::timeline::TlDrag::None
         && app.me_drag.is_none()
         && app.plugin_dialog.is_none()
+        && app.audio_keys.is_none()
         && app.envelope.is_none()
 }
 
@@ -66,7 +73,7 @@ impl Updates {
         self.check_using(ctx, || {
             let result = stable_choice()
                 .and_then(|()| Http::new(concat!("AniCraft/", env!("CARGO_PKG_VERSION"))))
-                .and_then(|http| craft_update::check_for_update(&APP, &http, VERSION));
+                .and_then(|http| craft_update::check_for_update(&APP, &http, VERSION).map_err(|e| e.to_string()));
             let installable = result
                 .as_ref()
                 .ok()
@@ -186,7 +193,7 @@ impl Updates {
             let mut open = true;
             let mut install = false;
             let mut again = false;
-            egui::Window::new(tr!("Check for Updates"))
+            crate::windows::new(ctx, tr!("Check for Updates"))
                 .open(&mut open)
                 .collapsible(false)
                 .resizable(false)
@@ -412,23 +419,35 @@ mod tests {
         updates.apply_outcome(None);
     }
     #[test]
+    fn unsaved_inactive_documents_prevent_installation() {
+        let ctx = egui::Context::default();
+        let session = anicraft_engine::Session::new(anicraft_engine::doc::sample::demo());
+        let mut app = crate::app::App::with_context(&ctx, session, Some(std::path::PathBuf::from("unused.png")));
+        assert!(safe_to_install(&app));
+
+        assert!(app.run("draw.rect", serde_json::json!({"x": 0, "y": 0, "w": 10, "h": 10})).is_some());
+        assert!(app.perform("file.new", serde_json::json!({})).is_some());
+
+        assert_eq!(app.tabs.len(), 2);
+        assert!(!app.s.is_dirty(), "the active document is clean");
+        assert!(!safe_to_install(&app), "the inactive document has unsaved changes");
+    }
+
+    #[test]
     fn uncommitted_stage_text_and_pen_paths_prevent_installation() {
         let ctx = egui::Context::default();
         let session = anicraft_engine::Session::new(anicraft_engine::doc::sample::demo());
         let mut app = crate::app::App::with_context(&ctx, session, Some(std::path::PathBuf::from("unused.png")));
         assert!(!app.s.is_dirty());
         assert!(safe_to_install(&app));
-        app.text_edit = Some(crate::app::TextEditing {
-            at: egui::Pos2::ZERO,
-            element: None,
-            text: "Uncommitted stage text".into(),
-            original: String::new(),
-            focus: false,
-        });
+        let mut te = crate::app::TextEditing::new(egui::Pos2::ZERO, None, None, &app.s.text_style);
+        te.text = "Uncommitted stage text".into();
+        te.focus = false;
+        app.text_edit = Some(te);
         assert!(!app.s.is_dirty(), "the edit has not reached Session yet");
         assert!(!safe_to_install(&app), "restarting would discard the text buffer");
         app.text_edit = None;
-        app.pen = Some(crate::pathtools::PenPath { knots: vec![[anicraft_engine::geom::Vec2::ZERO; 3]], dragging: false });
+        app.pen = Some(crate::pathtools::PenPath { knots: vec![[anicraft_engine::geom::Vec2::ZERO; 3]], ..Default::default() });
         assert!(!app.s.is_dirty());
         assert!(!safe_to_install(&app), "an unfinished Pen path is also pending work");
         app.pen = None;

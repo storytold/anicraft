@@ -5,7 +5,10 @@
 // input text fields through real form elements laid over the canvas. Drawing follows the
 // CPU renderer (crates/render, the oracle): fills by their rule, round-joined strokes of the
 // stage-space width, colour effects baked into colours, a symbol that fades or blends as one
-// drawn on its own layer first, and masks as the union of their fills.
+// drawn on its own layer first, and masks as the union of their fills. A symbol with filters
+// draws on a layer that reaches past the canvas by as far as its filters spread, and filters.js
+// runs them over its pixels as the renderer does (ADR 0072); Subtract and Invert, which canvas
+// 2D lacks, are composited per pixel there too.
 (function () {
   "use strict";
   const data = document.getElementById("anicraft-movie");
@@ -74,40 +77,148 @@
     if (canvas.width !== bw || canvas.height !== bh) {
       canvas.width = bw;
       canvas.height = bh;
-      pool.length = 0;
+      pool.clear();
+      filtered.clear();
+      keptPixels = 0;
     }
     scale = bw / W;
     draw();
   }
 
   // ----- drawing ----------------------------------------------------------------------------------
-  // Offscreen layers for groups and clips, reused frame to frame.
-  const pool = [];
-  function layer() {
-    const c = pool.pop() || document.createElement("canvas");
-    if (c.width !== canvas.width || c.height !== canvas.height) {
-      c.width = canvas.width;
-      c.height = canvas.height;
+  // Offscreen layers for groups and clips, reused frame to frame, by size and by whether their
+  // pixels are read back (filters, per-pixel blending: kept in memory, where reading is fast).
+  // A layer is a canvas and where its top left is on the stage canvas (`x0`, `y0`, in device
+  // pixels); the stage canvas is the layer at (0, 0).
+  const pool = new Map();
+  function layer(x0, y0, w, h, read) {
+    const key = w + "x" + h + (read ? "r" : "");
+    const free = pool.get(key);
+    let c = free && free.pop();
+    if (!c) {
+      c = document.createElement("canvas");
+      c.width = w;
+      c.height = h;
     }
-    const g = c.getContext("2d");
+    const g = c.getContext("2d", read ? { willReadFrequently: true } : undefined);
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.globalAlpha = 1;
     g.globalCompositeOperation = "source-over";
-    g.clearRect(0, 0, c.width, c.height);
-    return { canvas: c, ctx: g };
+    g.clearRect(0, 0, w, h);
+    return { canvas: c, ctx: g, x0: x0, y0: y0, w: w, h: h, key: key };
+  }
+  // A layer the size and place of `l`.
+  function like(l, read) {
+    return layer(l.x0, l.y0, l.w, l.h, read);
   }
   function release(l) {
-    pool.push(l.canvas);
+    let free = pool.get(l.key);
+    if (!free) pool.set(l.key, (free = []));
+    if (free.length < 8) free.push(l.canvas);
   }
-  // Canvas compositing for each blend mode; Subtract and Invert have none and draw normally.
-  const BLEND = { normal: "source-over", layer: "source-over", multiply: "multiply", screen: "screen", overlay: "overlay", darken: "darken", lighten: "lighten", hardlight: "hard-light", add: "lighter", difference: "difference", alpha: "destination-in", erase: "destination-out", subtract: "source-over", invert: "source-over" };
+  // Canvas compositing for each blend mode; Subtract and Invert are composited per pixel.
+  const BLEND = { normal: "source-over", layer: "source-over", multiply: "multiply", screen: "screen", overlay: "overlay", darken: "darken", lighten: "lighten", hardlight: "hard-light", add: "lighter", difference: "difference", alpha: "destination-in", erase: "destination-out" };
+  const PER_PIXEL = { subtract: true, invert: true };
+  // Largest layer a filtered group draws on (pixels): the renderer's limit, which every browser
+  // allows a canvas.
+  const MAX_FILTER_PIXELS = 4096 * 4096;
+  // How far past a `w × h` layer a filtered one may reach and stay within that (lib.rs
+  // `filter_setup`); a filter reaching further is cut there, off the stage.
+  function room(w, h) {
+    const s = w + h;
+    return Math.max(Math.floor((Math.sqrt(Math.max(s * s - 4 * (w * h - MAX_FILTER_PIXELS), 0)) - s) / 4), 0);
+  }
+  // Filtered groups' pixels by what was drawn in them (and the view), so a group that doesn't
+  // change between frames is filtered once. Least recently used goes first.
+  const filtered = new Map();
+  const MAX_FILTERED = 64;
+  // At most this many pixels kept (about 128 MB).
+  const MAX_KEPT_PIXELS = 32 << 20;
+  let keptPixels = 0;
+
+  // `src` (a canvas `w × h` whose top left is at `x0`, `y0`; `srcCtx` its context when its pixels
+  // can be read) onto layer `dst` at `alpha` in blend `mode`.
+  function composite(dst, src, srcCtx, x0, y0, w, h, alpha, mode) {
+    const g = dst.ctx;
+    const dx = x0 - dst.x0, dy = y0 - dst.y0;
+    alpha = Math.min(Math.max(alpha, 0), 1);
+    if (PER_PIXEL[mode] && srcCtx && alpha > 0) {
+      // Only where the group drew, within the layer below.
+      const ax = Math.max(dx, 0), ay = Math.max(dy, 0);
+      const bx = Math.min(dx + w, dst.w), by = Math.min(dy + h, dst.h);
+      if (bx <= ax || by <= ay) return;
+      try {
+        const s = srcCtx.getImageData(ax - dx, ay - dy, bx - ax, by - ay);
+        const r = AniCraftFilters.region(s.data, bx - ax, by - ay, 0);
+        if (!r) return;
+        const rw = r[2] - r[0], rh = r[3] - r[1];
+        const part = rw === bx - ax && rh === by - ay ? s : srcCtx.getImageData(ax - dx + r[0], ay - dy + r[1], rw, rh);
+        const d = g.getImageData(ax + r[0], ay + r[1], rw, rh);
+        AniCraftFilters.blendImage(d.data, part.data, alpha, mode);
+        g.putImageData(d, ax + r[0], ay + r[1]);
+        return;
+      } catch (e) {
+        // Pixels that can't be read draw normally.
+      }
+    }
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.globalAlpha = alpha;
+    g.globalCompositeOperation = BLEND[mode] || "source-over";
+    g.drawImage(src, dx, dy);
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = "source-over";
+  }
+
+  // A filtered group's layer `l` through its filters: a canvas cut to where its pixels can show
+  // (the artwork grown by the filters' reach) and where that is on the stage canvas, or null when
+  // nothing shows. `sig` is what was drawn on it.
+  function runFilters(l, grp, sig) {
+    const key = scale + "|" + JSON.stringify(grp.filters) + "|" + sig;
+    if (filtered.has(key)) {
+      const hit = filtered.get(key);
+      filtered.delete(key);
+      filtered.set(key, hit);
+      return hit;
+    }
+    let out = null;
+    try {
+      const px = l.ctx.getImageData(0, 0, l.w, l.h);
+      const r = AniCraftFilters.region(px.data, l.w, l.h, AniCraftFilters.reach(grp.margin, scale));
+      if (r) {
+        const w = r[2] - r[0], h = r[3] - r[1];
+        const cut = l.ctx.getImageData(r[0], r[1], w, h);
+        const buf = AniCraftFilters.premul(cut.data);
+        AniCraftFilters.apply(buf, w, h, grp.filters, scale);
+        AniCraftFilters.straight(buf, cut.data);
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const g = c.getContext("2d", { willReadFrequently: true });
+        g.putImageData(cut, 0, 0);
+        out = { canvas: c, ctx: g, x0: l.x0 + r[0], y0: l.y0 + r[1], w: w, h: h };
+      }
+    } catch (e) {
+      // Pixels that can't be read draw without their filters (not kept: the layer is reused).
+      return { canvas: l.canvas, ctx: null, x0: l.x0, y0: l.y0, w: l.w, h: l.h };
+    }
+    filtered.set(key, out);
+    keptPixels += out ? out.w * out.h : 0;
+    while (filtered.size > MAX_FILTERED || keptPixels > MAX_KEPT_PIXELS) {
+      const oldest = filtered.keys().next().value;
+      const o = filtered.get(oldest);
+      keptPixels -= o ? o.w * o.h : 0;
+      filtered.delete(oldest);
+      if (oldest === key) break;
+    }
+    return out;
+  }
 
   function paintStyle(g, f, fx) {
     const p = movie.paints[f];
     if (!p) return null;
     if (p.s) return css(AniCraft.applyEffect(fx, p.s));
     if (p.l || p.r) {
-      const gr = p.l ? g.createLinearGradient(p.l[0], p.l[1], p.l[2], p.l[3]) : g.createRadialGradient(p.r[0], p.r[1], 0, p.r[0], p.r[1], p.r[2]);
+      const gr = p.l ? g.createLinearGradient(p.l[0], p.l[1], p.l[2], p.l[3]) : g.createRadialGradient(p.f ? p.f[0] : p.r[0], p.f ? p.f[1] : p.r[1], 0, p.r[0], p.r[1], p.r[2]);
       for (const s of p.st) gr.addColorStop(s[0], css(AniCraft.applyEffect(fx, [s[1], s[2], s[3], s[4]])));
       return gr;
     }
@@ -231,15 +342,65 @@
       g.fillText(lines[i], x, y);
     }
   }
-  // One field on `g` (`set` places a context by a stage transform); input fields with an
-  // instance path go into `seen`, to get their elements.
-  function drawField(g, f, set, seen) {
+  // A style's font for the canvas.
+  function styleFont(st) {
+    const family = String(st.font || "").replace(/["\\\r\n;{}]/g, "");
+    return (st.italic ? "italic " : "") + (st.bold ? "bold " : "") + st.size + "px " + (family ? '"' + family + '", ' : "") + "sans-serif";
+  }
+  // Changed text in styles of its own (`htmlText`), or in a face whose glyphs the page carries
+  // (ADR 0107): laid out by the player's `fieldLayout`, then each stretch drawn in its colour,
+  // by its embedded outlines when it has them, else with the browser's fonts; underlines under.
+  function fieldRich(g, f, styles) {
+    const tf = f.tf;
+    const shown = tf.k === "input" && tf.ln === "password" ? Array.from(f.text, () => "*").join("") : f.text;
+    g.textBaseline = "alphabetic";
+    g.textAlign = "left";
+    const measure = (st, t) => {
+      g.font = styleFont(st);
+      if ("letterSpacing" in g) g.letterSpacing = st.ls + "px";
+      return g.measureText(t).width;
+    };
+    const lines = AniCraft.fieldLayout(tf, shown, styles, movie.fonts, measure);
+    for (const line of lines) {
+      if (line.top > tf.h) break;
+      for (const s of line.segs) {
+        const st = s.st;
+        g.fillStyle = css(AniCraft.applyEffect(f.c, [st.color[0] / 255, st.color[1] / 255, st.color[2] / 255, 1]));
+        if (s.face) {
+          const k = st.size / 1000;
+          let x = s.x;
+          for (const c of Array.from(s.text)) {
+            const glyph = s.face.g[c];
+            const p = paths[glyph[1]];
+            if (p) {
+              g.save();
+              g.translate(x, line.base);
+              g.scale(k, k);
+              g.fill(p);
+              g.restore();
+            }
+            x += glyph[0] * k + st.ls;
+          }
+        } else {
+          g.font = styleFont(st);
+          if ("letterSpacing" in g) g.letterSpacing = st.ls + "px";
+          g.fillText(s.text, s.x, line.base);
+        }
+        if (st.u) g.fillRect(s.x, line.base + st.size * 0.08, s.w, Math.max(st.size * 0.06, 1));
+      }
+    }
+    if ("letterSpacing" in g) g.letterSpacing = "0px";
+  }
+  // One field on layer `L` (`set` places a layer's context by a stage transform); input fields
+  // with an instance path go into `seen`, to get their elements.
+  function drawField(L, f, set, seen) {
+    const g = L.ctx;
     const tf = f.tf, m = f.m, box = paths[tf.r];
     if (!AniCraft.finite(m) || !box) return;
     if (tf.bg !== undefined) {
       const style = paintStyle(g, tf.bg, f.c);
       if (style) {
-        set(g, m);
+        set(L, m);
         g.fillStyle = style;
         g.fill(box);
       }
@@ -249,7 +410,7 @@
     // While its element shows an input field's text, the canvas doesn't.
     else {
       g.save();
-      set(g, m);
+      set(L, m);
       g.beginPath();
       g.rect(0, 0, tf.w, tf.h);
       g.clip();
@@ -259,12 +420,18 @@
           g.fillStyle = fieldColour(f);
           g.fill(p);
         }
-      } else fieldText(g, f);
+      } else {
+        // Styled text and embedded faces go through the layout; plain text in a browser font
+        // is drawn as it always was.
+        const styles = AniCraft.fieldStyles({ text: f.text, rich: f.rich }, tf);
+        if (f.rich !== null || (movie.fonts && styles.runs.some((r) => AniCraft.embeddedFace(movie.fonts, r.s) !== null))) fieldRich(g, f, styles);
+        else fieldText(g, f);
+      }
       g.restore();
     }
     if (tf.bd) {
       // 1 px in the field's space, mitred, like any stroke (stage width × the mean scale).
-      g.setTransform(scale, 0, 0, scale, 0, 0);
+      g.setTransform(scale, 0, 0, scale, -L.x0, -L.y0);
       g.lineWidth = AniCraft.meanScale(m);
       g.lineJoin = "miter";
       g.lineCap = "butt";
@@ -305,6 +472,8 @@
       if (v === null) return;
       if (v !== el.value) el.value = v;
       el._shown = v;
+      // The field's change event ran (ADR 0107): its traces and sounds.
+      if (player.changed) report(player.changed);
       draw();
     };
     el.addEventListener("input", (e) => {
@@ -346,6 +515,12 @@
         el.style.caretColor = colour;
         el._colour = colour;
       }
+      // A script set `maxChars`.
+      if (el._mx !== f.mx) {
+        if (f.mx > 0) el.maxLength = f.mx;
+        else el.removeAttribute("maxlength");
+        el._mx = f.mx;
+      }
       // A script set its text (setting it unchanged would move the viewer's caret).
       const v = f.text !== null ? f.text : f.tf.t;
       if (v !== el._shown && !el._composing) {
@@ -366,36 +541,49 @@
   }
 
   function draw() {
-    const stack = [{ ctx: ctx, canvas: canvas }];
+    const stack = [{ ctx: ctx, canvas: canvas, x0: 0, y0: 0, w: canvas.width, h: canvas.height }];
     const seen = new Map();
     const masks = new Map();
+    // What is drawn while a filtered group is open, as text: the key its filtered pixels are kept
+    // by (`runFilters`).
+    const trail = [];
+    let filtering = 0;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
     ctx.fillStyle = movie.stage.bg;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     const k = scale;
-    const set = (g, m) => g.setTransform(k * m[0], k * m[1], k * m[2], k * m[3], k * m[4], k * m[5]);
+    const set = (L, m) => L.ctx.setTransform(k * m[0], k * m[1], k * m[2], k * m[3], k * m[4] - L.x0, k * m[5] - L.y0);
+    const top = () => stack[stack.length - 1];
     player.evaluate({
       item: function (it) {
         const path = paths[it.p];
         if (!path || !AniCraft.finite(it.m)) return;
+        if (filtering) trail.push("i" + it.p + "," + it.m.join(",") + "," + it.f + "," + (it.s ? it.s.join(",") : "") + "," + it.c.join(",") + "," + (it.k ? JSON.stringify(it.k) : "") + "," + it.eo + "," + it.masks);
+        let L = top();
         if (it.masks !== null) {
-          // Mask artwork: its fill area only, opaque.
           const mk = masks.get(it.masks);
-          if (!mk || it.f < 0) return;
-          set(mk.ctx, it.m);
-          mk.ctx.fillStyle = "#000";
-          mk.ctx.fill(path, it.eo ? "evenodd" : "nonzero");
-          return;
+          if (!mk) return;
+          if (mk.mode) {
+            // A soft mask's artwork (ADR 0070) is drawn as it looks, on the mask's layer.
+            L = mk.l;
+          } else {
+            // Mask artwork: its fill area only, opaque.
+            if (it.f < 0) return;
+            set(mk.l, it.m);
+            mk.l.ctx.fillStyle = "#000";
+            mk.l.ctx.fill(path, it.eo ? "evenodd" : "nonzero");
+            return;
+          }
         }
-        const g = stack[stack.length - 1].ctx;
+        const g = L.ctx;
         if (it.f >= 0) {
           const style = paintStyle(g, it.f, it.c);
           if (style) {
             const bitmap = movie.paints[it.f] && movie.paints[it.f].b !== undefined;
             g.globalAlpha = bitmap && !AniCraft.recolours(it.c) ? Math.min(Math.max(it.c[3], 0), 1) : 1;
-            set(g, it.m);
+            set(L, it.m);
             g.fillStyle = style;
             // A bitmap without Allow Smoothing keeps hard pixel edges (ADR 0050).
             const hard = bitmap && movie.paints[it.f].px === true;
@@ -409,7 +597,7 @@
           const scale = AniCraft.meanScale(it.m);
           const w = it.s[4] * scale * k;
           if (w > 0 && Number.isFinite(w)) {
-            g.setTransform(k, 0, 0, k, 0, 0);
+            g.setTransform(k, 0, 0, k, -L.x0, -L.y0);
             g.lineWidth = w / k;
             // Caps, joins and dashes (stage units: local lengths × the mean scale, like the width).
             const st = it.k;
@@ -432,45 +620,80 @@
         }
       },
       field: function (f) {
-        drawField(stack[stack.length - 1].ctx, f, set, seen);
+        if (filtering) trail.push("t" + f.tf.p + "," + f.tf.r + "," + f.m.join(",") + "," + f.c.join(",") + "," + f.key + "," + JSON.stringify(f.text));
+        drawField(top(), f, set, seen);
       },
-      groupBegin: function () {
-        stack.push(layer());
+      groupBegin: function (_, grp) {
+        const P = top();
+        if (filtering) trail.push("g" + grp.alpha + "," + grp.blend + "," + grp.margin + "," + (grp.filters ? JSON.stringify(grp.filters) : ""));
+        if (grp.filters) {
+          // Room for the filters to spread past the layer below, as far as they reach.
+          const around = Math.min(AniCraftFilters.reach(grp.margin, scale), room(P.w, P.h));
+          const l = layer(P.x0 - around, P.y0 - around, P.w + 2 * around, P.h + 2 * around, true);
+          l.mark = trail.length;
+          filtering++;
+          stack.push(l);
+        } else stack.push(like(P, PER_PIXEL[grp.blend] === true));
       },
       groupEnd: function (_, grp) {
         const l = stack.pop();
-        const g = stack[stack.length - 1].ctx;
-        g.setTransform(1, 0, 0, 1, 0, 0);
-        g.globalAlpha = Math.min(Math.max(grp.alpha, 0), 1);
-        g.globalCompositeOperation = BLEND[grp.blend] || "source-over";
-        g.drawImage(l.canvas, 0, 0);
-        g.globalAlpha = 1;
-        g.globalCompositeOperation = "source-over";
+        const P = top();
+        if (grp.filters) {
+          filtering--;
+          const sig = trail.slice(l.mark).join(";");
+          if (filtering === 0) trail.length = 0;
+          else trail.push("e");
+          const out = runFilters(l, grp, sig);
+          if (out) composite(P, out.canvas, out.ctx, out.x0, out.y0, out.w, out.h, grp.alpha, grp.blend);
+        } else {
+          if (filtering) trail.push("e");
+          composite(P, l.canvas, l.ctx, l.x0, l.y0, l.w, l.h, grp.alpha, grp.blend);
+        }
         release(l);
       },
-      clipBegin: function () {
-        stack.push(layer());
+      clipBegin: function (id) {
+        if (filtering) trail.push("c" + id);
+        stack.push(like(top()));
       },
       // A clip that ends without meeting its mask shows nothing.
       clipEnd: function () {
+        if (filtering) trail.push("x");
         release(stack.pop());
       },
-      maskBegin: function (id) {
-        masks.set(id, layer());
+      // A mask's layer has the place and size of the layer it masks (a filtered group's reaches
+      // past the canvas); a luminance mask's pixels are read back.
+      maskBegin: function (id, mode) {
+        if (filtering) trail.push("m" + id + "," + mode);
+        masks.set(id, { l: like(top(), mode === 2), mode: mode });
       },
       maskEnd: function (id, open) {
-        const mk = masks.get(id);
+        if (filtering) trail.push("n" + open);
+        const entry = masks.get(id);
         masks.delete(id);
-        if (!mk) return;
+        if (!entry) return;
+        const mk = entry.l;
+        if (open && entry.mode === 2) {
+          // A luminance mask: each pixel's luminance (sRGB coefficients) times its opacity
+          // becomes its opacity.
+          mk.ctx.setTransform(1, 0, 0, 1, 0, 0);
+          const img = mk.ctx.getImageData(0, 0, mk.canvas.width, mk.canvas.height);
+          const d = img.data;
+          for (let i = 0; i < d.length; i += 4) {
+            const l = (0.2125 * d[i] + 0.7154 * d[i + 1] + 0.0721 * d[i + 2]) * (d[i + 3] / 255);
+            d[i] = 0;
+            d[i + 1] = 0;
+            d[i + 2] = 0;
+            d[i + 3] = Math.round(l);
+          }
+          mk.ctx.putImageData(img, 0, 0);
+        }
         if (open) {
           const l = stack.pop();
           l.ctx.setTransform(1, 0, 0, 1, 0, 0);
           l.ctx.globalCompositeOperation = "destination-in";
           l.ctx.drawImage(mk.canvas, 0, 0);
           l.ctx.globalCompositeOperation = "source-over";
-          const g = stack[stack.length - 1].ctx;
-          g.setTransform(1, 0, 0, 1, 0, 0);
-          g.drawImage(l.canvas, 0, 0);
+          composite(top(), l.canvas, null, l.x0, l.y0, l.w, l.h, 1, "normal");
           release(l);
         }
         release(mk);
@@ -481,9 +704,11 @@
 
   // ----- sound ------------------------------------------------------------------------------------
   // Event and Start sounds play in full from their keyframe; Stream sounds play over their
-  // keyframe's span; Stop stops the sound. Each is heard at its layers' volume, through its
-  // effect's envelope (a gain per channel, straight lines between [seconds, left, right]
-  // points). Browsers start audio only after a click or a key.
+  // keyframe's span and no longer than their repeats; Stop stops the sound. Each is heard at its
+  // layers' volume, through its effect's envelope (a gain per channel, straight lines between
+  // [seconds, left, right] points), and plays the part between its in and out points ([in, out,
+  // offset into the first play], seconds) when it has them. Browsers start audio only after a
+  // click or a key.
   let audio = null;
   const buffers = [];
   const voices = [];
@@ -504,7 +729,7 @@
   }
   function play(sounds) {
     if (!audio || audio.state !== "running") return;
-    for (const [i, sync, repeat, loop, span, gain, env] of sounds) {
+    for (const [i, sync, repeat, loop, span, gain, env, part] of sounds) {
       const b = buffers[i];
       const playing = voices.filter((v) => v.sound === i && v.end > audio.currentTime);
       if (sync === "stop") {
@@ -512,6 +737,12 @@
         continue;
       }
       if (!b || (sync === "start" && playing.length)) continue;
+      // The part it plays, inside the sound as the browser decoded it.
+      const from = part ? Math.min(Math.max(part[0], 0), b.duration) : 0;
+      const to = part ? Math.min(Math.max(part[1], from), b.duration) : b.duration;
+      const once = to - from;
+      if (!(once > 0)) continue;
+      const lead = part ? Math.min(Math.max(part[2], 0), once) : 0;
       const src = audio.createBufferSource();
       src.buffer = b;
       const t = audio.currentTime;
@@ -539,10 +770,14 @@
       volume.gain.value = gain === undefined || gain === null ? 1 : gain;
       out.connect(volume);
       volume.connect(audio.destination);
-      let end = t + b.duration * Math.max(repeat, 1);
-      if (sync === "stream") end = t + span / movie.stage.fps;
-      src.loop = loop || repeat > 1 || sync === "stream";
-      src.start(t);
+      let end = t + once * Math.max(repeat, 1) - lead;
+      if (sync === "stream") end = loop ? t + span / movie.stage.fps : Math.min(end, t + span / movie.stage.fps);
+      src.loop = loop || repeat > 1;
+      if (src.loop && part) {
+        src.loopStart = from;
+        src.loopEnd = to;
+      }
+      src.start(t, from + lead);
       if (!loop || sync === "stream") src.stop(end);
       voices.push({ sound: i, src: src, end: loop && sync !== "stream" ? Infinity : end });
     }

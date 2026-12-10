@@ -59,7 +59,7 @@ impl StageNav {
 }
 
 pub fn node_id(layer: LayerId, element: ElementId) -> Id {
-    Id::new(("stage_element", layer.0, element.0))
+    Id::unique(("stage_element", layer.0, element.0))
 }
 
 /// What a path looks like it was drawn with (English, a key): the Rectangle, Oval and PolyStar
@@ -96,7 +96,8 @@ pub fn shape_kind(p: &Path) -> &'static str {
         (3 | 4, 0, 1) if axis_aligned() => tr_noop!("Rectangle"),
         // A rounded rectangle: four sides and four corners.
         (4, 4, 1) => tr_noop!("Rectangle"),
-        (0, 4, 1) => tr_noop!("Oval"),
+        // Four arcs (an imported circle) or the Oval tool's eight (#459).
+        (0, 4 | 8, 1) => tr_noop!("Oval"),
         (n, 0, 1) if n >= 2 => tr_noop!("Polygon"),
         _ => tr_noop!("Shape"),
     }
@@ -133,6 +134,7 @@ pub fn element_name(doc: &Document, e: &Element) -> String {
         ElementKind::Text(tb) if tb.text.trim().is_empty() => tr!("Empty text").to_string(),
         ElementKind::Text(tb) => tr!("Text: {text}", text = excerpt(&tb.text, 80)),
         ElementKind::Camera => tr!("Camera").to_string(),
+        ElementKind::Group { .. } => trn!("Group of {n} item", "Group of {n} items", e.kind.group_members().len()),
     };
     let name = excerpt(&e.name, 80);
     if name.is_empty() { what } else { tr!("{name} · {what}", name = name, what = what) }
@@ -359,6 +361,7 @@ mod tests {
         assert_eq!(shape_kind(&Path::rect(0.0, 0.0, 10.0, 5.0)), "Rectangle");
         assert_eq!(shape_kind(&Path::rounded_rect(0.0, 0.0, 10.0, 5.0, 2.0)), "Rectangle");
         assert_eq!(shape_kind(&Path::ellipse(0.0, 0.0, 4.0, 3.0)), "Oval");
+        assert_eq!(shape_kind(&Path::ellipse8(0.0, 0.0, 4.0, 3.0)), "Oval");
         assert_eq!(shape_kind(&Path::star(0.0, 0.0, 10.0, 4.0, 5)), "Polygon");
         assert_eq!(shape_kind(&Path::line(V::new(0.0, 0.0), V::new(3.0, 4.0))), "Line");
         // A slanted quadrilateral is a polygon, not a rectangle.

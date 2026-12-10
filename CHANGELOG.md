@@ -3,8 +3,1613 @@
 ## Unreleased
 
 * **Fixed**: dragging a Free Transform scale handle scaled from the opposite handle instead of
-  the transformation point in the middle of the box (issue #193). It now scales about the
-  transformation point, as rotating does; hold **Alt** to keep the opposite corner or edge still.
+  the transformation point (issue #193). It now scales about the transformation point, as
+  rotating does; hold **Alt** to keep the opposite corner or edge still.
+* **Agents in the open window without the launcher.** Preferences › Agents › **Let AI agents
+  use this window** (off until you turn it on) lets agents edit the AniCraft window you have open through
+  plain `anicraft-cli mcp`, as the launcher's switch does with the suite's `AI-MCP` flag: the
+  same loopback link, token and agent folders. With the flag the launcher's switch still decides.
+  `--control` with `mcp --bridge` still works for now (deprecated). docs/mcp.md now starts with
+  how to set up the CLI, for the open window and headless.
+* **Array panel** (Window › Array): preview and commit Linear, Grid, and Radial
+  layouts, including Circle and Spiral. Property stops and easing vary transforms,
+  colour effects, and filters across instances. Spatial output can give each
+  instance a unique Symbol with its own timeline. Linear Arrays can create an
+  editable Classic Tween or Hold Keyframes. Circle and Spiral Arrays can create
+  editable Motion Tweens with independent property and path easing. Preview
+  edits have their own Undo/Redo, and each commit is one document undo step.
+* **Run-only `--theme` and `--scale` are no longer saved by unrelated preference writes** (#800).
+  Starting AniCraft with `--theme` or `--scale` now keeps your previously saved theme and
+  interface scale on disk when other settings (recent files, brushes, workspaces, rulers,
+  preferences) are saved; only choosing a theme or scale in Preferences replaces the saved value.
+* **Opening Lottie animations** (backlog P-062, ADR 0146; a user request). **File › Open…**
+  opens a Lottie `.json` or dotLottie `.lottie` file as a new, unsaved document (`file.open`):
+  layers in their order with their names and the frames they show, shapes with their fills,
+  strokes and gradients, precompositions as graphic symbols, and layers that move as motion
+  tweens that keep each key's ease and holds. What doesn't come across yet (animated paths,
+  mattes, images, text, trim paths and other modifiers, expressions) is named in the report.
+* **AI agents in the open window** (#818). With the ArtCraft Launcher's AI agents switch on, an
+  agent such as Claude edits the AniCraft window you have open, through plain
+  `anicraft-cli mcp`, with no port or token to set up; while AniCraft is closed it starts it,
+  works headless or says so (`--when-closed`). Agents open and save files only in the agent
+  folders (`Documents/ArtCraft/Agents/AniCraft` unless `agents.json` names others), which the new
+  `agent_folders` tool names. The status bar says "AI agents on". `mcp --bridge` is deprecated
+  and goes in a later release; `--headless` keeps a document of its own. Every craft-libs crate is
+  now at one revision, with egui on the storytold fork craft-libs builds on.
+
+* **Pointing at a swatch previews it** (backlog P-025, #436). While the colour picker is open,
+  the swatch under the pointer shows on the selected shapes' fills or strokes (from Properties or
+  the Colour panel) or, from the Stage swatch, on the stage, until the pointer leaves. Only the
+  stage's picture changes: the document, undo and saving never see it, and a click commits
+  through the usual command.
+
+* **Distort, the primitive tools, Advanced Smooth, and the Lasso's Polygon and Magic Wand
+  modes** (M1, ADR 0142; backlog P-020 and P-018; #555, #638, #531, #538).
+  * **Modify › Transform › Distort** puts a frame round the selected shapes and drawing
+    objects: drag a corner (Shift tapers) or a side's handle. A gradient or bitmap fill follows
+    a frame with parallel sides exactly; under any other frame it stays where it was, and the
+    status bar says so instead of approximating (`modify.distort`, `modify.distort_move`).
+  * **Rectangle Primitive and Oval Primitive** tools draw shapes whose corner radii (each its
+    own, negative turns a corner inwards), start and end angle, inner radius and Close path
+    stay editable in Properties after they are drawn, until the outline is reshaped by hand
+    (`draw.rect_primitive`, `draw.oval_primitive`, `modify.primitive`). Files from before open
+    as they did.
+  * **Advanced Smooth…** smooths only the corners below or above an angle, and **Advanced
+    Straighten…** asks for its strength (`modify.smooth {below, above}`).
+  * **The Lasso has modes** in its options: **Polygon** (click corners; double-click, Enter or
+    the first corner closes) and **Magic Wand**, which selects the joined area of near colour
+    in a broken-apart bitmap, with Threshold and Smoothing (`raw.select_wand`). The wand is
+    bounded: bitmaps up to 4096 × 4096, and an edge too ragged is evened out and said so, or
+    refused.
+  * **A lasso that can't cut a shape says so**: when a shape is too complex to cut along the
+    loop and is selected whole, the status bar and the command's result (`whole`) report it.
+  * The icons of the Polygon and Magic Wand modes and the polygon's keys are by DadStay, from
+    outside PR #619.
+* **Timeline and symbol commands, and a sound's in and out points** (M2, ADR 0140; backlog
+  P-021 and P-022; #527, #517, #502). The commands and the sound fields were first attempted by
+  DadStay in #619.
+  * **Reverse Frames** (Modify › Timeline, and the frames' menu) plays the chosen frames
+    backwards, frame for frame. Tweens run the other way with their eases played backwards,
+    motion tweens are reversed inside their spans (curves, path, pinned anchors), and a long
+    last hold stays at the end unless all of it is selected (`timeline.reverse_frames`).
+  * **Convert to Frame-by-Frame Animation** turns classic, shape and motion tweens into
+    keyframes that hold what each frame showed (`timeline.convert_to_frame_by_frame`, `every`
+    for twos and threes).
+  * **Distribute to Keyframes** gives each selected object a keyframe of its own and never
+    overwrites a later one (`modify.distribute_to_keyframes`).
+  * **Break Apart Symbol to Layers** puts a symbol's layers, with their keyframes and tweens,
+    in a folder above the instance's layer, and **Convert Layers to Symbol** is the way back
+    (`modify.break_apart_to_layers`, `modify.layers_to_symbol`).
+  * **A sound's in and out points**: two handles in Edit Envelope, and `in_sec` and `out_sec`
+    on `sound.set` and `sound.place`. The WAV and video exports, the HTML page, playback and
+    Test Movie play the part between them, and Convert Audio to Keyframes and Auto Lip-Sync
+    read it.
+  * **Split Audio** cuts a Stream sound at the playhead into two keyframes that sound as the
+    one did; a sound that repeats or loops goes on repeating, and a fade is divided between
+    the halves (`sound.split`).
+  * Animate files' sound in and out points are read (XFL and the legacy format) instead of
+    reported.
+  * On the HTML page a Stream sound that doesn't loop now stops after its repeats, as it does
+    everywhere else, instead of looping to the end of its span.
+* **BMP, WebP and GIF bitmap import** (backlog P-037). **File › Import › Import to Stage…**
+  (`file.import`), **Import to Library…** (`file.import_to_library`), drag-and-drop (`file.drop`)
+  and the file dialogs now read `.bmp`, `.webp` and `.gif` images in addition to PNG and JPEG,
+  converting them losslessly to PNG in the document (first frame only for animated GIF and WebP;
+  **Import Video…** still imports an animated GIF's frames through ffmpeg).
+* **Curves on either side of a crossing line stay independent** (#749): dragging a curve handle or
+  bending a curve at a junction where three or more edges meet (such as a straight line crossing a
+  curve) no longer turns the opposite curve's handle; smooth two-edge anchors still couple as before.
+* **Layer effects and the Frame Picker** (M7, ADR 0141; backlog P-026 and P-027; #464, #60,
+  #452, #656). Both follow first versions by DadStay in outside PR #619, rebuilt.
+  * **A colour effect, a blend mode and filters on a layer or on a keyframe.** Properties ›
+    **Layer effects** has the rows an instance has, for the **Whole layer** or **This
+    keyframe**. They apply to everything the layer draws, as one picture; a classic or shape
+    tween carries a keyframe's colour effect and filters to the next keyframe's. They show on
+    the stage, in Test Movie and in every export, the HTML page included (Lottie has no
+    filters and says so). `layer.set_effects`, `timeline.set_frame_effects`, `layer.effects`,
+    and the `filter.*` commands with `of: layer | frame`. Not yet: reading them from Animate
+    files (no corpus file has them).
+  * **Layer Properties for several layers.** With several layers selected the window sets
+    what you change on all of them, says "mixed" where they differ, and leaves the rest
+    (`layer.set_properties {layers}`).
+  * **The Frame Picker** (Window › Frame Picker): a graphic's frames as pictures or a list,
+    all frames or keyframes only, with labels; click one to start the selected instance on it.
+    Create keyframe, the loop mode, a size slider and a pin. The arrow keys move through the
+    frames and Enter picks. `library.symbol_frames` lists a symbol's frames a page at a time,
+    and `element.set_loop` takes `keyframe: true`.
+* **Lottie export includes placed bitmaps** (#755, reported by henok-ts): imported images and
+  other placed bitmaps become image layers with embedded PNG assets, keeping their tweens,
+  opacity and masks. Bitmap fills are still named in the export report.
+* **A first-use hint that a fill and its outline are separate pieces** (#343, backlog P-017):
+  the first time a click with the Selection tool takes one piece of merged drawing that has
+  others joined to it, the status bar says that a double-click selects them all. It is said
+  once; a preference remembers it.
+* **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
+  requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
+  Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:
+  * **A gradient edited from a script stays a gradient** (#626). `paint.set_fill` with no
+    `type` gave the fill swatch's kind to every selected shape, so adding a colour stop to a
+    selected radial fill made it a solid colour whenever the swatch was solid. Each fill now
+    keeps its own kind, and the fill swatch becomes the gradient the picker shows.
+  * **Fill alpha changes only the opacity** (#645): with several shapes selected each keeps
+    its own colour, and gradient and bitmap fills are left alone (`element.set_fill {alpha}`).
+  * **Straighten keeps a thin closed fill** instead of flattening it to a line with no area,
+    and **Optimize Curves says how many curves it removed** in the status bar (#510).
+  * **Pulling handles out of a point where more than two lines meet** says why nothing
+    happened (#615).
+  * **Save… in the Brush row** offers a name only for one of your own brushes (#632), and
+    **New Symbol** offers the symbol types in Convert to Symbol's order, starting from the
+    type you last chose (#655).
+  * **Create Motion Tween asks before it makes a symbol** (#604, ADR 0136): raw artwork, a
+    bitmap, a group or several objects become one symbol, of the type you pick; from the
+    command line the command converts and reports the symbol it made.
+  * `camera.set` documents that an edit on a held frame lands on the keyframe that holds it
+    (#673), and `library.new_symbol` answers `{symbol}`.
+  * **A click in History while an edit is still open** (a slider held) no longer fails with
+    "nothing to redo": the open edit becomes its step first.
+  * Not in this batch: stroke joins where separately drawn lines meet (#589, outside PR #620,
+    backlog P-058): the fix is held until its work for each frame is bounded.
+* **Adding a colour stop to a gradient keeps it a gradient** (#626): clicking the colour-stop bar
+  (or changing Overflow, Linear RGB or Focal point) on a selected linear or radial fill when the
+  tool's fill swatch held a different fill type no longer switches the fill to the swatch's type.
+* **Free Transform: Alt-drag moves a copy** (#643). The Selection tool already did this; now a
+  move with Free Transform also leaves the original artwork unchanged and drags its duplicate.
+  The duplicate and the whole move are one undo step, for drawing objects and raw artwork alike.
+* **Fill alpha in Properties** (#645): selecting a shape with a solid fill now shows a **Fill
+  alpha** slider (0–100 %) directly under **Fill** in the Properties panel, keeping the fill's RGB
+  colour as you drag in one undo step and showing **mixed** when selected shapes differ in opacity.
+* **Alt draws a rectangle or oval from its centre** (#637): holding Alt while dragging with the
+  Rectangle or Oval tool grows the shape symmetrically about the press point, and combines with
+  Shift for a centred square or circle.
+
+* **Alt while rotating with Free Transform turns about the opposite corner** (#629): holding Alt
+  while dragging just outside a corner rotates the selection about the corner diagonally opposite
+  the one grabbed instead of the transformation point, and works together with Shift's 15° snap.
+* **Save a brush from Properties** (#632): the **Brush** row in Properties now has a **Save…**
+  button beside **Library…** that opens the Brush Library with the name field focused (and
+  pre-filled with the active preset's name, if any), ready to name and save the current Brush
+  or Paint Brush settings.
+* **Eraser: Match Brush tip** (#636): ticking **Match Brush tip** in the Eraser's options erases
+  with the Brush tool's size, shape, angle and roundness, previews the Brush's tip on the stage,
+  and edits the shared size and shape from either tool (including `[` and `]`).
+* **View Only the Active Layer keeps an active folder's contents and clears the header icons**
+  (#653): with the toggle on and a folder active, the layers inside it (nested folders included,
+  respecting closed folders) stay listed; in a narrow layers column the **Layers** heading steps
+  aside so the toggle never overlaps the all-layers eye.
+
+* **Insert › New Symbol…** (Ctrl+F8, #655): creates a new, empty graphic, movie clip or button
+  symbol in the Library (optionally inside a folder) and opens it for editing without placing an
+  instance on the stage. Also available from the Library panel's New Symbol button and as
+  `library.new_symbol`.
+* **Create Object in Properties** (#614). With raw (merge-drawing) shapes selected, Properties
+  now shows a **Create Object** button (also **Modify › Combine Objects › Create Object**,
+  `modify.create_object`) that turns one or more selected raw shapes on the active layer—including
+  a partial marquee selection—into a drawing object in one undo step (or a group of the merged
+  pieces when they have several colours or keep lines, as Union does).
+* **Subselection: Alt-drag an anchor to pull out curve handles** (#615). Holding **Alt** and
+  dragging from an anchor point pulls out mirrored Bézier handles live on both drawing objects
+  and merged drawings (**Shift** constrains to 45° steps; one undo step). An **Alt**-click
+  without dragging leaves the shape unchanged, and **Alt** on a handle still moves that handle
+  alone. Headless: optional `handle: [dx, dy]` on `path.convert_point` and `raw.convert_points`
+  (plus `merge?: bool` on `raw.convert_points`).
+* **Modify › Shape: Smooth, Straighten and Optimize Curves** (#510).
+  * **Smooth** (`modify.smooth`) softens curves and evens out small bumps on selected lines and
+    fill outlines, repeatable and keeping open endpoints fixed.
+  * **Straighten** (`modify.straighten`) turns nearly straight segments into lines, flattens
+    gentle curves toward their chord and collapses nearly collinear line runs.
+  * **Optimize Curves…** (`modify.optimize`) removes extra points while keeping sharp corners and
+    the shape's look, with a strength slider (0–100 %) and optional multiple passes, returning the
+    before and after point counts.
+* **Lasso tool (L)** (#515, backlog P-018). Draw a freehand loop on the stage to cut out and
+  select the parts of merged fills and lines inside it and pick objects wholly inside it, across
+  every visible, unlocked layer (**Shift** adds, **Esc** cancels, a click on empty stage clears).
+  Headless: `raw.select_area {points, add?}` (even-odd rule for self-intersecting loops; ready
+  for a straight-edged Polygon mode to call the same command).
+
+
+* **Create Motion Tween asks before converting raw artwork to a symbol** (#604).
+  * Running **Insert › Create Motion Tween** (or the timeline, Properties or Motion Editor buttons)
+    on raw shapes, a bitmap, a group or several objects now asks before converting the artwork to
+    a symbol, lets you choose the symbol type (reusing Convert to Symbol's choices and default),
+    and leaves the document unchanged on Cancel. A keyframe that already holds a single symbol
+    instance creates the tween directly with no dialog.
+  * Headless `timeline.create_motion_tween` now accepts an optional `kind` (`graphic`,
+    `movie_clip` or `button`, default `graphic`) and reports the created `symbol`, `symbol_name`
+    and `symbol_kind` whenever it converts artwork, still in one undo step.
+
+* **Previous Keyframe and Next Keyframe** (backlog P-026, #51; by DadStay, from #619): Control ›
+  Previous Keyframe (Alt+,) and Next Keyframe (Alt+.) move the playhead to the active layer's
+  nearest keyframe that way, and stay put when there is none. From the command line and MCP,
+  `timeline.prev_keyframe` and `timeline.next_keyframe` also take `layer`, `layers` or
+  `all_layers`.
+* **Eased tweens from Animate files ease the right way** (#163; by rcoenen, #663). A classic or
+  shape tween's ease in an imported `.fla` or XFL file played back the wrong way round: one
+  that should start slowly and speed up started quickly and slowed down, and the other way
+  about. Both importers now read the ease as Flash draws it, checked against the frames the
+  maker of a Flash 8 test file published beside it. A document imported before this keeps the
+  old direction; open the Animate file again.
+* **A genuine Flash 8 file is tested on every change** (by rcoenen, #661; the file by
+  goodtestingtube, MIT): the legacy `.fla` import was checked only against published samples
+  that can't be committed. Not a change you will see.
+
+* **The web editor, tried in a real browser** (M8, backlog P-007, ADR 0137; #55, #56). We ran
+  the browser build in Chrome the way an artist would and fixed what broke.
+  * **F5 inserts a frame instead of reloading the page.** The browser used to act on the
+    editor's shortcuts first: F5 and Ctrl+R (Import to Stage) reloaded the page, Ctrl+D
+    bookmarked it, Alt+F opened the browser's menu. The editor now keeps the keys it uses;
+    the rest (F12, Ctrl+T, Alt+D) stay the browser's. Ctrl+N and Ctrl+W can't be had by any
+    page: use the File menu or the command palette.
+  * **A PNG or SVG sequence arrives whole, as one ZIP.** It used to be one download per frame,
+    and the browser quietly dropped most of them (10 to 18 of 48). A sprite sheet with its
+    frame map is one ZIP too.
+  * **A file with the name of an open document opens**, in its own tab. It was refused as
+    "already open", so a backup from another folder couldn't be opened.
+  * Saving, opening, importing and exporting (#55) and preferences kept across a reload (#56)
+    are now checked in headless Chrome by `scripts/web-check.sh`. Releases don't carry the web
+    build yet (#316): the zip is made, the release workflow has to be told to attach it.
+
+* **No line of the stage between merged fills** (backlog P-013, ADR 0138, #182). Two fills of
+  one merged drawing that share an edge, such as a shape cut by a curve, showed a hairline of
+  whatever was below along it: each was anti-aliased on its own and drawn over the other.
+  Fills of one drawing are now added up where they meet, on the stage (CPU and GPU), in Test
+  Movie and in every picture and video export; a mask drawn as several fills no longer leaks
+  along their edges. The same frame takes the same time to draw (2.4 ms for 1,000 joined fills
+  at 1280 × 720). Not yet in SVG, HTML and Lottie exports, where the viewer draws each fill.
+* **A preference for the marquee** (Preferences › Stage): **The marquee takes objects it
+  touches**, on as before. Off, a box dragged with the Selection tool takes only the objects
+  wholly inside it. Headless: `view.select_touching {on}`, and `touch` on `raw.select_rect`.
+* **The guide tells the truth** (backlog P-016). Every "not yet" in the guide was checked
+  against the code. "Coming from Animate" no longer lists as missing what has shipped (moving
+  the Tools panel, Asset Warp, the Paint Brush, Ctrl+J and the panel keys, saved workspaces,
+  document tabs, Envelope, bone springs, the brush library and pressure curves, per-character
+  styles, text on a path), and the drawing chapter covers the Paint Brush, pressure curves and
+  the Brush Library.
+* **From outside** (M8): leaving the zoom field without typing
+  keeps a fitted view, and the view's centre is right at very small zooms (ViktorBystrov72,
+  #633); no fragments of an older picture show on the pasteboard while stage tiles are
+  replaced (Untoldent, #669); the GPU counts the scratch memory of filtered work still in
+  flight and hands a tile to the CPU instead of running out (Untoldent, #664; in the browser,
+  where that can't be counted, filtered layers still draw on the GPU).
+* **A test that failed now and then** (`stage_work_is_submitted_only_inside_the_frame`): it
+  watched the window's submit gate, which every other test that draws a frame opens and closes
+  from its own thread. It now has a gate of its own; nothing in the app changed.
+## 0.3.0 (2026-11-28)
+
+The first release since 0.2.1 (2026-11-12). It carries everything listed below, from the Flash 8 to
+CS4 `.fla` import to the start-up fixes (#430) that address the "app won't open" reports. The
+entries between here and the `.fla` import are the last changes before the release.
+
+* **`anicraft-cli` follows RFC-0018** (#662, #665; storytold/craft-contrib#95): the same exit codes,
+  help, errors, completions and man pages as the other Craft CLIs.
+  * **Scripts to check.** A usage error (an unknown flag, a bad number, malformed JSON in `--options`
+    or in `exec`'s parameters) now exits 2 with the usage on stderr, before anything is opened or
+    written; it was 1, or silently ignored. A malformed script file given to `run` still exits 1,
+    after the document is opened.
+    A flag the subcommand does not take is refused instead of dropped, a flag given twice is
+    refused, and `anicraft-cli` with no arguments prints the help on stderr and exits 2. The
+    `version` word is gone; `--version` and `-V` work everywhere.
+  * **Nothing replaces an input by accident.** `render`, `render-seq`, `gif`, `apng`, `webp` and
+    `export` refuse an output that is the document they render, and `run` and `exec` refuse
+    `--save` onto the document they opened unless `--in-place` is given.
+  * `--overwrite`, `--background` and `guide search --json` take an optional `yes|no`
+    (`--overwrite yes` still works). A non-Unicode document path opens.
+  * The Linux tarball, deb and rpm install bash, zsh and fish completions and a man page per
+    subcommand.
+* **Filtered GPU renders count their temporary memory** (#664, extracted from #660 by Untoldent):
+  overlapping filtered renders no longer hold GPU scratch buffers beyond the limits; one render
+  falls back to the CPU under pressure instead of disabling a healthy GPU.
+* **Stale pasteboard fragments no longer show while a tile redraws** (#669 by Untoldent): dragging
+  across the stage edge or zooming keeps one placeholder per missing tile and stops painting it once
+  its replacement is ready.
+* **Fit zoom survives leaving the Zoom field, and panning is right at very small zoom** (#633 by
+  ViktorBystrov72, follow-up to #590): focus loss applies the Zoom field only if it was edited, and
+  the centre conversion uses the real zoom below 0.1 %.
+* **A batch taken just before `forget_pictures` is always thrown away** (#672, M8).
+
+* **Flash 8 to CS4 `.fla` files open** (backlog P-039, ADR 0120, #163; by rcoenen, #478 and
+  #481): the binary `.fla` of the Flash 8 to CS4 era, which AniCraft used to refuse, now opens
+  like an Animate file, untitled, so Save asks for a new `.anicraft` name.
+  * **What comes across**: scenes, layers and folders, keyframes with their timing, shapes with
+    curves, gradients and strokes (dashed and dotted ones with their pattern), groups, symbol
+    instances (matrix, loop, first frame, colour effect), classic and shape tweens with their
+    eases and shape hints, static and dynamic text, bitmaps, sounds on frames, button names,
+    frame scripts (kept, never run), library folders and the stage size and frame rate.
+  * **Checked against the same documents saved by Animate**: on nine published sample rigs and
+    templates every timeline, layer, keyframe and instance matches (337 timelines, 1,628
+    layers, 6,993 keyframes, 4,457 instances), and against a Flash 8 file a community member
+    made, which reads to its end with one thing left out and named.
+  * **Not yet**, and named in the import report: filters, movie clip component settings, bitmap
+    fills and sound in and out points; ragged, stipple and hatched strokes are drawn solid, as
+    from Animate documents. Files from Flash MX 2004 and earlier are refused with the reason.
+  * **A damaged or hostile file can't crash or stall the import**: it is refused with a
+    one-sentence reason, or opens with what was left out counted. One import reads at most
+    twice the file's size in streams, decoding a stream costs at most 64 times its length,
+    and keyframes, text and bitmap pixels count against allowances for the whole document.
+  * `anicraft-cli fla-dump <file> [--stream name]` lists a legacy file's streams and records.
+  * Animate's own lossless bitmaps and uncompressed sounds (`bin/*.dat`) now decode in modern
+    `.fla` and XFL files too, instead of being reported as unreadable.
+* **Small fixes from outside, second batch** (M8, backlog P-012 and P-016). Fifteen pull
+  requests by Mex (MMexicann), merged with their commits.
+  * **The command line says when an option is wrong.** `anicraft-cli render --frmae 12` wrote
+    frame 1 without a word; now every subcommand refuses an option it doesn't read, with its
+    usage and exit code 2, before anything is opened (outside PR #552, widened from `render` to
+    all of them). `export --out` wins over a `path` or `dir` inside `--options` (#542). `serve`
+    stops at a `quit` line that starts with a byte-order mark (#544). On the app's own command
+    line, the last `--theme` wins whether it names a built-in theme or a file (#556), and
+    `--open` and `--renderer` say they need a value instead of swallowing the next option (#554).
+  * **Cut Frames that fails leaves the clipboard alone** (#545): the frames copied before are
+    still there to paste.
+  * **F5 with a folder selected past the end of the timeline** says a folder holds no frames,
+    instead of giving the folder a keyframe (#548).
+  * **Deleting a scene before the one you are in keeps your place** (#541): the frame, the
+    layer, the selection and the symbol you are editing stay as they were.
+  * **A swatch dropped outside the grid stays where it was** (#553), and the drop mark shows
+    only where a drop would land.
+  * **An update waits for unsaved work in every tab**, not only the one in front (#540).
+  * **`.wave` and `.oga` files show in the import pickers** (#550); AniCraft already read them.
+  * **On macOS, a backslash in a file name is part of the name** in Recent Files and its
+    thumbnails, not a folder separator (#543).
+  * Docs: the README and the guide list the packages a release has (no 32-bit Windows build;
+    Arch Linux, RISC-V deb and rpm, FreeBSD ARM64) (#549); where a portable copy keeps its
+    settings (#551); `formats` and `export` in the headless chapter (#539).
+* **Nineteen outside pull requests: parity and editing fixes** (M8, ADR 0134). Their commits
+  are merged here; what was added on top is said with each.
+  * **Closing the window no longer crashes on macOS** (#594, rcoenen): see the entry below.
+    Added: the rest of this batch ported to egui 0.37, and the pseudo-locale sweep knows the
+    names egui's colour mixer gives its own parts.
+  * **An imported Animate file keeps its name** (#596, rcoenen): see the entry below. Added:
+    the path it resolves goes through `engine::vfs`, so an agent's roots apply.
+  * **100 % zoom is one stage pixel on one screen pixel** (#590, ViktorBystrov72; #565),
+    whatever the display's scale or the interface scale; Fit in Window may go below 5 %.
+  * **View › Hide Edges** (Ctrl+Shift+E; #588, ViktorBystrov72; #298) hides the selection's
+    marks and keeps the selection. Added: every toggling menu item, not only this one, is a
+    check item with its state to a screen reader.
+  * **`file.import {match_stage: true}`** sets the stage to an imported SVG's size (#587,
+    ViktorBystrov72; #155).
+  * **Timeline** (AyberkA0): a button beside Layers shows only the active layer's row (#584,
+    #529); Next and Previous Frame stop at the ends instead of going round (#583), a press
+    selects at once and the playhead follows a drag (#582; both #561); a click on an empty
+    cell past a layer's frames selects it again (#573, #567).
+  * **Selecting and aligning** (AyberkA0): the marquee takes the instances, groups and objects
+    it touches (#580, #522); Match Width, Match Height, Match Width and Height, and Space
+    Evenly in the Align panel and Modify › Align (#578, #566); align and distribute line up
+    outlines, not stroke edges (#574, #569); To Stage inside a symbol aligns to its
+    registration point (#575, #568). Added: Match Size and Space Evenly measure outlines as
+    align does, a group opened inside a symbol counts as inside it, and the Align panel is
+    tall enough by default to show its new row.
+  * **Modify › Timeline › Distribute to Layers** (Ctrl+Shift+D; #579, AyberkA0; #517).
+  * **Export Frame as PNG and Export PNG Sequence take `background: false`** for real
+    transparency, also in Publish Settings (#581, AyberkA0; #536). Added: joined with the
+    note of what a frame left out (ADR 0128).
+  * **Properties** (AyberkA0): each filter is a card that folds (#577, #533, #534); raw shapes
+    moved, sized or turned by the fields merge when deselected, as after a drag (#576, #571);
+    a swatch picked closes the colour picker (#572, #570).
+  * **Convert Lines to Fills at the top of a shape's properties** (#562, Neel Patel; #530).
+
+* **An imported Animate file keeps its name** (ADR 0009 note; outside PR #596 by rcoenen): a `.fla`, `.xfl` or XFL folder
+  opens with its own name on its tab and in the window title instead of "Untitled", marked as
+  imported (a dim "Imported" on the tab, "(imported)" in the title, where it came from in the
+  tooltip). Saving still never writes over it: Save asks for a new name, suggesting an
+  `.anicraft` of the same name beside the original, and from then on the tab shows that file.
+  Opening the same Animate file again shows its tab. Save dialogs now open in the suggested
+  file's folder.
+
+* **Closing the window no longer crashes on macOS** (outside PR #594 by rcoenen). Quitting, closing the window and the end of
+  a `--screenshot` run could stop with `NSRangeException` (`Cannot remove an observer
+  <_NSTouchBarFinderObservation …> for the key path "nextResponder"`) and exit code 134. The
+  accessibility layer put the window's view back to its own class on close, after macOS had
+  given it another class to watch it for the Touch Bar. eframe and egui go to 0.37, which
+  brings AccessKit 0.27.2 with the fix (AccessKit/accesskit#835). Single-line text fields are now
+  as tall as the buttons beside them, as egui 0.37 draws them.
+
+* **An Animate drawing no longer loses lines without a word** (M4, ADR 0133, #498, #347,
+  backlog P-006).
+  * A stroke in a style AniCraft doesn't know was dropped, and the report still said
+    "Imported everything in the file". It is now drawn as a solid line with its weight, colour,
+    caps and joints, and counted.
+  * One unreadable command in a shape's outline lost everything after it on that edge. An
+    outline is written as runs, each starting at its own point: the command now costs the
+    rest of its own run only, the runs after it are drawn, and the report counts the run that
+    was cut short.
+  * The report also counts fills whose outline has a gap (they are closed straight across,
+    which can fill in more than the fill covered), fills of a kind AniCraft doesn't know, and
+    lines and fills in a style their shape doesn't have.
+  * The corpus has a package for these (`unknowns`), with its report, a golden frame and
+    probes.
+  * #498 came without a file, so which of these its drawing runs into is not confirmed: the
+    report line it now gets, or the file, will say. The merge of raw shapes on opening and the
+    GPU stage were ruled out with generated sketches.
+  * #347 (a `.fla` refused on macOS with the system's "cannot open files in this format"):
+    v0.2.1 did not take documents the system hands over; `main` has since ADR 0062. Not
+    re-tested on a Mac here.
+  * Not yet: the same recovery in the shared reader (storytold/craft-libs#3282).
+* **Memory and frame time stay flat** (M8, P-004, ADR 0132;
+  [#314](https://github.com/storytold/anicraft/issues/314),
+  [#477](https://github.com/storytold/anicraft/issues/477)).
+  * **Memory follows what is on screen, not how long you have been editing.** Dragging
+    something made a new picture of the stage on every pointer move, and each one stayed in
+    memory until hundreds of megabytes were in use (the "900 MB for a 24-frame move" of #314).
+    AniCraft now keeps the pictures of the document as it is and as it was one step ago, at
+    the zoom on screen and the one before, plus the frames you have played; a long drag or a
+    long zoom ends with the memory it started with.
+  * **Zooming with Ctrl+wheel or a pinch no longer redraws the stage for every step of the
+    zoom.** The picture on screen is scaled while the zoom changes and drawn sharp once it
+    rests. In the web version, which draws on the interface's own thread, this was the
+    stutter of #477; there, moving around the stage now also draws for at most 8 ms of a
+    frame and fills in the rest over the next frames.
+  * **Zoomed far into a large drawing, a stage tile no longer goes through the whole
+    drawing.** The parts of a filled shape above, below and to the right of the tile are left
+    out before drawing. The pictures are the same to the last bit (tests compare them).
+  * **What is on screen is drawn before look-ahead.** A visible tile used to wait for up to
+    31 tiles being drawn ahead around the view or along the timeline.
+  * One step further back in the undo history is redrawn when you return to it (a few
+    milliseconds) instead of being found in memory.
+
+* **Timeline and panel bugs from the tracker** (M8, backlog P-009 and P-010, ADR 0131).
+  * **Several layers selected at once** (#512). **Ctrl**-click a layer's name to add it or take
+    it out, **Shift**-click for every layer from the active one, or **Shift+Up** and
+    **Shift+Down** on the focused timeline. Drag any one of them and they all move, landing
+    together in the order they had; the folder button puts them in a new folder; Delete Layer
+    takes them all and asks once. Each is one undo step. Headless: `add: toggle | range` on
+    `layer.select`, `layers: [ids]` on `layer.move` and `layer.delete`, `wrap` on
+    `layer.new_folder`, `layer_selection` in the session state.
+  * **A click on the frame ruler leaves no frames selected** (#195; jayzed80, outside PR #222),
+    also when the playhead stays inside the selection, so **F5** then adds frames on every
+    layer as in Animate. **F6** and **F7** stay on the layer you're on.
+  * **A new mask is locked**, as Animate leaves it (#429): the result shows without the mask's
+    edge in the layer colour. Unlock the mask layer to see the edge and reshape it.
+  * **The "1–9 of 16 layers" count no longer lies over the buttons** in the layer list's header
+    (#523; Mex, outside PR #535). In a column too narrow for it, the heading shows it on hover.
+  * **The Movie Explorer's list uses the whole height of its pane** (#513; Mex, outside PR
+    #532) instead of stopping at about ten rows.
+  * Tests now pin two reports that `main` no longer shows: a click on the fill or stroke square
+    under the tools opens its colour picker (#246), and the docks keep their size while the
+    pointer moves over them at every interface scale (#159, not reproduced; the issue stays
+    open for a retest).
+* **Text reads right: mixed directions, and letters from a fallback face** (M5, backlog P-008,
+  ADR 0130). With outside pull requests #39 and #40 by SoldierPePe, whose commits are merged
+  here and rebuilt on styled text.
+  * **Hebrew and Arabic with Latin words and numbers read the right way round.** Text follows
+    the Unicode bidi algorithm: a number or a Latin word inside right-to-left text keeps its
+    order ("2026" was drawn as "6202"), a right-to-left paragraph runs from the right, and a
+    wrapped one starts with its first words. Styled runs keep their style, colour and underline
+    through the reordering. It is the same in static text, text on a path and text fields, and
+    so in every export.
+  * **Letters your font doesn't have come from another font** instead of showing as boxes:
+    Arabic in Consolas, Japanese in Arial. The rest of the block keeps your font, a letter
+    takes its marks along, and the line keeps its height. `text.create` and `text.edit` say
+    which font lent the letters, and how many characters no installed font has.
+  * **In a text field in Test Movie, Left and Right move the caret the way they point** through
+    text that mixes directions, and a selection across a change of direction is highlighted in
+    its separate stretches.
+  * Arabic letters join across a change of style inside a word. Letter spacing follows a
+    letter with its marks instead of each glyph. A stretch of text in another script is shaped
+    with that script's rules.
+  * Not yet: a direction setting for a paragraph (it is the first letter's) and alignment to
+    its start; the typing field beside the stage still shows right-to-left text unordered
+    while the block on the stage is right; right-to-left text a script sets in the HTML page.
+* **A long Brush stroke no longer freezes the window** (M8, ADR 0129, #519, backlog P-003).
+  * A stroke drawn for a long time, over itself again and again, took longer to turn into a
+    shape the longer it was, and a part of it selected over the rest cost seconds on every
+    frame. The outline's tracing is now bounded however long the stroke is (a fast scribble of
+    60 000 samples: 1.5 s before, 0.4 s now, of which the trace is at most 0.3 s), and the
+    selection's stipple is cut row by row (seconds a frame before, a few milliseconds now).
+  * In the editor a long stroke's outline is traced off the window's thread: the stroke stays
+    on the stage as you drew it, you can go on painting at once, and it becomes a shape, in
+    one undo step, a moment later. Anything else you do waits for it first, so strokes and
+    edits always happen in the order you made them.
+  * `anicraft-cli bench --stroke <samples>` measures a long stroke (painting, picking, moving,
+    the merge on deselect), and `bench --stroke-file <file>` a document's own artwork.
+  * Not yet: the Subselection tool, the Paint Bucket and the shape tools' snapping are still
+    slow on a single shape of ten thousand points and more.
+* **Free Transform on a skewed symbol** (M8, #117, backlog P-005): scaling from a corner,
+  turning from outside it and skewing from an edge are now covered end to end by a test on a
+  slanted instance (the fix itself came with ADR 0111). The guide says what a handle scales
+  from (#193). Rotation on Windows and FreeBSD (#479) could not be reproduced on Windows 10
+  and stays open.
+* **Documents too large to draw, shape-tween outlines on a guide, and small fixes from outside**
+  (M8, backlog P-002, P-011 and P-012; ADR 0128).
+  * **Security: no nesting of symbols hangs AniCraft.** The allowance of work one frame has
+    (a million elements) now also counts the layers looked at, the size of each outline and
+    how far into a long library a symbol is, so a file can multiply none of them by nesting.
+    **Test Movie** has an allowance for each step: it used to look at every element of up to
+    10,000 instances after every change, and give every button a whole frame's allowance at
+    every move of the pointer (ideas from Agapenor's #13).
+  * **A frame with artwork left out says so.** The status bar tells you once ("Some artwork
+    on this frame is left out…"), Test Movie's Output panel says why a
+    step stopped, and the commands that write frames (PNG, SVG, sequences, sprite sheet, GIF,
+    animated PNG and WebP, video) add `"left_out": true` and a `"warning"` to their result
+    instead of passing a partial picture off as the whole one. `anicraft-cli info` and the MCP
+    `anicraft_render` caption say it too.
+  * **Shape tweens along a motion guide keep their outlines** (jayzed80, #238). A raw shape's
+    line pieces used to follow the guide one by one and cross the fill. Each piece now rides
+    with the fill it edges, also when both keyframes have as many pieces; an edge two fills
+    share goes with the lower fill. Outlines are no longer joined through a point where three
+    or more lines meet, dashed and variable-width outlines keep their pieces, and a piece
+    selected on a keyframe stays selected through the tween.
+  * **Colours:** the Eyedropper's result names the colour it picked with its opacity
+    (`#rrggbbaa`); `Rgba::to_hex_alpha` is the hex form that reads back as the same colour,
+    and `to_hex` stays six digits for the exporters (NetterSilver, #233).
+  * **Never crash:** the length of a vector with components past 1.8e19 is no longer infinite,
+    so its direction is no longer lost (NetterSilver, #142; taken only out of range, so drawing
+    costs the same); a private-use language tag such as `x-Arab` is not read as right-to-left
+    (Hagai Baram, #486).
+  * **Tests:** SVG path numbers past `f32` are refused (NetterSilver, #130); linked artwork
+    survives SVG export and re-import with its link sanitised (FredApps, #500).
+* **Reliability pass on the tests** (M8). Twelve runs of the whole suite after the review's
+  fixes (the picture cache race and the split command fuzz) found no further flaky test. Tests
+  that wait for another thread (a save, a freed port, a GPU start) now give it a minute instead
+  of two seconds before failing on a busy machine; none of them asserts a time.
+
+* **Reliability fixes from the November principal-engineer review** (M8,
+  `docs/reviews/2026-11-principal-review.md`).
+  * **Save is flushed to the disk** before the new file replaces the old one, as the
+    crash-recovery copy already was: a power cut right after a save can no longer leave an
+    empty document.
+  * **History picks and Save As Command stay with their document.** Showing another tab used
+    to keep the picked steps (and an open Save As Command) and apply them to that document's
+    history.
+  * **A document put aside keeps no pictures**, also when one was still being drawn as you
+    switched.
+* **The roadmap is now a guideline, with a parity matrix** (M8, ADR 0125). Docs only.
+  `docs/parity.md` compares AniCraft with the reference app feature by feature (done, partial,
+  missing, won't do), checked against the code and the guide. `docs/roadmap.md` replaces the
+  milestone timeline with a prioritised backlog (stable ids, sizes, what can run in parallel),
+  bugs and reliability first, and gives every open outside pull request a backlog id and a
+  state: planned, superseded, declined or held. Every pull request, ours included, gets a
+  principal-engineer review before it merges.
+
+* **Text: paths you can reshape, lines on a path, and the rest of the text-field API** (M5,
+  ADR 0107).
+  * **Edit the path of text on a path in place.** With the Subselection tool (or Properties ›
+    Path › **Edit Path**) the path a text follows shows its points: drag points and handles and
+    the text follows live, one undo step a drag; add, delete and convert points as on a shape.
+    Headless, the `path.*` point commands take the text's id.
+  * **Several lines on a path.** Line breaks now set further lines alongside the path, each on
+    its own parallel curve with its own letter spacing, anchored by the alignment; Flip moves the
+    whole block. Up to 64 lines. (Line breaks used to be drawn as spaces.)
+  * **`htmlText`** on dynamic and input fields, in the subset Flash fields took (`<b>`, `<i>`,
+    `<u>`, `<font face size color>`, `<a href>`, `<p align>`, `<br>`), read into styled runs
+    and written back; sanitised, so no tag, script or unsafe link survives as markup.
+  * **Change events**: `field.addEventListener(Event.CHANGE, …)` fires once for each edit a
+    viewer makes, and input fields have a **change event** in the Actions panel
+    (`actions.set {element, event: "change"}`).
+  * **`maxChars` and `restrict`** can be read and set by scripts; typing a refused character no
+    longer deletes the selection.
+  * **Embedded characters in the HTML export**: a dynamic field's **Embed** list
+    (`text.field {embed}`) carries those letters' outlines in the page, so script-set text keeps
+    your font in every browser. The font's licence bits (`OS/2` `fsType`) are checked first;
+    fonts that don't allow it are left out and named in the report.
+  * All of it plays the same in Test Movie and the HTML page (parity tests, including 400
+    generated HTML strings through both readers).
+
+* **An AI assistant works inside the folders you give it** (M8, ADR 0124). `anicraft-cli mcp`
+  now needs `--automation-read-root <folder>` and `--automation-write-root <folder>`, and does
+  not start without both (exit code 2, with a message that says what to add): **add the two
+  flags to your MCP client's configuration.** The assistant's commands then read files only
+  inside the read root (which may be given several times) and write only inside the write root.
+  Every file a command touches is checked as the file it really is, with `..` removed, symbolic
+  links and Windows junctions followed and, on Windows, letter case ignored; that includes files
+  a command picks itself (a plain Save, Publish's outputs, the steps of a saved command, a
+  linked video). A refusal comes before any file is touched and names the root. With
+  `--bridge`, the window applies the roots to the assistant's commands only (control protocol
+  2: a call that carries no roots may touch no file, and the bridge won't drive an older
+  AniCraft). `serve` takes the same flags, optionally. The app and the other subcommands are
+  unchanged, and the `ffmpeg` parameter is still refused over `mcp` and `serve`.
+* **Fixes from the issue tracker, second batch** (M8). Thank you to everyone who reported these.
+  * **Memory no longer grows while AniCraft is left running** (#454). The list of commands
+    was rebuilt for the menu bar on every frame, and four of its texts were made afresh and
+    never freed: about 1.5 kB a frame, 2.6 GB over a night of playback or a blinking cursor.
+    Measured: looping playback grew 220.7 to 246.5 MB in five minutes before; the texts are
+    now made once.
+  * **A selection you move no longer cuts what it is dropped on until you deselect it**
+    (#487, ADR 0122), as in Animate: a fill or stroke moved onto another stays whole and
+    selected, can be moved on or back, and joins the drawing when the selection lets go.
+    Undo takes back the move and the cut together. Scripts keep `draw.drop`; the editor uses
+    the new `draw.float`.
+  * **Modify › Document Settings opens** (#505): the stage's size, frame rate and colour in
+    a dialog, with Animate's Ctrl+J. The menu item did nothing before.
+  * **A motion guide with sharp corners is followed to its end** (#490). A zigzag drawn with
+    the Line tool is one stroke per straight run, and only the first was the path, so the
+    object stopped at the first peak or valley. Strokes that meet end to end are one path.
+  * **Shift+F5 and Shift+F6 with no frames selected act on every layer** (#438), as F5 does:
+    the frames F5 added to all layers come off all of them, and holding the key keeps going.
+  * **Japanese, Chinese, Korean, Arabic, Thai and other scripts show in the interface**
+    (#482): the Movie Explorer, the timeline, the Library and Properties drew them as empty
+    boxes with the bundled fonts. A font of your computer that has the letters is added
+    behind the interface's fonts the first time such text is shown.
+  * **A long layer name stops before the layer's eye, lock and outline buttons** (#440),
+    with an ellipsis, instead of running under them.
+  * **CMYK JPEGs import in their own colours** (#447): already right since the picture
+    decoders moved to the shared library; a test now keeps it so.
+* **Requests from artists, second batch** (M8).
+  * **Export SVG Sequence** (File › Export, `file.export_svg_sequence`, and
+    `anicraft-cli export --format svg-sequence`): one `frame_00001.svg` per frame in a folder,
+    each the same drawing Export Frame as SVG makes, for programs that read vector frames
+    (#504).
+  * **The timeline's current frame and frame rate are fields.** Click the frame number and type
+    a frame to go there (a number past the end goes to the last frame), or drag it to scrub;
+    click the frame rate to type a new one. Both are in the timeline's header, next to the
+    transport (#462, #461).
+  * **Every panel opens and closes from the keyboard**, with Animate's keys where they were
+    free: Timeline Ctrl+Alt+T, Tools Ctrl+F2, Properties Ctrl+F3, Library Ctrl+L, Output F2,
+    Colour Ctrl+Shift+F9, Swatches Ctrl+F9, History Ctrl+F10 (Actions stays F9), and **F4**
+    hides every panel and brings them back exactly where they were. Align, Layer Depth and the
+    Motion Editor take a key of your choice in the shortcut editor; the Window menu shows each
+    panel's key (#456).
+  * **With a menu open, pointing at another menu's title opens it**, as menu bars do everywhere
+    (#455).
+  * **Scroll bars are always there.** Wherever a panel or list holds more than fits, its scroll
+    bar shows at rest, in a lane of its own, 10 points wide, with a handle that is easy to see
+    and to grab; it no longer appears only when the pointer comes near (#483).
+  * **The colour picker, as Animate's is laid out.** The colour and its hex are along the top
+    and follow the swatch under the pointer, so you read a colour before you pick it; one
+    button at the top right (a colour wheel, then a grid of swatches) turns the palette into
+    the mixer and back; and the web-safe palette is in the order Animate users know, green
+    across each block and blue down it (#434, #435, #437, #432).
+  * A bitmap imported to the stage turns about the centre of its box (already so since the
+    transformation point of ADR 0111; a test now keeps it, #466).
+
+* **Fixes and hardening from the community** (M8). Thank you to everyone named here.
+  * **Double-click the Hand tool to fit the stage in the window**, as in Animate; a single click
+    still only selects the tool (#457, Wilder Ccasa).
+  * **A new oval has eight points**, one every 45°, as Animate draws it (#459, NetterSilver).
+  * **Bending an oval's edge with the Selection tool keeps its ends smooth**: the curves beside
+    the one you drag turn with it, as when a handle is dragged (#460, NetterSilver).
+  * **Animate documents**, each learned from files Animate saved (rcoenen): shape hints come
+    across (Animate writes them as `morphHintsList`, which the importer didn't read); text that
+    leaves `lineSpacing` out gets Animate's 2 px between its lines, not 0; and a dashed stroke
+    that doesn't name its gap gets Animate's 6 px, not 3.
+  * **Security: an assistant can't choose the program that makes or reads video.** Over `serve`
+    and `mcp` (the live bridge too), Export Video, Import Video and every other command refuse
+    an `ffmpeg` param: set
+    `ANICRAFT_FFMPEG` yourself. `exec` and `run` keep it. A request line over 64 MiB is answered
+    with an error instead of growing without bound (Dylan M. Taylor).
+  * **Security: XFL folders.** A reference that climbs out of the package with backslashes
+    (`..\x.xml`) is no longer read on Windows (Agapenor); only regular files are read, and never
+    more than the size cap, however large a file claims to be (Dylan M. Taylor).
+  * **Security: hostile documents stay bounded.** A file whose keyframes sit past frame 100,000
+    opens with them trimmed to the limit commands already keep (Agapenor). A library whose
+    symbols double at every level (2^32 shapes from 32 symbols) no longer hangs the stage or
+    runs out of memory: one frame, or one bounds query, visits at most a million elements and
+    draws what it reached (reported by Agapenor).
+  * **Never crash:** a scene index or SVG frame number at the top of its range is an error, not
+    an overflow; a rotation tween between huge or non-finite angles no longer hangs; `--fps` and
+    `--scale` refuse `NaN`, infinities and numbers too large instead of quietly using the
+    default (Mex, NetterSilver).
+  * **Files:** brush sets, filter presets and swatch files saved with a byte-order mark by
+    Windows editors import. A document that somehow holds a number that isn't finite still
+    saves to a file that opens again: such a number is written as 0, and a ruined transform as
+    no transform, where before it made the file unreadable (Mex, NetterSilver).
+  * **Small things put right:** a colour such as `#+1+2+3` is no longer read as a colour; a
+    script's Set Property values are clamped whenever a document loads; an object with a zero
+    x scale keeps its direction when taken apart and put back; guide headings such as "Foo",
+    "Foo", "Foo-1" get three different links (NetterSilver, Mex).
+  * **Building on Windows:** the web build and the signing script work from a folder with
+    square brackets in its name; `i18n-extract.ps1` gives back the caller's
+    `ANICRAFT_I18N_OUT`; `guide-shots.ps1` takes the document tabs picture too (Mex).
+* **From outside contributors** (M8; thank you).
+  * **Trace Bitmap and Convert to Bitmap** (by NetterSilver, #489; fixes #463). **Modify ›
+    Bitmap › Trace Bitmap…** turns a placed bitmap into filled raw shapes, one per area of
+    colour, with Animate's colour threshold, minimum area, curve fit and corner threshold. The
+    shapes are lines and quadratic curves that share their edges, so they tile without gaps and
+    merge with raw shapes they touch. **Modify › Convert to Bitmap** draws the selection into a
+    new Library bitmap and puts it in the selection's place. Both are one undo step, and
+    `modify.trace_bitmap` and `modify.convert_to_bitmap` for scripts. A trace is bounded: a
+    bitmap of up to 4096 × 4096 pixels, at most 20,000 shapes, and a picture that is all
+    speckle at a low threshold is refused in a sentence instead of using gigabytes of memory.
+    A 2048 × 2048 photo-like image traces in about 0.2 s, a 4096 × 4096 one in about 0.9 s.
+  * **Selection dots follow a gradient's detail** (by Untoldent, #404, for #295). The stipple on
+    a selected gradient fill now shows narrow bands, hard stops and a small radial centre in
+    their own contrasting colour instead of blending across them, within a fixed budget of work
+    per frame, so a screen-sized gradient costs about a fifth more than before
+    (`docs/performance.md`).
+  * **Hebrew letters draw, and `iw` means Hebrew** (by Hagai Baram, #486; ADR 0040). Builds with
+    craft-fonts embed Noto Sans Hebrew as a fallback face, so Hebrew in layer, symbol and file
+    names no longer shows as empty boxes; the legacy language code `iw` (`iw_IL`) is read as
+    `he`. The interface is not offered in Hebrew yet: right-to-left layout waits for egui, and
+    `i18n::is_rtl_code` is ready for it.
+
+* **Data-driven animation** (#416, #417, #418, ADR 0118, M6): keep the numbers behind an
+  animation in the document and let them drive it.
+  * **Data tables in the Library.** **File › Import › Import Data Table…** reads CSV, TSV or
+    JSON: the first line names the columns, cells that aren't numbers become gaps, and columns
+    with no numbers are left out (the status bar says which). A table is looked up by row
+    number, a row per frame, or by a **key column** such as an age or a time. **View Table**
+    shows every row and column. Tables are saved in the `.anicraft` file.
+  * **Bind to Data** (Modify › Data, or the Data section of a symbol instance's Properties): a
+    column drives the instance's **X**, **Y**, **Scale X**, **Scale Y**, **Rotation**, **Alpha**
+    or **the frame a graphic symbol shows**, over a span of frames. Set the frames, the rows or
+    keys the span runs between (backwards too), a scale and an offset, and **Linear** or
+    **Step** between rows; the stage follows as you change them. The stage, Test Movie and
+    every export that draws frames show the same thing.
+  * **Import Again** replaces a table's values from a revised file, and everything bound to it
+    follows with no keyframes to redo.
+  * **Bake to Keyframes** writes what the bindings show as ordinary keyframes; every frame
+    looks as it did. Use it before Lottie export, which writes keys.
+  * Headless: `data.import_table`, `data.set_table`, `data.list`, `data.get`, `data.set_cell`,
+    `data.set_key`, `data.remove`, `data.bind`, `data.unbind`, `data.bindings` and `data.bake`,
+    over the CLI and MCP; plug-ins may use all but reading a file.
+  * Not yet: bindings don't follow copy, paste or duplicate; cells aren't edited in the viewer;
+    baking inside a motion tween.
+
+* **Import Video** (#369, ADR 0116, M5): **File › Import › Import Video…** brings in MP4, MOV,
+  WebM and any other video the ffmpeg on your computer reads, for reference and rotoscoping.
+  * **Frames in the document**: the video's frames become bitmaps on a new layer from the
+    playhead, one keyframe per frame at the document's frame rate, kept together in a Library
+    folder, with the video's sound on a layer of its own in time with them. Choose a frame
+    step (2 animates on twos), the largest size, and where to start and how much to take.
+  * **Reference layer for tracing**: a locked guide layer right under the layer you are on shows
+    the video beneath what you draw as you scrub and play. The video stays a file, adds nothing to the document
+    and is never in the movie or an export. Fade it with the layer's opacity; relink a moved
+    file or remove the video in Layer Properties.
+  * **Told up front**: before anything starts, the window says how many pictures of what size
+    will come in and how much memory they take, and where a long video is cut short (2000
+    pictures or 1 GB at a time) with what to change. A progress window with **Cancel**;
+    cancelling leaves the document exactly as it was, and the whole import is one undo step.
+  * AniCraft still holds no video codec: your own ffmpeg does the decoding (the one Export
+    Video uses). Without ffmpeg, the window says how to install it.
+  * Headless: `file.import_video`, `file.video_info`, `layer.set_video`.
+
+* **Themes of your own** (#340, ADR 0117, M8): a theme is a small JSON file that names colours
+  for the interface's roles, kept in `themes` in the settings folder (`data/themes` in a
+  portable copy).
+  * **Preferences › Appearance › Theme** lists your themes under the built-in ones and applies
+    one as soon as you click it. **Export Current Theme** writes the look in use as a file to
+    start from, **Open Themes Folder** shows where they are, and **Reload** reads them again, so
+    an edit shows at once without restarting or rebuilding.
+  * **A theme that would be hard to read is not used.** Contrast is measured for every pair of
+    colours drawn together: text needs 4.5:1 and icons and the focus ring 3:1 (WCAG AA). A theme
+    that falls short, names a role that doesn't exist or has a colour that can't be read is
+    refused whole, never applied in part, and says what to change, such as "text_dim on panel
+    has a contrast of 2.47:1; it needs 4.5:1".
+  * **Colour in icons and accent gradients**, from the theme: `icon_accent` fills an icon's
+    closed shapes under its outline, and `accent_end` turns the accent bars beside panel titles
+    and under the active tab into a gradient. The built-in themes are unchanged.
+  * `anicraft --check-theme <file>` checks a theme without opening a window, and
+    `anicraft --theme <file>.json` uses one for a single run.
+
+* **Convert Audio to Keyframes and Auto Lip-Sync say when a sound can drift** (ADR 0114
+  follow-up, M8): with a sound whose sync is Event or Start, the dialog notes that the keys
+  can drift from what is heard after a jump on the timeline, and that Stream keeps them locked.
+
+* **Convert Audio to Keyframes and Auto Lip-Sync** (ADR 0114, #332, M5).
+  * **Convert Audio to Keyframes** (Modify › Timeline, or **To Keyframes…** in a sound
+    keyframe's Properties): the sound's loudness on each frame drives an object on another
+    layer. Pick its **scale**, **alpha**, **X** or **Y offset**, **rotation**, or a graphic
+    symbol's **first frame**, and the value in silence and at the loudest frame. **Threshold**
+    ignores background noise, **Smoothing** calms the movement without moving the beat,
+    **Key every** animates on twos or threes, and stereo sounds can be measured by channel. The
+    keys are written as **keyframes**, or as a **motion tween's property curve** that the
+    Motion Editor shows.
+  * **Auto Lip-Sync** (Modify › Timeline, or **Lip Sync…** beside Looping for a graphic
+    instance): speech picks the frame of a graphic symbol of mouth poses for every frame, from
+    five mouth shapes (rest, open, wide, round, closed). Mouths are found by the symbol's frame
+    labels, as the Lip-sync mouth chart template names them, and can be changed. It listens to
+    where each frame's energy lies, with no speech recognition and nothing sent anywhere; it
+    is a first pass to polish by hand.
+  * **Everything previews live**: a graph of the sound's loudness with the threshold, the
+    value the keys follow and where each key lands (or a row per mouth), and the keys
+    themselves on the stage and the timeline. OK is one undo step; Cancel leaves nothing.
+  * Headless: `sound.to_keyframes`, `sound.lip_sync` and `sound.analyse` (levels or mouth
+    shapes per frame), in `anicraft-cli`, MCP and plug-ins. The same sound always gives the
+    same keys.
+  * Fixed: a test of the graphics-failure handling could fail at random when another test was
+    running the app at the same moment; it no longer shares state with them.
+* **Pen tool improvements** (fixes #319, ADR 0115, M1): the Pen now does what Animate's does
+  on the point you just placed and on paths you drew earlier.
+  * **Click the last point** to make it a corner, so the next segment leaves it sharp; click
+    it again, double-click, or press Enter or Esc to finish. **Drag from it** for a new
+    handle. **Alt-drag it** to draw its curve again, with the old curve in view until you
+    let go.
+  * **Shift** keeps new points and handles on steps of 45°, and the segment your next click
+    would add is previewed as it will curve.
+  * **On a selected path**: click a smooth point to make it a corner and a corner to delete
+    it, click the outline to add a point, and click an open end to carry on drawing the same
+    path (its other end closes it). **Ctrl-click** (⌘) selects a path with the Pen.
+  * A mark beside the pointer says what a click will do: plus, minus, caret, ring, slash or
+    square.
+  * Headless, CLI and MCP: `path.extend` continues an open path from either end.
+  * Not yet: continuing a merged line as the same stroke, and real pen cursors.
+* **Keep area for squash and stretch** (fixes #408, ADR 0115, M1): a **Keep area** checkbox
+  on classic, shape and motion tweens (Properties › Frame, and the Motion Editor). The tween
+  scales width and height geometrically, so a squash from 100 × 100 % to 200 × 50 % passes
+  through 141 × 71 % and keeps its area on every frame, where it used to bulge by 12.5 %.
+  * On a motion tween, stretch one direction and the other follows by itself; the Motion
+    Editor draws the curve it follows. Key it yourself at any time.
+  * Off by default and per tween. Tweens without it, and older files, play exactly as before.
+  * Every export shows it. Headless, CLI and MCP: `timeline.set_keep_area`.
+
+* **Bitmaps and sounds kept in Animate's own data format** come across from `.fla` and XFL
+  files. Animate often keeps a library image or sound only as its own data file in `bin/`
+  (no PNG, JPEG or WAV beside it); these used to be reported as "stored in Animate's own
+  format" and left out. Lossless bitmaps now decode with their transparency, and raw 16-bit
+  sounds come across as WAV, with the frames that play them. Variants not yet seen in real
+  files (other pixel formats, uncompressed or JPEG-backed bitmaps, compressed or 8-bit sounds)
+  are still named in the report with why. The decoder (`anicraft-flamedia`) is shared with the
+  Flash 8–CS4 importer, whose media streams hold the same bytes.
+* **Layer parenting** (fixes #388, ADR 0113, M7): a layer can follow another layer, as in
+  Animate, so a forearm moves with the upper arm while each keeps its own tweens.
+  * **Parenting view** in the timeline: the tree button beside **Layers** (or View › Parenting
+    View) shows a dot for every layer. Drag from a layer's dot to the layer it should follow;
+    a line joins them and chains step in like a tree. Click a dot, or right-click a layer and
+    choose **Parent**, to pick the parent from a menu or choose **No Parent**. Modify ›
+    Timeline › Remove Parent. The dots work from the keyboard and with screen readers.
+  * **The layer stays where it is** when you parent, re-parent or unparent it, in one undo
+    step. Deleting a parent layer leaves its followers in place.
+  * It follows the first object on the parent layer at every frame: position, rotation, scale
+    and skew, through tweens, motion guides and bones. Not colour effects, filters, opacity or
+    visibility. Chains can be as long as you need; a layer can't follow its own follower.
+  * You edit a parented layer on the stage as always: moving, transforming, typing a position
+    and drawing all go where you put them.
+  * The stage, Test Movie and every export show the same thing; the camera, layer depth, masks
+    and folders work as before. Files without parenting are unchanged.
+  * Headless, CLI and MCP: `layer.set_parent`, `layer.remove_parent`, `layer.parents`, and
+    `file.new_sample {"which": "arm"}` for an arm of three parented layers.
+  * Not yet: changing the parent part-way through the timeline; Edit Multiple Frames and
+    motion path editing in stage space on a follower; importing parenting from Animate files
+    (the format isn't publicly described).
+* **Several documents open at once, each in a tab** (ADR 0112, #420, M8).
+  * **Document tabs** below the menu bar: the file's name, a dot while it has unsaved
+    changes, and a × to close it. Click a tab to show its document, middle-click to close it,
+    drag it to reorder, right-click for Close, Close Others, Close All and showing the file
+    in your file manager. **Ctrl+Tab** / **Ctrl+Shift+Tab** and **Ctrl+PageDown** /
+    **Ctrl+PageUp** switch; **File › Close** (**Ctrl+W**) and **Close All** (**Ctrl+Alt+W**)
+    as in Animate; the Window menu lists the open documents.
+  * **Each document is its own**: undo history, selection, playhead, zoom and pan, timeline
+    scroll, Library and Motion Editor state are kept per tab; tools, colours and the panel
+    layout stay as they are.
+  * **New, Open, recent files, dropped files and restored copies open in a new tab**, so
+    opening a document no longer asks about (or replaces) the one you were in. A file that is
+    already open is shown instead. The untouched sample makes way for the first document.
+  * **Unsaved changes**: closing a tab asks about that document; quitting asks once and
+    lists every unsaved document, with Save All.
+  * **Autosave and crash recovery** keep one copy per open document and restore each into
+    its own tab.
+  * **Copy and paste between documents** brings the symbols, images and sounds the artwork
+    uses into the other Library, renamed when a name is taken ("Ball 2"); pasting again reuses
+    them. Before, a pasted instance could show a different symbol that happened to have the
+    same id, and images didn't come at all.
+  * Screen readers get a tab list of the open documents. A document that isn't shown keeps no
+    render caches.
+
+* **Lines are drawn once, with no darker edges where their pieces overlapped** (ADR 0110, M3).
+  A line used to be filled as many small overlapping pieces, and pixels on its edge where two
+  pieces met came out up to half a pixel too dark: along wide curves, at round corners and
+  ends, where dashes' round ends ran together, and as dark knots at the corners of outlined
+  rectangles at small sizes. A line is now filled as one outline, on the stage (GPU and CPU)
+  and in every render and export of pixels, so it looks the same as the fill Convert Lines to
+  Fills makes from it: identical with corners, flat or square ends and dashes on straight
+  runs, and within the renderer's 0.1 px flattening on curves and round ends.
+  * A see-through line that crosses itself, folds back, or has overlapping dashes is covered
+    once everywhere, as before, and now also exactly at the edges of the overlap.
+  * SVG and HTML exports of variable-width lines write one clean outline instead of hundreds
+    of overlapping pieces.
+  * Render time is unchanged for ordinary outlined artwork (2,000 outlined shapes at 1080p:
+    9.3 to 9.0 ms; the renderers get 3 to 4 times fewer edges) and 4 to 8 % more for scenes
+    made only of lines that cross themselves.
+* **The transformation point, a box that turns with the object, and layer opacity, from user
+  reports** (ADR 0111, M1).
+  * **Move the transformation point** (#302, #280, #178, #183): with Free Transform, drag the
+    white circle to where the object should turn; it snaps to the box's corners, sides and
+    centre (Alt places it freely) and can sit outside the box. Double-click it to centre it
+    again. Rotating turns about it, and Alt scales and skews about it.
+  * **A symbol instance keeps its point**: it is saved with the instance and used by Free
+    Transform, Rotate 90° and Flip, the Scale and Rotation fields in Properties, and classic
+    and motion tweens, so an arm keyed at two angles swings from its shoulder. Properties
+    shows it as **Pivot** with **Reset**; Modify › Transform › Reset Transformation Point.
+    Shapes, groups, text and several objects have a point while they stay selected with Free
+    Transform. Files and tweens made before this are unchanged.
+  * **The box turns with the object** (#175): one selected object shows its own box, turned,
+    scaled and skewed as it is, and its handles stretch it along its own sides.
+  * **Layer opacity** (#279): 0 to 100 % in Layer Properties and in the layer's right-click
+    menu, shown beside the layer's name. The layer fades as one (overlapping shapes don't show
+    through each other), a folder fades the layers in it, and it is in the movie: the stage,
+    Test Movie and every export.
+  * Headless, CLI and MCP: `modify.transformation_point`, `modify.reset_transformation_point`,
+    `layer.set_opacity`, and `opacity` on `layer.set_properties` and `layer.properties`.
+  * Changed: with Free Transform, a press on the very centre of the box now takes the
+    transformation point; drag anywhere else inside the box to move the object.
+
+* **Fixes from your reports: drawing, selection, transform and the timeline** (M1, ADR 0108).
+  * **Fixed: a drawing could vanish under a new brush stroke** (fixes #308). Where a stroke
+    crossed an older one at a shallow angle, the merge could lose the older fill, sometimes
+    the whole drawing. Such a merge is now refused and the new stroke stays whole on top, so
+    nothing drawn is lost.
+  * **Pasted merge-drawing shapes float** (fixes #391): Paste in Center and Paste in Place leave
+    them whole and selected, as in Animate, so a copy can be dragged off its original. They
+    join the drawing when deselected or let go after a move; Undo takes the paste back in one
+    step.
+  * **Paste takes a picture copied in another app** (fixes #263): a paint program's pixels or a
+    screenshot lands in the middle of the view as a bitmap, from the menu and with
+    **Ctrl+V**. Desktop app only; vectors from other apps are not read yet.
+  * **Timeline**: with several frames selected, **F6** and **F7** key every frame of the range,
+    not only the first (fixes #272). Selected keyframes show a hand pointer and drag away, a
+    press on the left of a keyframe no longer resizes the span before it, and a drag from an
+    unselected keyframe says how to move one (fixes #344). F7 on a keyframe keeps its drawing
+    and makes the blank keyframe on the next frame (fixes #372, already in 0.3.0).
+  * **Fill and Stroke in Properties**: turning a fill off and on brings back its colour or
+    gradient instead of white (fixes #292); with only an outline selected, Fill fills what it
+    surrounds (fixes #291); Stroke has a checkbox too, and the width stops at a hairline (0.1)
+    instead of removing the stroke (fixes #393).
+  * **Free Transform shows a rotate cursor** just outside the corners (fixes #194), so the
+    rotate zone can be found.
+  * **A relaxed double-click counts** (fixes #192): two clicks up to half a second apart are a
+    double-click, as on the desktop; before, selecting a fill with its outline often took
+    several tries.
+  * **A dragged edge bends into an even arc** wherever it is grabbed (fixes #186), instead of
+    bulging beside the pointer.
+  * **Resizing the Timeline or a dock keeps the artwork where it is on screen** (fixes #423;
+    after Call4han's #424). A view still as Fit in Window left it goes on fitting.
+  * **Selection dots hide behind masked artwork** only where its mask shows it (after
+    Untoldent's follow-up to #404), at the same speed.
+  * Checked and kept fixed with tests: a flipped symbol or image is no longer squashed by the
+    Properties panel, and undoes (fixes #310, #371); Break Apart works on an imported image
+    and a second time on text (fixes #341, #299).
+
+* **Modify › Shape, the colour picker's eyedropper and transformation origins, from user
+  reports** (ADR 0109, M1).
+  * **Convert Lines to Fills** (#179): each selected line becomes a fill of its exact outline
+    in the line's colour, with its caps, joins, dashes, dots and width profile. The outline is
+    made of curves, not flattened points: a straight line becomes four corners. In merged
+    drawing the fill joins the drawing; a drawing object keeps its fill and gets the outline
+    above it. Measured against what the renderer strokes: the same area to within a pixel.
+  * **Expand Fill…**: grow or inset the selected fills by a distance in stage pixels. Growing
+    rounds corners, insetting keeps them.
+  * **Soften Fill Edges…**: a soft edge of 1 to 50 bands of the fill's colour or gradient,
+    fainter outwards, added round the fill or taken from it.
+  * **The colour picker is an eyedropper** (#288): while any colour picker is open, click the
+    stage to take the colour drawn there, from gradients, bitmaps, lines and symbols alike; a
+    chip by the pointer shows it first, and Esc closes the picker without picking.
+  * **Transform about** (#296): with Free Transform, several selected objects turn, scale and
+    skew as one arrangement (as before), each about its own registration point, or each about
+    its own centre. The stage marks each point; Rotate 90° and Flip follow the choice; Modify ›
+    Transform › Next Transformation Origin can be given a key.
+  * Headless, CLI and MCP: `modify.lines_to_fills`, `modify.expand_fill`,
+    `modify.soften_fill_edges`, `paint.sample`, `modify.transform_origin`, and `origin` on
+    `modify.transform`, `modify.rotate_cw/ccw` and `modify.flip_h/v`.
+  * Fixed: zoomed in past about 2000 % on a wide dashed or tapering curved line, a stray disc
+    could appear on the line.
+
+* **Requests from the issue tracker: layers by drag, all-layer buttons, sizes and more** (M8).
+  * **Drag a layer to reorder it** (#407, and part of #241 and #331): drag a layer by its name;
+    a line shows where it lands, a folder lights up when the layer goes inside it, **Esc**
+    cancels. Folders, masks and guides move with everything in them, a drop is one undo step,
+    and the list scrolls when the drag nears its top or bottom. Headless: `layer.move {layer?,
+    before | after | into}`. The up and down buttons and menu items stay for the keyboard.
+  * **The eye, padlock and outline square above the layer names** show, lock or outline every
+    layer at once, as in Animate (#422); `all: true` (and `on`) on `layer.toggle_visible`,
+    `layer.toggle_lock` and `layer.toggle_outline`. The camera layer is left alone.
+  * **The line between the layer names and the frames drags** (#384), from 150 to 600 points;
+    double-click it to put it back. The width is kept in the preferences.
+  * **Symbol types are listed as Movie clip, Button, Graphic**, and Convert to Symbol offers a
+    movie clip the first time, as Animate does (#419). The `modify.convert_to_symbol` command's
+    own default is still a graphic, so scripts make what they made.
+  * **Size in Properties** (#294): the selection's width and height in stage pixels; a new
+    value stretches it from its top-left corner.
+  * **The Brush and the Paint Brush keep their settings between sessions** (#331): size, tip,
+    smoothing, pressure, taper and texture, each tool its own.
+* **Fixed: start-up, graphics and opening Flash files, from user reports** (ADR 0105, M8).
+  * Fixed: most `.fla` files saved by Flash CS5 to Animate were refused with "the archive is
+    damaged: the central directory is outside the archive" (#356, #385). Flash writes the
+    archive's closing record with the file list's size 54 bytes too large whenever `mimetype`
+    isn't the first file; AniCraft now reads those as Animate does. Archives that really are
+    damaged are still refused.
+  * Fixed: the cause of AniCraft closing as it opened or when its window was resized (#264,
+    #309, and most "won't open" reports: #421, #412, #313, #286, #285, #268, #164). The stage
+    handed its drawing to the graphics card while the window was setting itself up, which the
+    graphics library refuses ("Failed to wait for GPU to come idle before reconfiguring the
+    Surface"). 0.2.1 closed on that error; later builds survived it with a skipped frame and a
+    line about the graphics driver. Now it doesn't happen: stage drawing is handed over only
+    while a frame is being drawn. Measured: the error in 3 of 20 starts before, 0 of 20 after.
+  * Fixed: on a computer whose graphics driver crashes AniCraft as it starts, AniCraft opened
+    only every second time (#335). The way of drawing the window that crashed now stays last for
+    the next five starts, then gets one more chance, and is held back longer each time it fails
+    again (25, then 100 starts). `--renderer` still tries what you ask for first.
+  * Fixed: on Linux, after **Add to Applications Menu**, the menu and dock could keep showing a
+    generic icon when another installer had left an icon cache in `~/.local/share/icons`
+    (#348). The cache is brought up to date.
+  * The web version keeps fewer drawn frames in memory: 256 MB at most instead of 768 MB (#314:
+    900 MB for a short animation). The desktop is unchanged; idle, it uses no CPU.
+
+* **Fixes and polish from outside contributors** (M8). Thank you all.
+  * **Fixed: no menus on macOS** (fixes #187, #247, #398; Oskar Raszkiewicz). The window keeps
+    the standard macOS title bar and the menu row sits under it; before, the title bar covered
+    File, Edit and the rest unless the window was full screen (ADR 0006).
+  * **Fixed: Ctrl+C, Ctrl+X, Ctrl+V and Ctrl+Shift+V did nothing on the stage** on desktop builds
+    (fixes #197; jayzed80). They copy, cut, paste and paste in place again; text fields keep
+    their own copy and paste.
+  * **Fixed: grouped artwork in Animate documents came in scaled and moved twice** (fixes #411;
+    Vincent Agerbech, with the nested-group test from NetterSilver). A 50% instance in a group
+    drew at 25%; group members now land where Animate puts them.
+  * **Selected raw artwork is easier to read** (fixes #295; Untoldent): finer, staggered dots in
+    a colour that contrasts with each fill, stroke or gradient instead of blue and white ones,
+    thin selected lines stay visible, and artwork on top hides the dots under it.
+  * **Raw drawings act as one shape** (scks1): Align and Distribute keep a fill and its outline
+    together (fixes #301), Rotation and Scale in Properties turn and scale a selected raw
+    drawing about its centre (fixes #297), and changing the stroke of a whole raw drawing no
+    longer gives its fills a second outline (the doubled stroke of #389).
+  * **A group's registration point is the centre of what was grouped** (Koolskull, ADR 0073),
+    not the corner of the stage, so Rotation and Scale in Properties turn it about itself. The
+    artwork stays where it was; edit the group to move the point.
+  * **Edit bar** (Untoldent, gmrmad1): inside a symbol, group or drawing object, one click on the
+    scene name goes back to the scene and the arrow beside it opens the scene menu (fixes #353);
+    scene rows in that menu are clickable across their whole width; Insert › Scene is now
+    **New Scene**. The zoom percentage is a field you can type in, with its presets on the
+    arrow beside it (fixes #43).
+  * **Properties › Scale has a lock** (fixes #304; gmrmad1): with it on, changing one of width
+    or height changes the other in proportion.
+  * **Names are selected when a dialog opens** (fixes #196, #322; Untoldent): Convert to Symbol,
+    Rename Layer, Rename Scene, Layer Properties and the other name prompts, so typing replaces
+    the name.
+  * **Timeline** (gmrmad1): dragging the playhead on the ruler stops at the last frame that has
+    material (fixes #352), and a playhead past the end of a scene no longer shows the next
+    scene's artwork on the stage (fixes #305).
+  * **Camera** (Kushagra Kumar): with the camera layer hidden, Preview Through Camera no longer
+    blocks drawing on the stage (fixes #126).
+* **From outside contributors** (M8; thank you).
+  * **Free Transform skews** (by mypenc, #176, for #174). Drag the line between two handles
+    of the selection box to shear the artwork along that edge, as in Animate: the opposite edge
+    stays put, **Alt** skews about the centre, and the cursor shows the direction. One undo
+    step per drag; works with Edit Multiple Frames.
+  * **Fill and stroke alpha** (by Koolskull, #354, ADR 0102). The colour picker has a labelled
+    **Alpha** row (a slider and a percent) for a solid fill and for a stroke, on the Tools
+    squares, the Colour panel and Properties; hex takes `#rrggbbaa`. A clear fill is still a
+    fill; no fill is the type None. Each stop of a gradient keeps its own alpha and its marker
+    shows it. A brush stroke that isn't fully opaque stays its own shape over what is behind
+    it, so crossings darken, and the ink is drawn at that alpha while the pen is down. Opaque
+    strokes join as before.
+  * **Remote control: an assistant edits the window you have open** (by lienatanael-dev, #216,
+    ADR 0104, `docs/control-protocol.md`). `anicraft --control 9878` (or
+    `ANICRAFT_CONTROL_PORT`) lets an assistant edit the open document through a port on this
+    computer only; `anicraft-cli mcp --bridge 9878` is the MCP server's five tools acting on
+    that window. Edits show at once and undo with Ctrl+Z; they wait while you drag, so undo
+    steps never mix; the status bar says "Remote control on (port 9878)". Off unless you start
+    AniCraft this way. Each run has a fresh token in `control.json` in the settings folder
+    (readable only by you; `ANICRAFT_CONTROL_TOKEN` overrides it); anything that isn't a JSON
+    request with that token is refused. Added in review: the port closes with the window, a
+    connection that sends nothing is dropped after 10 s, the token file is always created new
+    and owner-only, and a portable install keeps it in its own folder
+    (`ANICRAFT_CONTROL_FILE` tells the bridge where).
+  * **Georgian, ready for its translation** (by Davit Matchakhelidze, #160). Builds made with
+    craft-fonts embed Noto Sans Georgian as a fallback face and offer Georgian (`ka`) once its
+    catalog is in craft-i18n; a build without the face doesn't offer it, and a damaged font
+    file is never loaded.
+* **Fixes and polish from outside contributors.** Thank you all.
+  * **Shape tweens carry a raw shape's line with its fill** (#119, NetterSilver): when the two keyframes' lines have different numbers of pieces (a triangle into a hexagon), the pieces join into outlines that morph as the fill does, with no side left bare and no line left standing; a line on one keyframe only grows in or shrinks away, and shape hints steer the line too.
+  * **Flipping no longer squashes a shape to 1 %** (#116, jayzed80): the Scale fields in Properties show a mirrored scale as a negative percentage and never rewrite a value they only show.
+  * **SVG path data**: long runs of implicit line, curve and move commands keep every point (Mex).
+  * **Scripts**: `Math.round` keeps negative zero and `Math.min`/`Math.max` order signed zeros as ECMAScript does, in Test Movie and the HTML player alike (Mex); a surrogate pair written as two `\u` escapes in a string makes one character (NetterSilver).
+  * **Strokes**: an odd dash list of 9 to 15 lengths repeats whole instead of being cut mid-pattern, and a dotted line's spacing stays in range under overshooting eases (NetterSilver).
+  * **Geometry**: a rounded rectangle with a negative size is the same box as the plain one (NetterSilver), and a matrix whose inverse would overflow has none (Mex).
+  * **Commands**: a `bezier` ease with a malformed entry is refused rather than half-read, and a colour starting with `##` is not a colour (NetterSilver).
+  * **CLI and MCP**: `anicraft-cli <subcommand> --help` (and `help <subcommand>`) print that subcommand's usage (#153, jayzed80); the usage says which frame numbers are 1-based and which 0-based (#152, jayzed80); the MCP render caption reads `1280×720` (#311, Efe Şahinbaş); `--help` lists the light theme (Mex).
+  * **Docs**: plug-in element kinds and `null` bounds, opening Animate files directly from the CLI, and status notes that had gone out of date (Mex). Localisation tests for Hebrew dual plurals and the product name (nocturney).
+* **Licences: the shared libraries' exceptions, and the licence check back in CI.** `symphonia` (MPL-2.0, sound decoding through `craft-audio`) and `jpeg-encoder` (IJG, JPEG export through `craft-image-codecs`) are accepted as crate-scoped exceptions, named in `NOTICE` and `ATTRIBUTION.md`, with the reasons in `docs/legal/compliance.md`. CI runs `cargo deny check licenses bans sources` in its own job again, since the shared gate doesn't.
+* **Filters: animated colours and switches, built-in presets, and filters on text** (ADR 0099,
+  M5).
+  * **Filter colours animate** in a motion tween: a glow's or shadow's colour, a bevel's shadow
+    and highlight, and each stop of a gradient filter's ramp. The Motion Editor has a row per
+    colour with a swatch (pick a colour to key it at the playhead); click the row for its Red,
+    Green, Blue and Alpha curves. Colours change the way a Tint does.
+  * **Quality, Inner, Knockout and Hide object animate as steps**: a key holds until the next
+    one, so a switch turns on exactly at its frame.
+  * Editing a filter's colour or a switch in Properties inside a tween keys it, like its numbers.
+  * **Classic tweens between different filter lists** now fade: a filter only one keyframe has
+    fades in or out, and the ones both have change from one to the other (before, the first
+    keyframe's filters held).
+  * **Built-in filter presets**: Soft Shadow, Hard Shadow, Neon Glow, Outline, Emboss, Engrave,
+    Soft Focus and Greyscale. They can't be deleted; untick one under **Built-in Presets** to
+    take it off the menu (`filter.preset_hide`).
+  * **Filters on text**: static, dynamic and input text take filters in Properties as movie
+    clips do, on the stage, in Test Movie and in every export, and they tween. Animate files'
+    filters on text fields now come in instead of being reported.
+  * Headless: `motion.set_key {property: "filter.0.color", color: "#ff3ea5"}` keys a whole
+    colour; channels and switches are `filter.0.color_red`, `filter.0.knockout` and so on.
+
+* **Mixed armatures: symbols and shapes in one armature** (ADR 0098, M7).
+  * A body drawn as a shape that bends can carry a head, hands or props that are symbol
+    instances, and an instance's bone can end on a shape that then gets bones of its own. One
+    armature can hold several shapes with bones.
+  * With the **Bone tool**, drag from a shape's bone end onto a symbol instance, or from an
+    instance onto a shape and on inside it. The **Selection tool** poses the whole chain by IK;
+    poses tween, and springs and joint translation act across both kinds.
+  * The **Bind tool** binds and paints the points of the shape the picked bone is inside.
+  * **Remove Bone** frees the instances and shapes the bone moved, as they look.
+  * Headless: `bone.add` takes `parent` (a bone to continue from) and shapes as `to`;
+    `bone.info` lists `members`, `shapes` and whether the armature is `mixed`.
+  * Files: a document with a mixed armature is saved as format version 4, which earlier
+    versions refuse with a clear message. Every other document is saved exactly as before.
+  * Fixed: duplicating a symbol that holds a shape armature kept the copy's shape from bending.
+* **Styled text: per-character and paragraph styles** (ADR 0085, M5).
+  * Select characters while typing on the stage and set their **font, size, colour, bold,
+    italic, letter spacing, superscript or subscript, underline and link** in Properties; the
+    section shows what the selection shares and marks the rest **mixed**.
+  * **Paragraph styles**: alignment, first-line indent, left and right margins and line spacing
+    per paragraph.
+  * Typing continues the style before the caret; copy and paste inside AniCraft keeps styles,
+    text from other apps pastes plain.
+  * Each run is shaped on its own and lines wrap across runs; outlines are stored as before, so
+    older files open and save unchanged. Every export draws each colour; SVG writes links.
+    Break Apart gives one shape per colour.
+  * **Animate files** keep their `DOMTextRun` styles in one block per field (they were split into
+    a block per style before), with superscripts, indents, margins and links.
+  * Headless: `text.style`, `text.paragraph`, `text.styles`; `text.create` and `text.edit` take
+    `runs` and `paragraphs`.
+* **Floating windows open below the menu bar**: no dialog (the Custom Ease window among them) can
+  cover File, Edit and View any more.
+* **Security: safer reads and temp files.** Import to Library checks an image's size (256 MiB) before reading it, and saves, audio exports and the video soundtrack write their temporary files under unguessable names, created exclusively.
+
+* **Saved commands (command macros)** (ADR 0097, M6).
+  * In the **History** panel, **Ctrl+click** steps (Shift+click a range) and choose **Save As
+    Command…**: the steps come back at the end of the **Commands** menu, to run on whatever is
+    selected as **one undo step**. Steps that name a layer or object of this document act on the
+    active layer or the selection instead; a step that can't be kept (the clipboard, particular
+    path points or Library items) is named with the reason.
+  * A run that fails at a step changes nothing and says which step stopped it.
+  * **Commands › Manage Saved Commands…**: run, reorder, rename, delete, give a **shortcut** (the
+    Keyboard Shortcuts editor, under Commands) and add one from a file. **Commands › Run
+    Command…** runs a saved command file.
+  * Saved commands are small JSON files in the settings folder's `Commands`, easy to share. They
+    may do only what a plug-in may (no files, clipboard or preferences), and plug-ins can't run
+    them. `anicraft-cli run` takes them; `macro.*` commands work headless and over MCP.
+* **Search the user guide, and help for what you are working on** (ADR 0096, M8).
+  * **Search** in every page of the bundled guide, offline: results as you type with the
+    chapter, heading and a passage with your words marked; `/` goes to the field, arrows move
+    through results, Enter opens one. `anicraft-cli guide search <words>` prints the same results.
+  * **F1** opens the guide at the section for the dialog in front, the panel or tool under the
+    pointer, the focused panel or the tool in hand (F1 on the Bone tool: building an armature).
+    Also **Help › Help for This**, **Help › Search the User Guide**, **? Help for…** in every
+    panel menu, and F1 on a command in the command palette.
+  * The keyboard shortcut editor moves from F1 to **Ctrl+Alt+Shift+K**, as in Animate.
+  * A new chapter, **Using this guide**.
+
+* **Sound output polish** (ADR 0095, M5).
+  * The playhead follows the sound being **heard**: the device's latency is taken off and slow
+    frames are dropped rather than drifting (within a frame over an hour of play in tests).
+  * **Event sounds play to their end** when Loop Playback goes round and after the playhead stops
+    on the last frame; pressing Enter stops all sound.
+  * **Volume and mute** in the timeline header (also **Control › Mute Sounds** and **Preferences ›
+    Sound**): for listening only, kept in your preferences, never in exports.
+  * **Control › Audio Scrubbing** turns scrubbing off or on; a scrub plays at least 1/20 s.
+  * No sound device, or one unplugged mid-play, never crashes: playback carries on silently with a
+    notice and a log line, and the next play opens the device again.
+  * The **web version plays sound** through Web Audio.
+* **Portable copies and AppImage desktop integration** (ADR 0094, M8).
+  * **The Windows zip and the Linux tar.gz are portable**: preferences, autosaved work, logs,
+    plug-ins, templates, brushes, filter presets, workspaces and recent files stay in a `data`
+    folder beside AniCraft. A file named `anicraft-portable` next to the program (or next to
+    `AniCraft.app` or an `.AppImage`) is what makes a copy portable; delete it to use your user
+    folder. A portable folder that can't be written falls back to your user folder and says so.
+  * **Preferences › About** shows the version, whether this copy is installed or portable, and
+    every folder AniCraft keeps things in, each with an Open button.
+  * **AppImage: Add to Menu.** The first start from an AppImage offers once, in a card that
+    nothing waits on, to add AniCraft to your applications menu and open `.anicraft`, `.fla` and
+    `.xfl` files with it. Only `~/.local/share` changes; Preferences › About removes it again,
+    and the entry follows the AppImage when you move or update it. Headless:
+    `desktop.integrate`, `desktop.remove`, `desktop.status`.
+  * **Store readiness:** a Packaging lint job validates the Flatpak manifests, the AppStream
+    metainfo (`appstreamcli validate`), the desktop entry and any winget or MSIX manifests.
+    Nothing is submitted.
+
+* **Brushes and erasing, second slice: tilt, textured brushes, erasing inside symbols, profiles
+  in the merge** (ADR 0093, M7).
+  * **Pen tilt** shapes the Brush: it turns the tip with the way the pen leans and paints up
+    to twice as wide as it lies down (the Paint Brush too). A mouse is never affected. Desktop
+    systems don't pass tilt on to AniCraft yet, so the Tilt options stay hidden in Properties
+    until a pen reports it; scripts and MCP send it in `draw.brush` points as
+    `[x, y, pressure, altitude, azimuth]`.
+  * **Textured brushes**, still vector: **Texture** lets a fixed paper grain show through the
+    paint, **Scatter** throws dabs either side of the stroke. New built-in brushes **Charcoal**
+    and **Spatter**.
+  * **Variable-width lines are merged drawing**: a line across one, or the Eraser, cuts it, and
+    each piece keeps the widths it had there. Pressured Paint Brush lines are raw now.
+  * **Erased gradients** keep their gradient in place in every piece.
+  * **Erasing inside symbols**: open a symbol or drawing object (double-click) and the Eraser
+    erases its lines and fills; on the stage it keeps them and the status bar says how.
+  * Fix: the curve fitter could send a handle far off on a tiny, nearly closed stretch.
+* **Surviving graphics card failures, and filters in the Motion Editor** (ADR 0092, M3).
+  * **The stage keeps drawing when the graphics card fails mid-session**: the CPU takes it over
+    at once, the status bar says so, and the graphics card is tried again after 3, 15, 60 and
+    300 seconds (sooner when the window is resized). Preferences › Stage says why.
+  * **A graphics driver error no longer closes AniCraft** (#255: `Surface::configure` "Failed to
+    wait for GPU to come idle"): the error goes to the log, unsaved work is autosaved at once,
+    and a surface that fails is reconfigured, then made anew. If the window loses its graphics
+    device, AniCraft saves the work, reopens the window a safer way and offers the work back;
+    the next three starts try that safer way first (#207).
+  * **Filters animate in the Motion Editor**: each filter of a movie clip in a motion tween lists
+    its numbers (Blur X/Y, Strength, Angle, Distance, Adjust Color's four) under its name, with
+    curves, keys, eases and retiming like the other properties. Changing a filter in Properties
+    with the playhead inside the tween keys it; reordering or removing filters takes their keys
+    along. Headless: `motion.set_key {"property": "filter.0.blur_x", …}`; files keep the tracks
+    under `filter_tracks`, so older builds still open them.
+
+* **Shape armatures, second slice: painted weights and reshaping** (ADR 0090, M7).
+  * The **Bind** tool's **Paint Weights** (Properties › Bone) brushes a bone's influence onto
+    the points of its shape: **Add**, **Subtract** or **Smooth**, with a size (`[` and `]`)
+    and a strength, fading to the brush's rim. The bone's share shows live as a heat map on the
+    outline and its points, blue (none) to red (all). Each point's weights always add up to
+    100 %, painted points stay as painted when bones are added, and a stroke is one undo step.
+  * **Weights as numbers**: Properties › Bone shows a point's share of the bone as a field to
+    type in, and every bone the point follows. Click a point or type its number.
+  * **Reshaping a shape with bones**: at the rest pose, Subselection moves, adds, deletes and
+    converts its points. The bones keep their binding: new points blend their neighbours'
+    weights, deleted ones drop theirs, and every pose bends the new outline.
+  * Headless: `bone.paint_weights`, `bone.set_weight`; the `path.*` point commands reshape a
+    bound shape at rest.
+* **Filters, second slice: order, on/off, copy and paste, presets** (ADR 0091, M5).
+  * **Reorder filters** in Properties › Filters: drag a filter by its grip, or focus the grip
+    and press Alt+Up/Alt+Down, or right-click for Move Up/Down. The order changes the picture
+    (filters apply from the top down).
+  * **Switch a filter off** with its eye: it keeps its settings and draws nothing, on the
+    stage and in every export (SVG, HTML canvas, Lottie, video, images). Enable All and
+    Disable All in the **…** menu. Animate files' switched-off filters now come in switched
+    off instead of being dropped.
+  * **Copy and paste filters** between movie clips and buttons (Copy All Filters, Copy Filter,
+    Paste Filters).
+  * **Filter presets**: Save as Preset…, apply by name (replaces the filters, undoable),
+    rename, delete (asks), and export or import them as a small JSON file. Presets are kept in
+    your preferences, for any document.
+  * Classic tweens keep tweening filter values when a filter is switched off; tests cover a
+    blur and a glow at a tween's midpoint.
+  * Headless: `filter.move`, `filter.enable`, `filter.remove`, `filter.copy`,
+    `filter.paste`, `filter.preset_list/save/apply/rename/delete/export/import`, and
+    `enabled` in `element.set_filters`.
+* **Lottie export with real keyframes and eases** (ADR 0089, M4).
+  * Tweens become **Lottie keyframes with Lottie's own Bézier eases** instead of a key at every
+    frame: No Ease, Classic Ease, Bézier handles, Quad, Cubic, Back and Bounce, and custom
+    curves (a key per piece) come across exactly, and the motion is smooth on any screen.
+  * Objects that move, turn or scale keep their outline and move as a whole (an animated group
+    transform: position, rotation, skew, scale); shape tweens between outlines of one
+    structure are shape keys; colours, gradients, strokes, opacity and masks are keyed the
+    same way.
+  * Every frame still shows exactly what AniCraft shows: each eased span is checked at every
+    frame, and what no Lottie ease draws (Elastic, Sine, curved motion guides, tweens inside
+    tweening symbols) stays frame by frame and is reported once.
+  * Files are much smaller: the demo 46.7 → 10.4 kB, a 240-frame stress movie 14.5 → 1.45 MB
+    (and it exports in 360 ms instead of 931 ms).
+  * A playback parity test plays the exported file with a Lottie player written from the
+    public format description through the CPU oracle at every frame, for the sample scenes, a
+    movie of every tween and ease, and the XFL corpus.
+
+* **Plug-ins, second slice: export formats and eases** (ADR 0088, M6).
+  * **Export-format plug-ins** appear in **File › Export** below the built-in formats. Their
+    **Export** window has the plug-in's options, the frames and the file, then a progress bar
+    and **Cancel** while the export runs in the background. The plug-in gets the movie's
+    evaluated frames, never the document, and AniCraft writes the file it returns (at most
+    64 MB). Replacing a file asks first.
+  * **Ease plug-ins** add eases to every ease menu, under **Plug-in eases**. AniCraft samples
+    each ease once when the plug-in loads, and a tween keeps the curve, so the movie plays the
+    same without the plug-in.
+  * Hostile plug-ins stop with a clear message: endless loops, huge or misplaced output, eases
+    that give NaN, leave −10..10 or miss 0 and 1 at their ends.
+  * Samples: **Plain Text Frames** (an exporter) and **Stepped Eases** (Stepped 2, 4, 8, Smooth
+    Steps 4), built and run in CI; the guest SDK gains `exporter!`, `ease!`, `movie()` and
+    `frame()`.
+  * Headless: `file.export_plugin`, `file.export_formats`, `{"plugin", "ease"}` and
+    `{"sampled"}` easing params, plug-in eases in `ease.list`; `anicraft-cli export --format
+    <id>` (built-in formats too) and `anicraft-cli formats`.
+* **Dockable panels, second slice** (ADR 0087, M8).
+  * **The tools move like any panel**: drag the grip at the top of the tools (or use its
+    menu) to put them in a slim bar on any side, as a tab in a dock (laid out in as many
+    columns as fit), or floating. Older preferences keep them on the left.
+  * **Floating windows hold several tabs**: drop a tab on a floating window, or use the panel
+    menu's **Stack With**. **Drag a floating window back into a dock** by its grip (or its
+    title bar inside the editor), with the same drop targets as a tab; **Dock** puts each
+    panel back where it came from.
+  * **Docks collapse to icons**: the » button (or the panel menu) shrinks a dock to a strip
+    of panel icons, names as tooltips; a click opens the panel over the stage, Esc or a click
+    outside closes it. Ctrl+F6 and the Window menu reach panels there.
+  * **Manage Workspaces…**: rename and delete your own workspaces (delete asks with a second
+    click); built-in ones can be reset but not deleted.
+  * **Panels fit narrow docks**: at the narrowest side dock (now 200 pt) form rows put their
+    value under the label and fields shrink, so nothing runs off the edge (Properties' "Snap
+    to objects", the stage size, the Align buttons and "To stage" did); a test checks every
+    panel at that width in English and the pseudo-locale. Long section titles end in "…".
+  * Fixed: clicking a tab above or below the stage could start a drag instead of showing it.
+
+* **Animate files: sounds, videos and more archive layouts** (ADR 0086, M4).
+  * Frame sounds keep their **effect**: Left or Right Channel, the fades, or a custom envelope.
+  * Sounds and videos that don't come across are **named in the report** with the reason
+    ("theme.aif: AIFF", "voice.wav: WAV in IMA ADPCM", "intro.flv: FLV, On2 VP6, 4.5 s");
+    `file.open` returns them as `named`.
+  * A **Screen Video** comes in as a still of its first frame, in the Library and where the
+    video was placed; other videos are named with their format and length.
+  * A **zipped XFL folder** (one top folder, `__MACOSX` ignored) and a **self-extracting
+    archive** renamed to `.fla` open like any `.fla`.
+  * The corpus gains `sounds` and `video` packages and six archive layouts.
+* **Motion Editor and timeline retiming** (ADR 0083, M2).
+  * **Moving keys in time** in the Motion Editor: drag a key sideways. It snaps to frames and
+    stops next to its neighbours, and the value and ease go with it. Shift-click picks keys
+    across properties, the new **All** lane picks every property's keys on a frame, and with
+    the curve focused Left and Right (Shift: ten frames) move the picked keys. One undo step
+    per drag.
+  * **Stretching tweens**: dragging a span's end stretches a motion tween's property keys in
+    proportion, as in Animate (Shift keeps them in place). Classic and shape tween spans
+    stretch too.
+  * **Moving and copying tween spans**: a click picks a whole motion tween span, and dragging
+    it (or a selection of whole tween spans) moves it at its length. **Alt-drag** copies it.
+  * **Split Motion** and **Join Motion** in the span's context menu and in Modify ›
+    Timeline. Splitting and then joining gives the original tween back.
+  * **Dock tabs** never run under a panel's menu button: they shrink with an ellipsis (the
+    full name is in the tooltip), and at the narrowest the strip scrolls.
+  * Headless: `motion.move_keys`, `timeline.resize_span`, `timeline.move_spans`,
+    `motion.split`, `motion.join`.
+
+* **Bones, second slice: springs, joint translation and editing members** (ADR 0084, M7).
+  * **Joint translation**: Properties › Bone › X/Y translation lets a joint slide along the
+    axes of what the bone starts on, freely or within limits (pixels). Slides are part of each
+    pose and tween with it; the Selection tool's IK turns joints first and slides them only to
+    reach where turning can't.
+  * **Springs**: per-bone Spring (strength) and Damping, 0 to 100. A sprung bone lags behind
+    and swings past its pose as the bones it hangs from move, then settles, chaining down a
+    tail. Evaluated as a pure function of the motion up to the frame (no stored state, bounded
+    replay of at most six seconds), so seeking equals playing bit for bit, and the stage, Test
+    Movie and every export show it. Springs: Enable turns an armature's springs off for posing.
+  * **Members edited in place**: picking a bone selects the instance it moves; its colour
+    effect, blending and filters change on every pose, one undo step, the armature intact.
+  * Headless: `bone.set_translation`, `bone.set_spring`, `bone.enable_springs`, `slide_x` /
+    `slide_y` on `bone.pose`; `bone.info` reports slides, springs and each bone's swing.
+* **Ease presets, custom eases and saved eases** (ADR 0081, M7).
+  * One ease menu in the timeline header, Properties › Frame and the Motion Editor: No Ease,
+    **Classic Ease** with a strength, and **Quad, Cubic, Quart, Quint, Sine, Back, Circ, Bounce
+    and Elastic**, each In, Out and In Out, drawn as curves; then your saved eases.
+  * **Custom Ease** window: click the curve to add a point, drag points and handles (one undo
+    step per drag), double-click for smooth or corner, right-click to delete, type a point's
+    time and value, or use the keyboard (`[` `]`, arrows, `S`, `+`, Delete). Overshoot is
+    allowed; time never runs backwards.
+  * **Saved eases** live in the document and are offered to every classic tween and Motion
+    Editor property; **Copy Ease** / **Paste Ease** carry an ease between tweens.
+  * Classic tweens can **ease each property separately** (position, rotation, scale, colour,
+    filters), and instance filters now tween.
+  * Animate files: custom eases of several segments and per-property eases import exactly.
+  * Headless: `ease.info`, `ease.set`, `ease.add_point`, `ease.move_point`, `ease.move_handle`,
+    `ease.delete_point`, `ease.convert_point`, `ease.separate`, `ease.save`, `ease.delete`,
+    `ease.rename`, `ease.list`, `ease.copy`, `ease.paste`; `timeline.set_easing` takes `group`
+    and every ease (`{"saved": name}`, `{"custom": …}`).
+
+* **Camera, second slice: layer depth, attaching layers and colour** (ADR 0082, M7).
+  * **Layer depth in perspective**: through the camera, a pinhole with a fixed focal length
+    (1,000 px), a deeper layer moves less when the camera pans and grows less when it zooms;
+    deeper layers draw behind nearer ones (ties in timeline order). The camera at rest shows
+    every layer as drawn, and depth 0 is bit-for-bit what it was. A layer the camera has passed
+    isn't drawn.
+  * **Depth over time**: key a layer's depth on any frame; it tweens linearly between keys.
+  * **Window › Layer Depth**: the layers by depth, nearest first, each with a track to drag
+    nearer or farther, its value, a key diamond and Attach.
+  * **Attach Layer to Camera**: a camera toggle on each layer's timeline row; an attached layer
+    stays where it is on screen while the camera moves (titles, HUDs).
+  * **Camera colour effects**: Brightness, Tint and Advanced (no alpha), in Properties and
+    `camera.set`, tweened, in every export.
+  * **Editing while previewing**: with View › Preview Through Camera the Selection tool picks
+    and moves artwork where the movie shows it, mapped back through the camera and the layer's
+    depth.
+  * Every export (PNG, sequences, GIF, video, SVG, Lottie, HTML canvas), Test Movie and the GPU
+    stage see the same picture. Headless: `layer.set_depth {key, frame}`,
+    `layer.remove_depth_key`, `layer.set_attached`, `layer.depths`, `element.pick {view:
+    camera}`; `camera.info` reports `color_effect`.
+  * Changed: depth now also scales under the camera's zoom (it was pan-only); files with a
+    depth and a zoomed camera look different.
+
+* **Drawing parity leftovers** (ADR 0080, M1).
+  * **PolyStar options**: Shape (**Polygon** or **Star**), **Sides**/**Points** (3 to 32) and
+    **Point size** (0 to 1; at 1 a star is the polygon through its tips) in the tool's options.
+    It merges or draws objects like the other shape tools.
+  * **Paint Selection** and **Paint Inside** brush modes: the paint is clipped exactly to the
+    selected fills, or to the fill (or the empty area closed off) where the stroke starts, and
+    never covers lines. Paint Selection keeps the selection for the next stroke.
+  * **Double-click a drawing object** (or Ctrl+E) to edit it in place, as groups and symbols
+    open: inside, its raw shapes merge only with each other. It closes as one drawing object
+    again; opening and closing it without an edit changes nothing.
+  * **Modify › Transform › Envelope**: corner and tangent handles bend the selected shapes and
+    drawing objects through a Bézier patch, one undo step per drag. Like Animate, the bend is
+    baked into the shapes, so there is no Delete Envelope.
+  * Headless: `shape`, `sides`, `point_size` on `draw.star`; `selection` and `inside` modes on
+    `draw.brush`; drawing objects on `symbol.edit`; `modify.envelope`,
+    `modify.envelope_move`, `modify.envelope_close`.
+
+* **Asset Warp** (M7, ADR 0079; refs #213).
+  * **Added**: the **Asset Warp** tool (**Shift+Q**). Click a shape or a bitmap to pin it (the
+    first pin covers it with a warp mesh), drag a pin to bend the artwork around the others,
+    live, one undo step per drag; Delete removes the picked pin. Bending is rigid moving least
+    squares, so the artwork stays as rigid as it can near the pins.
+  * **Added**: pin poses per keyframe, tweened with classic tweens and their easing; a pin added
+    later lands on every keyframe of the artwork. Properties › Asset Warp sets the mesh's
+    resolution and removes pins or the whole warp (also in Modify › Asset Warp).
+  * **Added**: bitmaps bend in the renderer and on the GPU stage (the same prepared image, so
+    they match exactly) and in every raster export; SVG writes a bent bitmap as an image; HTML
+    and Lottie report it. Warped shapes are bent outlines everywhere.
+  * **Added**: commands `warp.add`, `warp.pin_add`, `warp.pin_move`, `warp.pin_remove`,
+    `warp.remove` and `warp.info`, for scripts, plug-ins, the CLI and MCP.
+* **Swatches panel** (M1, ADR 0078).
+  * **Added**: **Window › Swatches**, the document's saved colours and gradients, saved in the
+    document (new documents and older files start with a default set). Click a swatch to apply
+    it to the selection and the tool colour, to the stroke or the fill, whichever is active
+    (the Tools panel's and Colour panel's squares choose, or the panel's own toggle); gradients
+    go to the fill. Add the current colour or gradient, Duplicate, Delete, drag to reorder
+    (Alt+arrows from the keyboard), names on hover, Clear and Load Default Swatches. Every
+    change is one undo step.
+  * **Added**: Import and Export Swatches as a small JSON swatch file, and import of GIMP `.gpl`
+    palettes. Adobe's `.aco`, `.ase` and `.clr` are proprietary and not read.
+  * **Added**: the colour picker shows the document's swatches, and the fill picker its gradient
+    swatches.
+  * **Added**: commands `swatch.list`, `swatch.add`, `swatch.remove`, `swatch.move`,
+    `swatch.duplicate`, `swatch.rename`, `swatch.apply`, `swatch.clear`, `swatch.reset`,
+    `swatch.import` and `swatch.export`, for scripts, the CLI and MCP (plug-ins may edit swatches
+    but not read or write swatch files).
+  * **Fixed**: the timeline's layer footer cut **Delete** to "Del…" at the default window size
+    since docking. Its buttons are now icon buttons (New Layer, Delete, New Folder, Up, Down),
+    named for screen readers, that fit at any size and in any language.
+* **Rulers, grid and guides** (ADR 0076, M1).
+  * **View › Rulers** (**Ctrl+Alt+Shift+R**): rulers along the top and left of the stage, in
+    pixels from its corner, following zoom and pan and marking the pointer.
+  * **Guides**: drag one out of a ruler; drag it with the Selection tool to move it, or back
+    onto a ruler to delete it. Each scene keeps its guides in the document. **View › Guides**:
+    Show (**Ctrl+;**), Lock (**Ctrl+Alt+;**), Snap to Guides (**Ctrl+Shift+;**), Edit Guides
+    (**Ctrl+Alt+Shift+G**: colour, accuracy, and every guide by position, so the keyboard can
+    add, move and delete them), Add Guide and Clear Guides.
+  * **Grid**: **View › Grid** › Show Grid (**Ctrl+'**), Snap to Grid (**Ctrl+Shift+'**), Edit
+    Grid (**Ctrl+Alt+G**: spacing, colour, show over objects, accuracy up to Always snap).
+  * **Snap to Pixels** in View › Snapping, next to Snap to Objects, Grid and Guides.
+  * One snap engine for every drawing tool, the Selection tool's moves (symbols, text and
+    bitmaps now snap by their box's corners and centre) and Free Transform's handles, in a
+    fixed order: point, guide, line, grid, pixel.
+  * Shown on the stage only, never in Test Movie or exports.
+  * Headless: `view.*` commands (`view.guide_add`, `view.grid_set`, `view.guides_clear`, …)
+    and `view.aids`.
+
+* **A light theme** (ADR 0077, M8). Fixes #227.
+  * **Preferences › Appearance › Theme** offers **Light** beside **Dark (Graphite)** and **High
+    contrast**: light grey panels, near-black text, hairline-edged buttons and fields, soft
+    shadows, and the timeline's mint, violet, amber and sky blocks in deeper tones made for a light
+    background. Applied as you click, no restart.
+  * **Follow system** now follows your system's light or dark mode as well as its
+    contrast setting: Windows' app mode, macOS' Appearance, the Linux desktop's colour scheme and
+    the browser's `prefers-color-scheme`. The window's title bar follows too.
+  * `anicraft --theme light` (also `dark`, `high-contrast`) previews a theme for one run.
+  * Every palette is checked by the contrast test (WCAG AA text, 3:1 controls and focus).
+
+* **Gradient editor, the Gradient Transform tool and Lock Fill** (M1, ADR 0074; #208, #203).
+  * **Added**: gradients in the colour picker. The fill's picker (the Tools panel's Fill square,
+    and every Fill swatch in Properties) starts with the fill's type: None, Solid, Linear,
+    Radial or Bitmap. A gradient shows a bar of colour stops (click to add, drag to move, drag
+    off to remove; arrow keys and Delete on a focused stop), overflow (Extend, Reflect, Repeat),
+    Linear RGB and a radial gradient's focal point, above the same swatches, mixer and hex
+    field, which then set the picked stop's colour and opacity. A gradient's swatch in
+    Properties shows its ramp. One picker, as Animate has one Color panel; the fill's No Colour
+    is its type None.
+  * **Added**: the **Gradient Transform** tool (**F**): move, turn, stretch and resize a gradient,
+    move a radial gradient's focal point, and scale, turn and skew a bitmap fill. Each drag is
+    one undo step.
+  * **Added**: **Lock Fill** for the Paint Bucket and the Brush. Without it, gradients and bitmaps
+    are fitted to each shape, as in Animate; the Eyedropper turns it on for what it picks.
+  * **Added**: commands `paint.set_fill`, `paint.transform_fill` and `paint.lock_fill`, for
+    scripts, the CLI and MCP.
+  * **Improved**: gradients keep their overflow, Linear RGB, focal point and elliptical shape
+    from Animate files and SVG drawings, on the GPU stage and in SVG export (HTML canvas draws
+    them as near as canvas can). Radial gradients on skewed shapes are now drawn exactly.
+* **Dockable panels and workspaces** (M8, ADR 0075, fixes #249).
+  * Drag any panel's tab to dock it on any side of the stage (the timeline above the stage, for
+    example), stack it with other panels as a tab, or float it in a window of its own (inside
+    the editor where a system can't open one). Docks and the lines between panel groups resize,
+    groups fold, and every panel has a menu (☰, or right-click its tab) to dock, float or close
+    it from the keyboard.
+  * **Window** lists every panel; choosing one brings it forward, reopening it where it was.
+  * **Window › Workspace**: Essentials (the layout so far), Animator and Designer, your own with
+    **Save Workspace…**, and **Reset**. Where everything is is kept in your preferences.
+  * New **Colour** (stroke and fill, Swap, Black and White) and **Output** (Test Movie's lines,
+    kept after it closes) panels. Ctrl+F6 visits every docked panel in the order they are docked.
+* **Groups and Combine Objects** (ADR 0073, M1; issues #206, #229).
+  * **Modify › Group** (**Ctrl+G**) and **Ungroup** (**Ctrl+Shift+G**): keep artwork together
+    without a Library symbol. Double-click a group to edit it in place (the rest dims, the edit
+    bar says `Scene 1 › Group`); groups nest; merged drawing inside a group only cuts and joins
+    the shapes in that group. Ungroup puts everything back exactly where it showed. Break Apart
+    on a group ungroups it.
+  * **Modify › Combine Objects › Union, Intersect, Punch, Crop** on two or more selected shapes,
+    with the exact geometry of merge drawing.
+  * **Selection tool**: **Alt-drag** (Option-drag) to drag a copy away; **Shift** keeps a move
+    horizontal, vertical or at 45°.
+  * **Break Apart** on a group ungroups it; its merged drawing merges with the drawing below.
+  * Animate files keep their groups (`DOMGroup` used to be flattened).
+  * Headless: `modify.group`, `modify.ungroup`, `modify.combine {op}`, `symbol.edit {id}` on a
+    group.
+
+* **Fixed: start-up, files and display, from user reports** (M8).
+  * Fixed: Flash files that opened in 0.1 no longer opening (#226). One damaged or unreadable
+    part of a `.fla` (a bitmap, a sound, a library symbol) no longer stops the whole file from
+    opening: the rest opens and the report says what was left out. A file double-clicked or
+    opened with **Open With** that can't be opened now says why in the status bar instead of
+    quietly showing the sample, and `anicraft-cli info`, `render` and the export commands open
+    `.fla` and `.xfl` files too.
+  * Fixed: Animate documents opening on a black stage instead of white (#163).
+  * Fixed: AniCraft not opening at all on some laptops with two graphics chips, such as the
+    Surface Book 2 (#207). If a way of drawing the window fails, AniCraft now tries the next one
+    (on Windows: DirectX 12 on the built-in chip, then OpenGL) instead of exiting, and a start that
+    crashed inside a graphics driver tries that way last next time. If nothing works, a message
+    says so. A start-up log in the settings folder (`Logs/anicraft.log`) records what was tried,
+    to attach to a bug report.
+  * New: **Preferences › Stage › Window graphics** chooses how the window is drawn (Automatic,
+    DirectX 12, Vulkan, Metal or OpenGL), for windows that flicker or flash black (#255).
+    `--renderer dx12`, `vulkan` and `metal` now pick that interface; before, they all meant the
+    default.
+  * Fixed: the selection shading on shapes stopping part way down when zoomed in or on a big
+    shape (#204). The dot pattern now covers the whole shape and its outline at any zoom, and
+    costs the same however much of the screen it covers.
+  * The web version's download is now built by `packaging/web/package.sh` and checked in CI; the
+    README no longer suggests releases carry it yet (#210).
+* **Drawing tools and colour fixes from user reports** (M1).
+  * **Fixed**: the Fill and Stroke colour squares in the Tools panel did nothing when clicked.
+    They open the colour picker now, with No Colour, and recolour selected shapes (#246).
+  * **Fixed**: the colour picker had no hex field. Every colour swatch's picker shows the colour
+    as `#rrggbb` and takes one you type (#201).
+  * **Fixed**: the colour picker had no web-safe palette. It opens on Animate's 216 web-safe
+    swatches, with greys and primaries beside them and the colours you mix or type in a row
+    below; **Mixer** has the full picker (#248).
+  * **Fixed**: the Pencil's Properties showed a Fill swatch, though the Pencil only draws lines.
+    The Pencil and the Line tool show only the stroke now (#252).
+  * **Fixed**: a squiggle drawn with Object Drawing on was trapped in its object. **Modify ›
+    Break Apart** (Ctrl+B) now turns a drawing object into merged drawing you can edit (#253).
+  * **Fixed**: the Width tool didn't thicken a line when you dragged on it, the pointer didn't
+    change, and the marker was a tiny dark box. A drag on the line widens it there, the pointer
+    is a crosshair (an add pointer over a line), and the marker is a white box with handles
+    (#250).
+  * **Fixed**: every new line segment came with a scale gizmo whose handles couldn't be dragged,
+    and a box appeared after every brush or pencil stroke. As in Animate, what you draw isn't
+    left selected, and the Selection tool's box no longer shows handles that do nothing (#205,
+    #243).
+  * **Fixed**: Ctrl-dragging a shape's edge made a smooth curve. It adds a corner point where you
+    pressed, with straight sides on a straight edge (#200).
+* **Filters, Subtract and Invert in HTML canvas export** (ADR 0072, M6). Exported web pages now
+  show every filter (Drop Shadow, Blur, Glow, Bevel, Gradient Glow, Gradient Bevel and Adjust
+  Color, with inner, knockout, hide object and Inner/Outer/Full) and the Subtract and Invert blend
+  modes as AniCraft draws them, in every browser: the page runs a port of AniCraft's own filters
+  over the symbol's pixels instead of the browser's effects, and shadows and glows reach onto the
+  stage from symbols beside it. A filtered symbol that doesn't change is filtered once. Tested
+  against AniCraft's renderer pixel by pixel (35 filter set-ups at three view scales, within
+  1/1000) and checked in a browser. At 1080p the demo's filtered symbols cost 3.4 ms a frame while
+  they change; one covering the whole frame 50 to 150 ms. The export report no longer lists them.
+* **Timeline, bones, menus and stage fixes from user reports** (M1).
+  * **Fixed**: F5 with no frames selected only extended the active layer. It now extends every
+    layer that has frames at or after the playhead, as in Animate, and leaves the layers that end
+    before it alone (#242).
+  * **Fixed**: after F5, F6 or F7 you had to select the next frame by hand. F5 now moves onto the
+    frame it adds, and F6 or F7 on a keyframe makes the new keyframe on the next frame and moves
+    there, so draw, F6, draw keeps going (#254). F7 on a keyframe no longer clears its drawing.
+  * **Fixed**: the timeline's Frame, Keyframe and Blank buttons took a lot of room. They are icons
+    now (a frame, a filled dot and a hollow dot, each with a plus), named in their tooltips (#240).
+  * **Fixed**: bone chains looked broken and jumped while posing. A bone started anywhere on an
+    instance now starts at the end of the bone before it, so the chain stays joined, and dragging
+    a bone along its length moves it from where you grabbed it instead of snapping its end to the
+    pointer (#239).
+  * **Fixed**: on macOS there were no menus (no File, no Save). The title bar covered the menu
+    row; it is see-through now, as designed (#247).
+  * **Fixed**: you couldn't draw outside the stage; anything past its edge was hidden. The
+    pasteboard now shows your artwork, as in Animate, and **Clip content outside the stage**
+    (beside the zoom menu, and in the View menu) hides it again when you want (#245, #251).
+* **Soft masks and text on a path** (ADR 0070, M4).
+  * **Soft masks**: Layer Properties › **Mask type** on a mask layer: *Shape* (as in Animate),
+    *Alpha* (the mask's opacity reveals: a gradient to transparent fades the artwork out) or
+    *Luminance* (the mask's brightness reveals: white shows, black hides). On the stage, on the
+    GPU stage, in Test Movie and in every export: SVG writes a `mask`, Lottie a track matte, the
+    HTML canvas composites it. `layer.set_mask` does it headless.
+  * **Text on a path**: Properties › Path › **Attach to Path**, then click a shape: static text
+    follows its outline (a copy of it; the shape stays). Move it along with **Offset**, put it on
+    the other side with **Flip**, and **Release** it back to lines of text. The alignment says
+    whether the text starts, is centred or ends at the offset. Editing the words, the font or
+    the size keeps it on its path. Also Modify › Text › Attach Text to Path.
+  * **SVG import**: soft masks come in as soft mask layers (luminance, or alpha with
+    `mask-type: alpha`) instead of being drawn unmasked; `textPath` comes in as text on a path;
+    per-character `x`, `y`, `dx`, `dy` and `rotate` are kept where they are simple.
+* **Bones inside shapes** (ADR 0071, M7).
+  * The **Bone** tool now also draws bones inside a shape, so the shape itself bends like a tail
+    or a tentacle. Its points follow the nearest bones, and the bend stays smooth through the
+    joints. Lines keep their width, and the shape as drawn comes back exactly at rest.
+  * Pose by dragging bones with the Selection tool. Poses key per frame and tween with easing,
+    as symbol armatures do, and every export, Test Movie and the stage show the bend.
+  * The new **Bind** tool (**Shift+M**) shows which points follow which bone, and changes it by
+    click, Shift-click, Ctrl-click or a box. **Properties › Bone** counts the bone's points and
+    has **Rebind All**.
+  * Headless: `bone.add_in_shape`, `bone.bind`, and `bone.info` with `points`.
 * **CI on macOS and Windows** (ADR 0067, M8). Every pull request that changes code now builds,
   tests and lints the workspace on macOS (arm64) and Windows (x64) runners as well as Linux, so
   macOS-only and Windows-only code is checked before it merges. Documentation-only changes skip
@@ -980,7 +2585,7 @@
   play, go to a frame or label, button clicks) in Test Movie and HTML canvas export. Until
   then, opening an Animate document now says how many frame scripts it left out instead of
   dropping them silently.
-* **Filters** (Properties › Filters, on movie clip and button instances as in Animate): **Drop
+* **Filters** (Properties › Filters, on movie clip and button instances): **Drop
   Shadow**, **Blur**, **Glow** and **Adjust Color**, in any order and combination, with blur
   X/Y, quality (Low, Medium, High), strength, colour, angle and distance, and inner, knockout
   and hide object. They show on the stage and in every picture export; SVG export writes
@@ -989,7 +2594,7 @@
   Animate. Animate documents keep their instances' filters (bevel and gradient filters are
   reported). Headless: `element.set_filters`.
 
-* **Blend modes** (Properties › Blending, on movie clip and button instances as in Animate):
+* **Blend modes** (Properties › Blending, on movie clip and button instances):
   Normal, Layer, Darken, Multiply, Lighten, Screen, Overlay, Hard Light, Add, Subtract,
   Difference, Invert, Alpha and Erase. The instance is composited on its own and then blended
   with what is below, on the stage and in every export. SVG export writes the CSS blend modes
@@ -1050,7 +2655,7 @@
   (loop, play once, single frame) and **First frame** (`symbol.set_kind`, `element.set_loop`).
 
 * **Symbols fade as one.** A symbol instance below full opacity now composites its contents
-  first and then fades the result, as in Animate, so overlapping parts no longer show through
+  first and then fades the result, so overlapping parts no longer show through
   each other. This applies on the stage and in PNG, GIF, sprite sheet and SVG exports (SVG
   uses `<g opacity>`). Fully opaque instances render exactly as before.
 
@@ -1092,7 +2697,7 @@
   Properties › Kind, and the easing is kept. Animate documents' shape tweens now import as
   shape tweens.
 
-* **Import to Stage** (File › Import, **Ctrl+R** as in Animate; `file.import`): SVG drawings
+* **Import to Stage** (File › Import, **Ctrl+R**; `file.import`): SVG drawings
   come in as editable shapes on a new layer named after the file, at the playhead, centred
   and selected, as one undo step. Supported: paths and basic shapes, groups, `use` and
   symbols, transforms, `viewBox`, inline and attribute styles, opacity, and linear and radial

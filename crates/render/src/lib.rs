@@ -11,9 +11,11 @@ pub mod filters;
 pub mod hairline;
 pub mod html;
 pub mod lottie;
+mod lottie_keys;
 pub mod svg;
+pub mod warp;
 
-use anicraft_doc::{BlendMode, ColorTransform, DisplayItem, DisplayList, Document, Paint, Rgba, evaluate};
+use anicraft_doc::{BlendMode, ColorTransform, DisplayItem, DisplayList, Document, MaskMode, Paint, Rgba, evaluate};
 use anicraft_geom::{Affine, FillRule, Rect, Vec2};
 use paint::{Premul, Shader, premultiply};
 use raster::{Coverage, IRect};
@@ -92,15 +94,10 @@ impl Pixmap {
 
 /// Encodes straight-alpha RGBA8 as PNG.
 pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, RenderError> {
-    let mut buf = Vec::new();
-    {
-        let mut enc = png::Encoder::new(&mut buf, width, height);
-        enc.set_color(png::ColorType::Rgba);
-        enc.set_depth(png::BitDepth::Eight);
-        let mut w = enc.write_header().map_err(|e| RenderError::Png(e.to_string()))?;
-        w.write_image_data(rgba).map_err(|e| RenderError::Png(e.to_string()))?;
-    }
-    Ok(buf)
+    let img = craft_image_codecs::Image::from_u8(width, height, craft_image_codecs::ChannelLayout::Rgba, rgba.to_vec())
+        .map_err(|e| RenderError::Png(e.to_string()))?;
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default())
+        .map_err(|e| RenderError::Png(e.to_string()))
 }
 
 /// Where and how to draw.
@@ -146,6 +143,12 @@ pub fn render_frame(doc: &Document, frame: u32, scale: f32) -> Result<Pixmap, Re
 
 /// Renders a display list.
 pub fn render(dl: &DisplayList, view: &View) -> Result<(Pixmap, RenderStats), RenderError> {
+    render_cut(dl, view, true)
+}
+
+/// [`render`]; `cut` off prepares every item whole (see [`unseen`]), which draws the same
+/// pixels more slowly: the tests compare the two.
+fn render_cut(dl: &DisplayList, view: &View, cut: bool) -> Result<(Pixmap, RenderStats), RenderError> {
     let mut pm = Pixmap::new(view.width, view.height)?;
     // The background is filled band by band, in parallel, just before each band draws (a
     // serial fill of a 1080p float buffer cost as much as all the drawing).
@@ -155,10 +158,11 @@ pub fn render(dl: &DisplayList, view: &View) -> Result<(Pixmap, RenderStats), Re
     // Filtered groups are drawn on their own, filtered, and come back as one image each.
     let runs = filtered_runs(dl);
     let in_run = in_runs(dl, &runs);
+    let joined = joined_runs(dl);
 
     // Phase 1 (parallel over items): cull, flatten, stroke and build shaders. Output keeps
     // display-list order.
-    let mut prepared: Vec<Vec<Prepared>> = dl.items.par_iter().zip(&in_run).map(|(item, &skip)| if skip { Vec::new() } else { prepare(item, &view.transform, surface) }).collect();
+    let mut prepared: Vec<Vec<Prepared>> = dl.items.par_iter().zip(&in_run).zip(&joined).map(|((item, &skip), &run)| if skip { Vec::new() } else { prepare(item, &view.transform, surface, soft_art(dl, item), cut, run) }).collect();
     for r in &runs {
         if let (Some(op), Some(slot)) = (filtered_group(dl, r, view, surface)?, prepared.get_mut(r.start)) {
             slot.push(op);
@@ -175,13 +179,14 @@ pub fn render(dl: &DisplayList, view: &View) -> Result<(Pixmap, RenderStats), Re
             if op.masks.is_some() { mask_ops.push(op) } else { ops.push(op) }
         }
     }
-    let clips = Clips::new(&dl.clip_parents, mask_ops);
+    let clips = Clips::new(&dl.clip_parents, &dl.clip_modes, mask_ops);
     // A clipped op can only touch its clip's area; an op whose clip is empty draws nothing.
     ops.retain_mut(|op| {
         let Some(c) = op.clip else { return true };
         op.bounds = op.bounds.intersect(&clips.bounds(c));
         !op.bounds.is_empty()
     });
+    drop_lone_runs(&mut ops);
     stats.drawn = ops.len();
     for op in &ops {
         stats.edges += op.polys.iter().map(Vec::len).sum::<usize>();
@@ -205,10 +210,19 @@ pub fn render(dl: &DisplayList, view: &View) -> Result<(Pixmap, RenderStats), Re
         // Open groups, outermost first: each composites into its own band buffer, which blends
         // into the one below at the group's alpha when the group's run of ops ends.
         let mut open: Vec<OpenGroup> = Vec::new();
+        // The run of joined fills being added up (ADR 0138); it goes into the group or the rows
+        // its fills are drawn in when the next op isn't one of it. Its buffers are this
+        // thread's, kept from band to band and frame to frame (a run leaves them empty):
+        // making them anew for every band cost as much as the drawing.
+        let mut run = RUN.take();
         for op in &ops {
             let b = IRect { x0: op.bounds.x0, y0: op.bounds.y0.max(band.y0), x1: op.bounds.x1, y1: op.bounds.y1.min(band.y1) };
             if b.is_empty() {
                 continue;
+            }
+            if run.id != 0 && run.id != op.run {
+                let mask = run.clip.map(|c| band_clips.get(&clips, c, band, w, &mut cov, &mut row));
+                run.flush(band.y0, w, open.last_mut().map_or(&mut *rows, |top| &mut top.buf), mask.as_deref().map(Vec::as_slice));
             }
             let want = op.group.and_then(|g| chains.get(g as usize)).map_or(&[][..], Vec::as_slice);
             let keep = open.iter().zip(want).take_while(|(o, g)| o.id == **g).count();
@@ -230,6 +244,16 @@ pub fn render(dl: &DisplayList, view: &View) -> Result<(Pixmap, RenderStats), Re
                     cov.add_polygon(poly);
                 }
             }
+            if op.run != 0 {
+                if let Some(top) = open.last_mut() {
+                    top.dirty = top.dirty.union(&b);
+                }
+                (run.id, run.clip) = (op.run, op.clip);
+                let len = rows.len();
+                let under = open.last_mut().map_or(&mut *rows, |top| &mut top.buf);
+                run.add(&cov, op, b, (band.y0, w, len), &mut row, Some((under, mask.as_deref().map(Vec::as_slice))));
+                continue;
+            }
             match open.last_mut() {
                 Some(top) => {
                     top.dirty = top.dirty.union(&b);
@@ -238,9 +262,14 @@ pub fn render(dl: &DisplayList, view: &View) -> Result<(Pixmap, RenderStats), Re
                 None => composite(&cov, op, b, band.y0, w, rows, &mut row, mask.as_deref().map(Vec::as_slice)),
             }
         }
+        if run.id != 0 {
+            let mask = run.clip.map(|c| band_clips.get(&clips, c, band, w, &mut cov, &mut row));
+            run.flush(band.y0, w, open.last_mut().map_or(&mut *rows, |top| &mut top.buf), mask.as_deref().map(Vec::as_slice));
+        }
         while !open.is_empty() {
             close_group(&mut open, rows, &dl.groups, band.y0, w);
         }
+        RUN.set(run);
     });
     // Tens of thousands of small polygon buffers: free them on the pool, off the frame's
     // critical path (it cost about 2 ms at 1080p).
@@ -305,6 +334,19 @@ pub struct Fill {
     /// A hairline (outline mode, ADR 0048): `polys` are open polylines (a closed one repeats
     /// its first point), drawn by [`hairline`]'s distance coverage; `rule` doesn't apply.
     pub hairline: bool,
+    /// Not 0: one of a run of joined fills (ADR 0138), the fills next to it in drawing order
+    /// with the same number. They are fills of one merged drawing, which lie side by side, so
+    /// a pixel two of them share an edge in is covered by both together, not by one over the
+    /// other. Per pixel, a run starts transparent with nothing covered; each of its fills, of
+    /// coverage `k` and colour `s`, with `c` of the pixel covered so far, first hides what it
+    /// must overlap (`o = max(0, c + k − 1)`: the run's colour times `1 − o / c · s.a`), then
+    /// adds `s · k`, and `c` becomes `min(1, c + k)`; when the run ends its colour, times its
+    /// clip's coverage, goes src-over onto what is below. Where one fill covers the pixel
+    /// whole this is src-over, so a fill that covers a pixel whole while the run has nothing
+    /// there (`c` is 0) goes src-over onto what is below at once, inside its clip, and leaves
+    /// `c` at 0. Clip artwork joins the same way, without that shortcut: a coverage clip
+    /// unites with the run's `c` at its end, a soft one composites the run's colour.
+    pub run: u32,
 }
 
 /// A filtered group (a symbol instance with filters) as [`render`] draws it: its items on
@@ -329,7 +371,11 @@ pub struct ClipLayer {
     /// The clip this one is inside (always an earlier one; a malformed link is already `None`
     /// and its bounds empty, as [`render`] treats it).
     pub parent: Option<u32>,
-    /// The mask artwork: solid fill areas whose coverages unite (`a + b − ab`).
+    /// How the artwork reveals (ADR 0070). Coverage: `art` is solid fill areas whose coverages
+    /// unite (`a + b − ab`). Alpha or luminance: `art` is painted fills (their strokes too)
+    /// composited src-over onto transparent, and the result's opacity, or its luminance
+    /// ([`MaskMode::reveal`]), is the clip's coverage.
+    pub mode: MaskMode,
     pub art: Vec<Fill>,
     /// Where the clip, and so anything drawn inside it, can be non-zero.
     pub bounds: IRect,
@@ -366,7 +412,8 @@ pub fn prepare_scene(dl: &DisplayList, view: &View) -> Result<(Scene, RenderStat
     let surface = IRect { x0: 0, y0: 0, x1: view.width as i32, y1: view.height as i32 };
     let runs = filtered_runs(dl);
     let in_run = in_runs(dl, &runs);
-    let mut prepared: Vec<Vec<Prepared>> = dl.items.par_iter().zip(&in_run).map(|(item, &skip)| if skip { Vec::new() } else { prepare(item, &view.transform, surface) }).collect();
+    let joined = joined_runs(dl);
+    let mut prepared: Vec<Vec<Prepared>> = dl.items.par_iter().zip(&in_run).zip(&joined).map(|((item, &skip), &run)| if skip { Vec::new() } else { prepare(item, &view.transform, surface, soft_art(dl, item), true, run) }).collect();
     let mut layers = Vec::new();
     for r in &runs {
         if let (Some(setup), Some(slot)) = (filter_setup(dl, r, view, surface), prepared.get_mut(r.start)) {
@@ -388,13 +435,14 @@ pub fn prepare_scene(dl: &DisplayList, view: &View) -> Result<(Scene, RenderStat
         }
     }
     // The same clips, bounds and culling of clipped fills as `render`.
-    let clips = Clips::new(&dl.clip_parents, mask_ops);
+    let clips = Clips::new(&dl.clip_parents, &dl.clip_modes, mask_ops);
     ops.retain_mut(|op| {
         let Some(c) = op.clip else { return true };
         op.bounds = op.bounds.intersect(&clips.bounds(c));
         !op.bounds.is_empty()
     });
-    let fill = |op: Prepared| Fill { polys: op.polys, rule: op.rule, shader: op.shader, bounds: op.bounds, clip: op.clip, group: op.group, layer: op.layer, hairline: op.hairline };
+    drop_lone_runs(&mut ops);
+    let fill = |op: Prepared| Fill { polys: op.polys, rule: op.rule, shader: op.shader, bounds: op.bounds, clip: op.clip, group: op.group, layer: op.layer, hairline: op.hairline, run: op.run };
     let mut fills = Vec::with_capacity(ops.len());
     for op in ops {
         stats.edges += op.polys.iter().map(Vec::len).sum::<usize>();
@@ -402,8 +450,8 @@ pub fn prepare_scene(dl: &DisplayList, view: &View) -> Result<(Scene, RenderStat
         fills.push(fill(op));
     }
     stats.drawn = fills.len();
-    let Clips { parents, art, bounds } = clips;
-    let clips = parents.into_iter().zip(art).zip(bounds).map(|((parent, art), bounds)| ClipLayer { parent, art: art.into_iter().map(fill).collect(), bounds }).collect();
+    let Clips { parents, modes, art, bounds } = clips;
+    let clips = parents.into_iter().zip(modes).zip(art).zip(bounds).map(|(((parent, mode), art), bounds)| ClipLayer { parent, mode, art: art.into_iter().map(fill).collect(), bounds }).collect();
     let groups = group_chains(&dl.groups)
         .into_iter()
         .zip(&dl.groups)
@@ -477,6 +525,7 @@ impl FilterSetup {
             group: Some(self.group),
             layer: None,
             hairline: false,
+            run: 0,
         }
     }
 }
@@ -528,7 +577,10 @@ fn filter_setup(dl: &DisplayList, run: &FilteredRun, view: &View, surface: IRect
     let list = DisplayList {
         items: items.iter().map(|i| DisplayItem { clip: i.clip.filter(|c| inner.contains(c)), ..i.clone() }).collect(),
         clip_parents: dl.clip_parents.iter().map(|p| p.filter(|c| inner.contains(c))).collect(),
+        clip_modes: dl.clip_modes.clone(),
         groups,
+        links: Vec::new(),
+        left_out: dl.left_out,
     };
     let sub_view = View { transform: Affine::translate(-b.x0 as f32, -b.y0 as f32).mul(&view.transform), width: b.width() as u32, height: b.height() as u32, background: None };
     let filters = group.filters.iter().map(|f| filters::resolve(f, scale)).collect();
@@ -670,11 +722,162 @@ struct Prepared {
     layer: Option<u32>,
     /// A hairline ([`Fill::hairline`]).
     hairline: bool,
+    /// The run of joined fills it is in, or 0 ([`Fill::run`]).
+    run: u32,
+}
+
+/// Per item, the run of joined fills its fill is in, or 0 ([`Fill::run`]): an item that joins
+/// the one before it ([`DisplayItem::joins`]) when both fills are drawn as fills, in the same
+/// layer, clip and group, with nothing drawn between them (the earlier one has no stroke).
+fn joined_runs(dl: &DisplayList) -> Vec<u32> {
+    let mut out = vec![0u32; dl.items.len()];
+    let plain = |i: &DisplayItem| i.fill.is_some() && i.outline.is_none() && !i.guide && i.warp.is_none();
+    for (at, pair) in dl.items.windows(2).enumerate() {
+        let [a, b] = pair else { continue };
+        if !(b.joins && plain(a) && plain(b) && a.stroke.is_none() && a.layer == b.layer && a.clip == b.clip && a.group == b.group && a.masks == b.masks) {
+            continue;
+        }
+        let Some(&before) = out.get(at) else { continue };
+        // A new run is numbered by its second item, which is never item 0.
+        let id = if before != 0 { before } else { u32::try_from(at + 1).unwrap_or(0) };
+        for slot in out.iter_mut().skip(at).take(2) {
+            *slot = id;
+        }
+    }
+    out
+}
+
+/// Takes the run off a fill no neighbour shares it with (the others were culled, or draw
+/// nothing): alone it is an ordinary fill.
+fn drop_lone_runs(ops: &mut [Prepared]) {
+    let ids: Vec<u32> = ops.iter().map(|o| o.run).collect();
+    for (i, op) in ops.iter_mut().enumerate() {
+        let same = |j: Option<usize>| j.and_then(|j| ids.get(j)).is_some_and(|&r| r == op.run);
+        if op.run != 0 && !same(i.checked_sub(1)) && !same(i.checked_add(1)) {
+            op.run = 0;
+        }
+    }
+}
+
+/// A run of joined fills in one band ([`Fill::run`]): its colour and how much of each pixel it
+/// covers so far, laid out like the band's rows, and the part drawn into.
+#[derive(Default)]
+struct Run {
+    id: u32,
+    clip: Option<u32>,
+    colour: Vec<Premul>,
+    cover: Vec<f32>,
+    dirty: Option<IRect>,
+}
+
+thread_local! {
+    /// A band's run buffers, for the next band this thread draws.
+    static RUN: std::cell::RefCell<Run> = std::cell::RefCell::default();
+}
+
+impl Run {
+    /// Adds coverage `cov` (over `b`) of `op` to the run, in a band of `len` pixels, `w` to a
+    /// row, whose first row is `band_y0`. With `under` (what the run will go onto, and the
+    /// clip coverage it is drawn in), a pixel the fill covers whole where the run has nothing
+    /// yet is drawn there at once: most pixels, which then cost what they do outside a run.
+    fn add(&mut self, cov: &Coverage, op: &Prepared, b: IRect, (band_y0, w, len): (i32, usize, usize), c: &mut Vec<f32>, mut under: Option<(&mut [Premul], Option<&[f32]>)>) {
+        if self.colour.len() < len {
+            self.colour = vec![[0.0; 4]; len];
+            self.cover = vec![0.0; len];
+        }
+        self.dirty = Some(self.dirty.map_or(b, |d| d.union(&b)));
+        let bw = b.width();
+        c.clear();
+        c.resize(bw, 0.0);
+        let solid = op.shader.is_solid();
+        for ry in 0..b.height() {
+            cov.resolve_row(ry, op.rule, c);
+            let py = b.y0 + ry as i32;
+            let start = (py - band_y0) as usize * w + b.x0 as usize;
+            let (Some(colour), Some(cover)) = (self.colour.get_mut(start..start + bw), self.cover.get_mut(start..start + bw)) else { continue };
+            // This row of what is under the run, and of its clip's coverage.
+            let (mut below, mut clip) = (None, None);
+            if let Some((dst, mask)) = under.as_mut() {
+                below = dst.get_mut(start..start + bw);
+                clip = mask.and_then(|m| m.get(start..start + bw));
+                if mask.is_some() && clip.is_none() {
+                    below = None;
+                }
+            }
+            for (i, ((r, have), &k)) in colour.iter_mut().zip(cover.iter_mut()).zip(c.iter()).enumerate() {
+                let k = k.min(1.0);
+                if k <= 1e-4 {
+                    continue;
+                }
+                let s = match solid {
+                    Some(s) => s,
+                    None => op.shader.at(b.x0 + i as i32, py),
+                };
+                if k >= 1.0 {
+                    if *have <= 0.0
+                        && let Some(d) = below.as_mut().and_then(|row| row.get_mut(i))
+                    {
+                        let m = clip.map_or(1.0, |m| m.get(i).copied().unwrap_or(0.0));
+                        if m > 1e-4 {
+                            let inv = 1.0 - s[3] * m;
+                            *d = [s[0] * m + d[0] * inv, s[1] * m + d[1] * inv, s[2] * m + d[2] * inv, s[3] * m + d[3] * inv];
+                        }
+                        continue;
+                    }
+                    // Over what the run has there: src-over, which is what the lines below
+                    // come to.
+                    let keep = 1.0 - s[3];
+                    *r = [r[0] * keep + s[0], r[1] * keep + s[1], r[2] * keep + s[2], r[3] * keep + s[3]];
+                    *have = 1.0;
+                    continue;
+                }
+                // Side by side as far as the pixel has room; what can't be lies over the run.
+                let over = *have + k - 1.0;
+                if over > 0.0 && *have > 0.0 {
+                    let keep = 1.0 - over / *have * s[3];
+                    *r = [r[0] * keep, r[1] * keep, r[2] * keep, r[3] * keep];
+                }
+                *r = [r[0] + s[0] * k, r[1] + s[1] * k, r[2] + s[2] * k, r[3] + s[3] * k];
+                *have = (*have + k).min(1.0);
+            }
+        }
+    }
+
+    /// Ends the run: `each` gets every pixel drawn into (its index in the band, its colour and
+    /// how much of it is covered), and the run is empty again.
+    fn end(&mut self, band_y0: i32, w: usize, mut each: impl FnMut(usize, Premul, f32)) {
+        self.id = 0;
+        let Some(d) = self.dirty.take() else { return };
+        for py in d.y0..d.y1 {
+            let start = (py - band_y0) as usize * w + d.x0 as usize;
+            let (Some(colour), Some(cover)) = (self.colour.get_mut(start..start + d.width()), self.cover.get_mut(start..start + d.width())) else { continue };
+            for (i, (r, have)) in colour.iter_mut().zip(cover.iter_mut()).enumerate() {
+                if *have > 0.0 {
+                    each(start + i, *r, *have);
+                    (*r, *have) = ([0.0; 4], 0.0);
+                }
+            }
+        }
+    }
+
+    /// Ends the run src-over onto `dst` (the band's rows, or a group's), inside `mask`.
+    fn flush(&mut self, band_y0: i32, w: usize, dst: &mut [Premul], mask: Option<&[f32]>) {
+        self.end(band_y0, w, |at, s, _| {
+            let m = match mask {
+                Some(mask) => mask.get(at).copied().unwrap_or(0.0),
+                None => 1.0,
+            };
+            let Some(d) = dst.get_mut(at) else { return };
+            let inv = 1.0 - s[3] * m;
+            *d = [s[0] * m + d[0] * inv, s[1] * m + d[1] * inv, s[2] * m + d[2] * inv, s[3] * m + d[3] * inv];
+        });
+    }
 }
 
 /// The clips of a display list: their mask artwork and where each can be non-zero.
 struct Clips {
     parents: Vec<Option<u32>>,
+    modes: Vec<MaskMode>,
     /// Mask artwork, grouped by clip.
     art: Vec<Vec<Prepared>>,
     bounds: Vec<IRect>,
@@ -683,8 +886,9 @@ struct Clips {
 const NO_PIXELS: IRect = IRect { x0: 0, y0: 0, x1: 0, y1: 0 };
 
 impl Clips {
-    fn new(parents: &[Option<u32>], mask_ops: Vec<Prepared>) -> Clips {
+    fn new(parents: &[Option<u32>], modes: &[MaskMode], mask_ops: Vec<Prepared>) -> Clips {
         let n = parents.len();
+        let modes = (0..n).map(|i| modes.get(i).copied().unwrap_or_default()).collect();
         let mut art: Vec<Vec<Prepared>> = (0..n).map(|_| Vec::new()).collect();
         for op in mask_ops {
             if let Some(a) = op.masks.and_then(|c| art.get_mut(c as usize)) {
@@ -705,7 +909,7 @@ impl Clips {
             bounds.push(b);
             clean.push(parent.filter(|&p| (p as usize) < i));
         }
-        Clips { parents: clean, art, bounds }
+        Clips { parents: clean, modes, art, bounds }
     }
 
     fn bounds(&self, c: u32) -> IRect {
@@ -730,15 +934,60 @@ impl BandClips {
         }
         let parent = clips.parents.get(i).copied().flatten().map(|p| self.get(clips, p, band, w, cov, row));
         let mut buf = vec![0.0f32; w * band.height()];
-        // Union of the artwork's coverage (a ∪ b = a + b − ab), anti-aliased like any fill.
-        for op in clips.art.get(i).into_iter().flatten() {
+        let mode = clips.modes.get(i).copied().unwrap_or_default();
+        if mode.is_soft() {
+            // A soft mask: its artwork painted onto transparent, then each pixel's opacity or
+            // luminance.
+            let mut px: Vec<Premul> = vec![[0.0; 4]; w * band.height()];
+            let mut run = Run::default();
+            for op in clips.art.get(i).into_iter().flatten() {
+                let b = op.bounds.intersect(&band);
+                if b.is_empty() {
+                    continue;
+                }
+                if run.id != 0 && run.id != op.run {
+                    run.flush(band.y0, w, &mut px, None);
+                }
+                cov.reset(b);
+                for poly in &op.polys {
+                    cov.add_polygon(poly);
+                }
+                if op.run != 0 {
+                    run.id = op.run;
+                    run.add(cov, op, b, (band.y0, w, px.len()), row, None);
+                    continue;
+                }
+                composite(cov, op, b, band.y0, w, &mut px, row, None);
+            }
+            run.flush(band.y0, w, &mut px, None);
+            for (d, p) in buf.iter_mut().zip(&px) {
+                *d = mode.reveal(*p);
+            }
+        }
+        // Union of the artwork's coverage (a ∪ b = a + b − ab), anti-aliased like any fill; a
+        // run of joined fills (ADR 0138) unites as one, with what it covers together.
+        let mut run = Run::default();
+        let unite = |buf: &mut [f32], at: usize, k: f32| {
+            if let Some(d) = buf.get_mut(at) {
+                *d = *d + k - *d * k;
+            }
+        };
+        for op in clips.art.get(i).into_iter().flatten().filter(|_| !mode.is_soft()) {
             let b = op.bounds.intersect(&band);
             if b.is_empty() {
                 continue;
             }
+            if run.id != 0 && run.id != op.run {
+                run.end(band.y0, w, |at, _, k| unite(&mut buf, at, k));
+            }
             cov.reset(b);
             for poly in &op.polys {
                 cov.add_polygon(poly);
+            }
+            if op.run != 0 {
+                run.id = op.run;
+                run.add(cov, op, b, (band.y0, w, buf.len()), row, None);
+                continue;
             }
             row.clear();
             row.resize(b.width(), 0.0);
@@ -752,6 +1001,7 @@ impl BandClips {
                 }
             }
         }
+        run.end(band.y0, w, |at, _, k| unite(&mut buf, at, k));
         if let Some(p) = parent {
             for (d, m) in buf.iter_mut().zip(p.iter()) {
                 *d *= m;
@@ -765,8 +1015,91 @@ impl BandClips {
     }
 }
 
-/// Turns a display item into fill operations (fill, then stroke), or none when culled.
-fn prepare(item: &DisplayItem, view: &Affine, surface: IRect) -> Vec<Prepared> {
+/// Whether `item` is artwork of a soft mask (drawn with its paint, ADR 0070).
+fn soft_art(dl: &DisplayList, item: &DisplayItem) -> bool {
+    item.masks.is_some_and(|c| dl.clip_mode(c).is_soft())
+}
+
+/// Whether every point of `pts` is in one of the three places where an edge between two of them
+/// adds nothing to any pixel of `surface`: above it, below it, or to its right (ADR 0132).
+///
+/// The rasterizer skips an edge above or below the rows it fills, and what an edge at or past
+/// the right end of a row deposits falls in cells no pixel reads. An edge to the *left* does
+/// count (it carries the winding into the row), so the left is not one of the places. Above is
+/// exact at the surface's first row; below and right start `far` pixels out, for a caller that
+/// asks about points it has not computed (a curve's hull: its points are sums of the hull's,
+/// rounded).
+fn unseen(pts: &[Vec2], surface: IRect, far: f32) -> bool {
+    let (top, bottom, right) = (surface.y0 as f32, surface.y1 as f32 + far, surface.x1 as f32 + far);
+    pts.iter().all(|p| p.y <= top) || pts.iter().all(|p| p.y >= bottom) || pts.iter().all(|p| p.x >= right)
+}
+
+/// How far past the surface's bottom and right a curve's hull must be for the curve to be left
+/// as its chord: more than the rounding of its points' sums could be (a few parts in ten
+/// million of the coordinates, which is under a pixel at any surface size the renderer takes).
+fn far(surface: IRect) -> f32 {
+    1.0 + surface.x1.max(surface.y1) as f32 * 1e-4
+}
+
+/// Whether the end points of `path`'s segments under `m` reach all four sides of `surface` or
+/// beyond: then its pixel bounds are the whole surface whatever its curves do in between, and
+/// the curves off the surface may be left as chords without moving them.
+fn spans(path: &anicraft_geom::Path, m: &Affine, surface: IRect) -> bool {
+    use anicraft_geom::PathCmd;
+    let mut r = Rect::EMPTY;
+    let (mut start, mut last) = (Vec2::ZERO, Vec2::ZERO);
+    for c in &path.cmds {
+        match *c {
+            PathCmd::MoveTo(p) => {
+                start = m.apply(p);
+                last = start;
+            }
+            PathCmd::LineTo(p) | PathCmd::QuadTo(_, p) | PathCmd::CubicTo(_, _, p) => {
+                let p = m.apply(p);
+                // Both ends of a drawn segment are among the flattened points.
+                if last.is_finite() && p.is_finite() {
+                    r.include(last);
+                    r.include(p);
+                }
+                last = p;
+            }
+            PathCmd::Close => last = start,
+        }
+    }
+    r.min.x <= surface.x0 as f32 && r.min.y <= surface.y0 as f32 && r.max.x >= surface.x1 as f32 && r.max.y >= surface.y1 as f32
+}
+
+/// Takes out of each closed polygon the points between two neighbours when all three are
+/// above, below or to the right of `surface` ([`unseen`]): the two edges at such a point add
+/// nothing to any pixel, and neither does the one edge that replaces them, so the pixels are
+/// the same to the last bit with fewer edges to walk. One place at a time: a chord between two
+/// points above the surface is above it, but not one from above it to its right.
+fn drop_unseen(polys: &mut [Vec<Vec2>], surface: IRect) {
+    let (top, bottom, right) = (surface.y0 as f32, surface.y1 as f32, surface.x1 as f32);
+    let places: [&dyn Fn(&Vec2) -> bool; 3] = [&|p| p.y <= top, &|p| p.y >= bottom, &|p| p.x >= right];
+    let mut inside: Vec<bool> = Vec::new();
+    for poly in polys.iter_mut() {
+        for place in places {
+            inside.clear();
+            inside.extend(poly.iter().map(place));
+            if !inside.windows(3).any(|w| w.iter().all(|b| *b)) {
+                continue;
+            }
+            let mut i = 0usize;
+            poly.retain(|_| {
+                let at = i;
+                i += 1;
+                !(at > 0 && inside.get(at - 1..at + 2).is_some_and(|w| w.iter().all(|b| *b)))
+            });
+        }
+    }
+}
+
+/// Turns a display item into fill operations (fill, then stroke), or none when culled. `soft`:
+/// the item is a soft mask's artwork, prepared with its paints like any artwork (still marked
+/// as mask artwork). `cut`: what can't reach a pixel is left out ([`unseen`]); off, the item is
+/// prepared whole, for the tests that show the pixels are the same.
+fn prepare(item: &DisplayItem, view: &Affine, surface: IRect, soft: bool, cut: bool, run: u32) -> Vec<Prepared> {
     let mut out = Vec::new();
     let m = view.mul(&item.transform);
     if !m.is_finite() {
@@ -776,8 +1109,9 @@ fn prepare(item: &DisplayItem, view: &Affine, surface: IRect) -> Vec<Prepared> {
     if item.guide {
         return out;
     }
-    // Mask artwork is its fill area only: no strokes, no opacity (as animators expect).
-    let is_mask = item.masks.is_some();
+    // Mask artwork is its fill area only: no strokes, no opacity (as animators expect); a soft
+    // mask's artwork is drawn as it looks.
+    let is_mask = item.masks.is_some() && !soft;
     if is_mask && item.fill.is_none() {
         return out;
     }
@@ -788,13 +1122,25 @@ fn prepare(item: &DisplayItem, view: &Affine, surface: IRect) -> Vec<Prepared> {
     if bounds.is_empty() || bounds.intersect(&surface_rect).is_empty() {
         return out;
     }
-    let lines = item.path.flatten(&m, TOLERANCE);
+    // Zoomed far into a large filled shape (a drawing merged from many brush strokes), nearly
+    // all of its curves are off the surface: those above, below or right of it become one line
+    // each instead of being cut into pieces nobody sees (ADR 0132). Only where that provably
+    // changes nothing: a fill alone (a stroke's dashes and width follow the length along the
+    // whole line), not a hairline, and a path that spans the surface (see `spans`).
+    let outlined = item.outline.is_some() && item.masks.is_none();
+    let filled_only = !outlined && (is_mask || item.stroke.is_none());
+    let lines = if cut && filled_only && spans(&item.path, &m, surface) {
+        let far = far(surface);
+        item.path.flatten_with(&m, TOLERANCE, |hull| hull.iter().all(|p| p.is_finite()) && unseen(hull, surface, far))
+    } else {
+        item.path.flatten(&m, TOLERANCE)
+    };
     if lines.is_empty() {
         return out;
     }
     let (clip, masks, group) = (item.clip, item.masks, item.group);
     // (Mask artwork is never outlined: it draws nothing of its own.)
-    if let Some(color) = item.outline.filter(|_| !is_mask) {
+    if let Some(color) = item.outline.filter(|_| item.masks.is_none()) {
         // Outline mode: a hairline in the layer colour, no fill (ADR 0048).
         let shader = Shader::Solid(premultiply(color));
         if shader.is_solid().is_some_and(|c| c[3] <= 0.0) {
@@ -813,21 +1159,25 @@ fn prepare(item: &DisplayItem, view: &Affine, surface: IRect) -> Vec<Prepared> {
             })
             .collect();
         if let Some(b) = hairline::bounds(&polys, surface) {
-            out.push(Prepared { polys, rule: FillRule::NonZero, shader, bounds: b, clip, masks, group, layer: None, hairline: true });
+            out.push(Prepared { polys, rule: FillRule::NonZero, shader, bounds: b, clip, masks, group, layer: None, hairline: true, run: 0 });
         }
         return out;
     }
-    let mut push = |polys: Vec<Vec<Vec2>>, rule, shader: Shader| {
+    let mut push = |mut polys: Vec<Vec<Vec2>>, rule, shader: Shader, run: u32| {
         if shader.is_solid().is_some_and(|c| c[3] <= 0.0) {
             return;
         }
-        if let Some(b) = pixel_bounds(&polys, surface) {
-            out.push(Prepared { polys, rule, shader, bounds: b, clip, masks, group, layer: None, hairline: false });
+        // The bounds first, from every point: they place the coverage buffer.
+        if let Some((b, beyond)) = pixel_bounds_of(&polys, surface) {
+            if cut && beyond {
+                drop_unseen(&mut polys, surface);
+            }
+            out.push(Prepared { polys, rule, shader, bounds: b, clip, masks, group, layer: None, hairline: false, run });
         }
     };
 
     if is_mask {
-        push(lines.iter().map(|l| l.points.clone()).collect(), item.fill_rule, Shader::Solid([1.0; 4]));
+        push(lines.iter().map(|l| l.points.clone()).collect(), item.fill_rule, Shader::Solid([1.0; 4]), run);
         return out;
     }
     // The stroke is outlined from the flattened lines first, so the fill can then take them
@@ -841,15 +1191,33 @@ fn prepare(item: &DisplayItem, view: &Affine, surface: IRect) -> Vec<Prepared> {
     });
     if let Some(fill) = &item.fill {
         let polys: Vec<Vec<Vec2>> = lines.into_iter().map(|l| l.points).collect();
-        push(polys, item.fill_rule, Shader::new(fill, &m, &item.color, item.image.as_ref()).smoothed(item.smooth));
+        let shader = match (&item.warp, fill, &item.image) {
+            // A warped bitmap (ADR 0079): the image drawn through its mesh, prepared once over
+            // the fill's pixels and shown one image pixel per surface pixel.
+            (Some(mesh), Paint::Bitmap { repeat, matrix, .. }, Some(px)) => {
+                let prepared = pixel_bounds(&polys, surface).and_then(|b| Some((warp::texture(mesh, &m, matrix, *repeat, px, item.smooth, b)?, b)));
+                match prepared {
+                    Some((tex, b)) => Shader::Bitmap { inv: Affine::translate(-(b.x0 as f32), -(b.y0 as f32)), pixels: tex, repeat: false, fx: item.color, smooth: false },
+                    None => Shader::Solid([0.0; 4]),
+                }
+            }
+            _ => Shader::new(fill, &m, &item.color, item.image.as_ref()).smoothed(item.smooth),
+        };
+        push(polys, item.fill_rule, shader, run);
     }
     if let Some((polys, shader)) = stroke {
-        push(polys, FillRule::NonZero, shader);
+        push(polys, FillRule::NonZero, shader, 0);
     }
     out
 }
 
 fn pixel_bounds(polys: &[Vec<Vec2>], surface: IRect) -> Option<IRect> {
+    pixel_bounds_of(polys, surface).map(|(b, _)| b)
+}
+
+/// The pixels of `surface` that `polys` can touch, and whether they reach above, below or
+/// right of it (then some of their points may be [`unseen`]).
+fn pixel_bounds_of(polys: &[Vec<Vec2>], surface: IRect) -> Option<(IRect, bool)> {
     let mut r = Rect::EMPTY;
     for p in polys.iter().flatten() {
         r.include(*p);
@@ -863,7 +1231,8 @@ fn pixel_bounds(polys: &[Vec<Vec2>], surface: IRect) -> Option<IRect> {
         x1: (r.max.x.ceil().min(surface.x1 as f32)) as i32,
         y1: (r.max.y.ceil().min(surface.y1 as f32)) as i32,
     };
-    (!b.is_empty()).then_some(b)
+    let beyond = r.min.y <= surface.y0 as f32 || r.max.y >= surface.y1 as f32 || r.max.x >= surface.x1 as f32;
+    (!b.is_empty()).then_some((b, beyond))
 }
 
 /// Composites coverage `cov` (over `b`) of `op` into the band whose first row is `band_y0`,
@@ -907,6 +1276,15 @@ fn composite(cov: &Coverage, op: &Prepared, b: IRect, band_y0: i32, w: usize, ro
 mod nine_slice_tests;
 
 #[cfg(test)]
+mod layer_opacity_tests;
+#[cfg(test)]
+mod layer_effects_tests;
+#[cfg(test)]
+mod cut_tests;
+#[cfg(test)]
+mod join_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use anicraft_doc::{ElementId, LayerId, sample};
@@ -915,6 +1293,7 @@ mod tests {
 
     fn item(path: Path, fill: Paint) -> DisplayItem {
         DisplayItem {
+            joins: false,
             path: Arc::new(path),
             transform: Affine::IDENTITY,
             fill: Some(fill),
@@ -930,11 +1309,95 @@ mod tests {
             group: None,
             image: None,
             smooth: true,
+            warp: None,
         }
     }
 
     fn list(items: Vec<DisplayItem>) -> DisplayList {
-        DisplayList { items, clip_parents: Vec::new(), groups: Vec::new() }
+        DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items, clip_parents: Vec::new(), groups: Vec::new() }
+    }
+
+    /// A 40 × 40 opaque blue square masked by `art` in `mode`, on transparent.
+    fn soft(mode: MaskMode, art: Vec<DisplayItem>) -> Pixmap {
+        let mut square = item(Path::rect(0.0, 0.0, 40.0, 40.0), Paint::Solid(Rgba::new(0.0, 0.0, 1.0, 1.0)));
+        square.clip = Some(0);
+        let mut items = vec![square];
+        items.extend(art.into_iter().map(|mut a| {
+            a.masks = Some(0);
+            a
+        }));
+        let mut dl = DisplayList { items, clip_parents: vec![None], ..Default::default() };
+        dl.set_clip_mode(0, mode);
+        render(&dl, &view(40, 40)).unwrap().0
+    }
+
+    #[test]
+    fn soft_masks_reveal_by_opacity_or_luminance() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        let half_red = || item(Path::rect(0.0, 0.0, 40.0, 40.0), Paint::Solid(Rgba::new(1.0, 0.0, 0.0, 0.5)));
+        // Alpha: the artwork's opacity is the coverage; its colour doesn't matter.
+        let pm = soft(MaskMode::Alpha, vec![half_red()]);
+        assert!(close(pm.pixel(20, 20).unwrap()[3], 0.5) && close(pm.pixel(20, 20).unwrap()[2], 0.5), "{:?}", pm.pixel(20, 20));
+        // Coverage (today's masks): the same artwork reveals fully.
+        assert_eq!(soft(MaskMode::Coverage, vec![half_red()]).pixel(20, 20).unwrap(), [0.0, 0.0, 1.0, 1.0]);
+        // Luminance: 0.2125 r + 0.7154 g + 0.0721 b, times the opacity.
+        let pm = soft(MaskMode::Luminance, vec![half_red()]);
+        assert!(close(pm.pixel(20, 20).unwrap()[3], 0.2125 * 0.5), "{:?}", pm.pixel(20, 20));
+        for (c, want) in [(Rgba::WHITE, 1.0), (Rgba::BLACK, 0.0), (Rgba::new(0.0, 1.0, 0.0, 1.0), 0.7154), (Rgba::new(0.5, 0.5, 0.5, 1.0), 0.5)] {
+            let pm = soft(MaskMode::Luminance, vec![item(Path::rect(0.0, 0.0, 40.0, 40.0), Paint::Solid(c))]);
+            assert!(close(pm.pixel(5, 5).unwrap()[3], want), "{c:?}: {:?}", pm.pixel(5, 5));
+        }
+        // Overlapping artwork composites (src-over) before it masks: two 0.5 layers give 0.75.
+        let pm = soft(MaskMode::Alpha, vec![half_red(), half_red()]);
+        assert!(close(pm.pixel(20, 20).unwrap()[3], 0.75));
+        // The artwork's colour effect (an instance's alpha) counts.
+        let mut faded = item(Path::rect(0.0, 0.0, 40.0, 40.0), Paint::Solid(Rgba::WHITE));
+        faded.color = ColorTransform::alpha(0.25);
+        assert!(close(soft(MaskMode::Alpha, vec![faded]).pixel(20, 20).unwrap()[3], 0.25));
+        // Strokes count in a soft mask (not in a coverage one).
+        let mut ring = item(Path::rect(10.0, 10.0, 20.0, 20.0), Paint::Solid(Rgba::TRANSPARENT));
+        ring.stroke = Some(anicraft_doc::Stroke::new(Rgba::WHITE, 4.0));
+        assert!(close(soft(MaskMode::Alpha, vec![ring.clone()]).pixel(10, 20).unwrap()[3], 1.0));
+        assert_eq!(soft(MaskMode::Coverage, vec![ring]).pixel(10, 1).unwrap()[3], 0.0);
+        // Outside the artwork nothing shows.
+        let small = item(Path::rect(0.0, 0.0, 10.0, 10.0), Paint::Solid(Rgba::WHITE));
+        assert_eq!(soft(MaskMode::Alpha, vec![small]).pixel(30, 30).unwrap()[3], 0.0);
+    }
+
+    #[test]
+    fn an_alpha_gradient_mask_fades_linearly() {
+        // Transparent at x = 0 to opaque at x = 40: pixel x reveals (x + 0.5) / 40.
+        let stops = vec![anicraft_doc::GradientStop { offset: 0.0, color: Rgba::new(1.0, 1.0, 1.0, 0.0) }, anicraft_doc::GradientStop { offset: 1.0, color: Rgba::WHITE }];
+        let grad = item(Path::rect(0.0, 0.0, 40.0, 40.0), Paint::linear(Vec2::new(0.0, 0.0), Vec2::new(40.0, 0.0), stops));
+        let pm = soft(MaskMode::Alpha, vec![grad.clone()]);
+        for x in [0u32, 10, 20, 30, 39] {
+            let a = pm.pixel(x, 20).unwrap()[3];
+            // The gradient table has 256 steps: within one step.
+            assert!((a - (x as f32 + 0.5) / 40.0).abs() < 1.0 / 255.0 + 1e-3, "x {x}: {a}");
+        }
+        // White to transparent as luminance: the same ramp (white's luminance is 1).
+        let lum = soft(MaskMode::Luminance, vec![grad]);
+        assert!(pm.data.iter().zip(&lum.data).all(|(a, b)| (a[3] - b[3]).abs() < 1e-4));
+    }
+
+    #[test]
+    fn a_soft_mask_inside_another_mask_multiplies() {
+        // Clip 1 (alpha, 0.5) inside clip 0 (coverage, left half): right half hidden, left at 0.5.
+        let mut square = item(Path::rect(0.0, 0.0, 40.0, 40.0), Paint::Solid(Rgba::new(0.0, 0.0, 1.0, 1.0)));
+        square.clip = Some(1);
+        let mut outer = item(Path::rect(0.0, 0.0, 20.0, 40.0), Paint::Solid(Rgba::WHITE));
+        outer.masks = Some(0);
+        let mut inner = item(Path::rect(0.0, 0.0, 40.0, 40.0), Paint::Solid(Rgba::new(1.0, 1.0, 1.0, 0.5)));
+        inner.masks = Some(1);
+        inner.clip = Some(0);
+        let mut dl = DisplayList { items: vec![square, outer, inner], clip_parents: vec![None, Some(0)], ..Default::default() };
+        dl.set_clip_mode(1, MaskMode::Alpha);
+        let (pm, _) = render(&dl, &view(40, 40)).unwrap();
+        assert!((pm.pixel(5, 5).unwrap()[3] - 0.5).abs() < 1e-4);
+        assert_eq!(pm.pixel(30, 5).unwrap()[3], 0.0);
+        // And the scene a GPU renderer gets carries the mode.
+        let (scene, _) = prepare_scene(&dl, &view(40, 40)).unwrap();
+        assert_eq!(scene.clips.iter().map(|c| c.mode).collect::<Vec<_>>(), vec![MaskMode::Coverage, MaskMode::Alpha]);
     }
 
     #[test]
@@ -946,7 +1409,7 @@ mod tests {
         let mut mask = item(Path::ellipse(20.0, 20.0, 10.0, 10.0), Paint::Solid(Rgba::new(1.0, 0.0, 0.0, 0.2)));
         mask.masks = Some(0);
         mask.stroke = Some(anicraft_doc::Stroke::new(Rgba::BLACK, 8.0));
-        let dl = DisplayList { items: vec![square, mask], clip_parents: vec![None], groups: Vec::new() };
+        let dl = DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items: vec![square, mask], clip_parents: vec![None], groups: Vec::new() };
         let (pm, _) = render(&dl, &view(40, 40)).unwrap();
         // Pixel for pixel, the same as the circle drawn in the square's colour.
         let circle = item(Path::ellipse(20.0, 20.0, 10.0, 10.0), Paint::Solid(Rgba::new(0.0, 0.0, 1.0, 1.0)));
@@ -983,7 +1446,7 @@ mod tests {
         assert!(near(pm.pixel(2, 2).unwrap(), want(c)), "{:?} vs {:?}", pm.pixel(2, 2), want(c));
         // A two-stop gradient of one colour is that colour, through the transform.
         let stops = vec![anicraft_doc::GradientStop { offset: 0.0, color: c }, anicraft_doc::GradientStop { offset: 1.0, color: c }];
-        let mut grad = item(Path::rect(0.0, 0.0, 4.0, 4.0), Paint::Linear { start: Vec2::new(0.0, 0.0), end: Vec2::new(4.0, 0.0), stops });
+        let mut grad = item(Path::rect(0.0, 0.0, 4.0, 4.0), Paint::linear(Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), stops));
         grad.color = fx;
         let (pm, _) = render(&list(vec![grad]), &view(4, 4)).unwrap();
         assert!(near(pm.pixel(1, 2).unwrap(), want(c)));
@@ -1014,7 +1477,7 @@ mod tests {
         let mut blue = item(Path::rect(4.0, 0.0, 8.0, 4.0), Paint::Solid(Rgba::new(0.0, 0.0, 1.0, 1.0)));
         red.group = Some(0);
         blue.group = Some(0);
-        let grouped = DisplayList { items: vec![red.clone(), blue.clone()], clip_parents: vec![], groups: vec![anicraft_doc::Group { parent: None, alpha: 0.5, blend: Default::default(), filters: Default::default(), clip: None }] };
+        let grouped = DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items: vec![red.clone(), blue.clone()], clip_parents: vec![], groups: vec![anicraft_doc::Group { parent: None, alpha: 0.5, blend: Default::default(), filters: Default::default(), clip: None }] };
         let (pm, _) = render(&grouped, &white).unwrap();
         let near = |p: Premul, q: [f32; 4]| p.iter().zip(q).all(|(a, b)| (a - b).abs() < 1e-4);
         // In the overlap only the top square shows through: half blue, half white, no red.
@@ -1030,7 +1493,8 @@ mod tests {
         // Nested groups multiply; a group with a bad parent link is a top-level group.
         let mut inner = item(Path::rect(0.0, 0.0, 12.0, 4.0), Paint::Solid(Rgba::BLACK));
         inner.group = Some(1);
-        let nested = DisplayList {
+        let nested = DisplayList { left_out: false, links: Vec::new(),
+            clip_modes: Vec::new(),
             items: vec![inner],
             clip_parents: vec![],
             groups: vec![anicraft_doc::Group { parent: None, alpha: 0.5, blend: Default::default(), filters: Default::default(), clip: None }, anicraft_doc::Group { parent: Some(0), alpha: 0.5, blend: Default::default(), filters: Default::default(), clip: None }],
@@ -1044,7 +1508,7 @@ mod tests {
         // Spanning several render bands changes nothing.
         let mut tall = item(Path::rect(0.0, 0.0, 4.0, 100.0), Paint::Solid(Rgba::BLACK));
         tall.group = Some(0);
-        let (t, _) = render(&DisplayList { items: vec![tall], clip_parents: vec![], groups: vec![anicraft_doc::Group { parent: None, alpha: 0.25, blend: Default::default(), filters: Default::default(), clip: None }] }, &View { background: Some(Rgba::WHITE), ..view(4, 100) }).unwrap();
+        let (t, _) = render(&DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items: vec![tall], clip_parents: vec![], groups: vec![anicraft_doc::Group { parent: None, alpha: 0.25, blend: Default::default(), filters: Default::default(), clip: None }] }, &View { background: Some(Rgba::WHITE), ..view(4, 100) }).unwrap();
         assert!((0..100).all(|y| near(t.pixel(1, y).unwrap(), [0.75, 0.75, 0.75, 1.0])));
     }
 
@@ -1074,7 +1538,7 @@ mod tests {
         inner.masks = Some(1);
         let mut lost = clipped.clone();
         lost.clip = Some(2);
-        let dl = DisplayList { items: vec![clipped, outer, inner, lost], clip_parents: vec![None, Some(0), Some(9)], groups: Vec::new() };
+        let dl = DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items: vec![clipped, outer, inner, lost], clip_parents: vec![None, Some(0), Some(9)], groups: Vec::new() };
         let (scene, st) = prepare_scene(&dl, &view(16, 16)).unwrap();
         let (_, rst) = render(&dl, &view(16, 16)).unwrap();
         assert_eq!((st.drawn, st.edges, st.pixels_touched), (rst.drawn, rst.edges, rst.pixels_touched));
@@ -1087,7 +1551,7 @@ mod tests {
         let mut grouped = sq.clone();
         grouped.group = Some(1);
         let g = |parent, alpha| anicraft_doc::Group { parent, alpha, blend: BlendMode::Multiply, filters: Default::default(), clip: None };
-        let dl = DisplayList { items: vec![grouped], clip_parents: vec![], groups: vec![g(None, 2.0), g(Some(0), f32::NAN)] };
+        let dl = DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items: vec![grouped], clip_parents: vec![], groups: vec![g(None, 2.0), g(Some(0), f32::NAN)] };
         let (scene, _) = prepare_scene(&dl, &view(16, 16)).unwrap();
         assert!(scene.fills.iter().all(|f| f.group == Some(1)));
         assert_eq!((scene.groups[1].chain.clone(), scene.groups[0].alpha, scene.groups[1].alpha, scene.groups[1].blend), (vec![0, 1], 1.0, 1.0, BlendMode::Multiply));
@@ -1129,7 +1593,7 @@ mod tests {
         let mut clipped = item(Path::rect(0.0, 0.0, 8.0, 8.0), Paint::Solid(Rgba::BLACK));
         clipped.clip = Some(0);
         let free = item(Path::rect(0.0, 0.0, 2.0, 2.0), Paint::Solid(Rgba::BLACK));
-        let (pm, st) = render(&DisplayList { items: vec![clipped, free.clone()], clip_parents: vec![None], groups: Vec::new() }, &view(8, 8)).unwrap();
+        let (pm, st) = render(&DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items: vec![clipped, free.clone()], clip_parents: vec![None], groups: Vec::new() }, &view(8, 8)).unwrap();
         assert_eq!(st.drawn, 1);
         assert_eq!(pm, render(&list(vec![free]), &view(8, 8)).unwrap().0);
     }
@@ -1144,11 +1608,11 @@ mod tests {
         inner.masks = Some(1);
         let items = vec![fill, outer, inner];
         // Clip 1 lies inside clip 0: a 32 × 32 square across two render bands survives.
-        let (pm, _) = render(&DisplayList { items: items.clone(), clip_parents: vec![None, Some(0)], groups: Vec::new() }, &view(64, 64)).unwrap();
+        let (pm, _) = render(&DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items: items.clone(), clip_parents: vec![None, Some(0)], groups: Vec::new() }, &view(64, 64)).unwrap();
         assert!((alpha_sum(&pm) - 32.0 * 32.0).abs() < 1e-2, "{}", alpha_sum(&pm));
         // A parent link pointing forward (malformed) or out of range masks everything out.
         for parents in [vec![Some(1), Some(1)], vec![None, Some(9)]] {
-            let (pm, _) = render(&DisplayList { items: items.clone(), clip_parents: parents, groups: Vec::new() }, &view(64, 64)).unwrap();
+            let (pm, _) = render(&DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items: items.clone(), clip_parents: parents, groups: Vec::new() }, &view(64, 64)).unwrap();
             assert_eq!(alpha_sum(&pm), 0.0);
         }
     }
@@ -1370,7 +1834,7 @@ mod tests {
         let bg = item(Path::rect(0.0, 0.0, 20.0, 10.0), Paint::Solid(Rgba::new(0.5, 0.5, 1.0, 1.0)));
         let mut top = item(Path::rect(0.0, 0.0, 10.0, 10.0), Paint::Solid(Rgba::new(1.0, 0.0, 0.0, 1.0)));
         top.group = Some(0);
-        let dl = DisplayList { items: vec![bg, top], clip_parents: vec![], groups: vec![anicraft_doc::Group { parent: None, alpha: 1.0, blend: BlendMode::Multiply, filters: Default::default(), clip: None }] };
+        let dl = DisplayList { left_out: false, links: Vec::new(), clip_modes: Vec::new(), items: vec![bg, top], clip_parents: vec![], groups: vec![anicraft_doc::Group { parent: None, alpha: 1.0, blend: BlendMode::Multiply, filters: Default::default(), clip: None }] };
         let (pm, _) = render(&dl, &View { background: Some(Rgba::WHITE), ..view(20, 10) }).unwrap();
         let p = pm.pixel(5, 5).unwrap();
         assert!((p[0] - 0.5).abs() < 1e-3 && p[1].abs() < 1e-3 && p[2].abs() < 1e-3, "red × lavender: {p:?}");
@@ -1378,3 +1842,7 @@ mod tests {
         assert!((q[2] - 1.0).abs() < 1e-3, "outside the group unchanged: {q:?}");
     }
 }
+
+#[cfg(test)]
+#[path = "warp_tests.rs"]
+mod warp_tests;

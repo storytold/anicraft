@@ -14,6 +14,7 @@ On a Mac, read **⌘** wherever this chapter says **Ctrl** (so **Ctrl+Shift+F12*
 | PNG image | **Export Frame as PNG…** | A still of the current frame |
 | SVG image | **Export Frame as SVG…** | A still of the current frame as a vector drawing |
 | PNG sequence | **Export PNG Sequence…** | One PNG per frame, for compositing and editing tools |
+| SVG sequence | **Export SVG Sequence…** | One SVG per frame (`frame_00001.svg`, …), for programs that read vector frames |
 | Animated GIF | **Export Animated GIF…** | Short loops anywhere; 256 colours |
 | Animated PNG | **Export Animated PNG…** | Full colour and real transparency, for the web and chat apps |
 | Animated WebP | **Export Animated WebP…** | Like animated PNG, lossless and usually smaller |
@@ -39,15 +40,17 @@ current frame for PNG and SVG stills. To choose frames, scale, looping or a back
 **Publish Settings** (below): you can turn on just the one format you need.
 
 If the file is already there, AniCraft asks before replacing it. A sprite sheet asks if either
-the PNG or its frame map is there, and a PNG sequence asks if the folder already holds exported
-frames.
+the PNG or its frame map is there, and a PNG or SVG sequence asks if the folder already holds
+exported frames of its kind.
 
 ## Notes on each format
 
 ### Stills and sequences
 
-* **PNG image** and **PNG sequence** have real transparency where the stage has nothing, and
-  can be scaled up to 800 %. The sequence writes `frame_00001.png` and on into its folder.
+* **PNG image** and **PNG sequence** show the stage colour behind the artwork. Turn off
+  **Stage colour as background** in Publish Settings (or pass `background: false`) for real
+  transparency where the stage has nothing. Both can be scaled up to 800 %. The sequence writes
+  `frame_00001.png` and on into its folder.
 * **SVG image** writes one frame as a standalone vector drawing that matches the stage: shapes,
   strokes, gradients, masks (as clip paths), filters (as SVG filters) and blend modes. Bitmaps
   are embedded.
@@ -84,14 +87,27 @@ stage colour.
 
 ### Lottie
 
-A Lottie JSON animation for websites and apps. Shapes, strokes, solid and gradient fills,
-colour effects, opacity and masks come across, frame for frame. Some things can't be written
-exactly; the status bar names them after the export:
+A Lottie JSON animation for websites and apps. Shapes, placed bitmaps (embedded as PNG assets),
+strokes, solid and gradient fills, colour effects, opacity and masks come across, and every frame
+shows what AniCraft shows.
 
-* bitmaps and bitmap fills, and sound;
+Tweens become Lottie keyframes with Lottie's own eases, so the file stays small and the motion
+is smooth on any screen: No Ease, Classic Ease, Quad, Cubic, Back and Bounce, Bézier handles
+and your custom curves come across exactly (a custom curve of several points becomes a key per
+piece). Objects that move, turn or scale keep their shape and move as a whole. Where Lottie
+has no matching ease (Elastic, Sine, Quart, Quint and Circ, motion along a curved guide, a
+tween inside a tweening symbol), that motion is written frame by frame instead: still exact at
+every frame, and the status bar says so.
+
+Some things can't be written exactly; the status bar names them after the export:
+
+* bitmap fills (shapes filled with a bitmap), colour effects on bitmaps (opacity is kept),
+  skewed bitmaps (not every Lottie player skews layers), and
+  sound;
 * masks inside masks (the innermost is kept);
 * symbols fading as one (each shape fades on its own);
-* stretched round gradients (drawn as circles).
+* stretched round gradients (drawn as circles), gradient focal points (drawn centred),
+  reflected or repeated gradients (drawn extended) and linear-RGB gradients.
 
 ### HTML canvas
 
@@ -108,8 +124,12 @@ a server or send it as one file.
 * The movie fits the browser window and stays sharp on high-density screens. In Publish
   Settings you can turn off **Scale to the browser window**, turn off **Include sounds**, and set
   the **Page title**.
-* Filters, Subtract and Invert blending and plug-in frame scripts are left out of the page, and
-  9-slice symbols are scaled as a whole. The status bar lists what was left out.
+* Filters (Drop Shadow, Blur, Glow, Bevel, Gradient Glow, Gradient Bevel and Adjust Color) and
+  every blend mode look as they do in AniCraft. A filtered symbol that doesn't change is filtered
+  once; large filtered symbols that change every frame can slow the page down, as in any
+  browser movie, so keep animated filters small.
+* Plug-in frame scripts are left out of the page, and 9-slice symbols are scaled as a whole. The
+  status bar lists what was left out.
 
 ### Audio
 
@@ -136,8 +156,8 @@ work. Your choices are saved in the document, and every change can be undone.
 | Video | Frames, Scale, Include sound |
 | Lottie | Frames, Stage colour as background |
 | Sprite sheet | Frames, Scale, Columns, Padding, Stage colour as background |
-| PNG sequence | Frames, Scale |
-| PNG image | Frame (or **Playhead**), Scale |
+| PNG sequence | Frames, Scale, Stage colour as background |
+| PNG image | Frame (or **Playhead**), Scale, Stage colour as background |
 | SVG image | Frame (or **Playhead**) |
 | Audio | Frames, Sample rate, Bit depth |
 
@@ -189,8 +209,9 @@ One failing format doesn't stop the others.
 
 Exports and Publish download their files. Publish sends several files as one ZIP named after
 the document. Video export isn't available in a browser, because it needs ffmpeg; export a GIF,
-animated PNG or WebP, a PNG sequence or an HTML page instead. A PNG sequence downloads each
-frame on its own, and your browser may ask once to allow several downloads.
+animated PNG or WebP, a PNG sequence or an HTML page instead. A PNG or SVG sequence, like any
+export of several files, downloads as one ZIP named after its folder (`frames.zip`); a single
+frame downloads as the picture itself.
 
 ## From the command line
 

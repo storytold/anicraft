@@ -1,6 +1,6 @@
 # Shortcut reference
 
-AniCraft's default keyboard shortcuts. On macOS, **Ctrl** is **⌘** (Command) and **Alt** is **⌥** (Option). To change a shortcut, open **Help › Keyboard Shortcuts** (**F1**): see [Preferences, shortcuts, accessibility and languages](../preferences-shortcuts-accessibility.md). The keys in the fixed rows can't be reassigned. Every command, with or without a key, is in the [command reference](commands.md).
+AniCraft's default keyboard shortcuts. On macOS, **Ctrl** is **⌘** (Command) and **Alt** is **⌥** (Option). To change a shortcut, open **Help › Keyboard Shortcuts** (**Ctrl+Alt+Shift+K**): see [Preferences, shortcuts, accessibility and languages](../preferences-shortcuts-accessibility.md). The keys in the fixed rows can't be reassigned. Every command, with or without a key, is in the [command reference](commands.md).
 
 This page is generated from the editor's shortcut map, so it always matches the version of AniCraft it came with.
 
@@ -9,7 +9,8 @@ This page is generated from the editor's shortcut map, so it always matches the 
 | Action | Windows and Linux | macOS |
 |---|---|---|
 | Command palette | Ctrl+K | ⌘K |
-| Keyboard shortcuts (this editor) | F1, Ctrl+Alt+Shift+K | F1, ⌥⇧⌘K |
+| Help for what you are pointing at | F1 | F1 |
+| Keyboard shortcuts (this editor) | Ctrl+Alt+Shift+K | ⌥⇧⌘K |
 | Play / Stop | Enter | ↩ |
 | Preferences | Ctrl+U, Ctrl+, | ⌘U, ⌘, |
 | Exit (Quit on macOS) | Ctrl+Q | ⌘Q |
@@ -20,9 +21,13 @@ This page is generated from the editor's shortcut map, so it always matches the 
 |---|---|---|
 | Selection | V | V |
 | Subselection | A | A |
+| Lasso | L | L |
 | Free Transform | Q | Q |
+| Asset Warp | Shift+Q | ⇧Q |
+| Gradient Transform | F | F |
 | Width | U | U |
 | Bone | M | M |
+| Bind | Shift+M | ⇧M |
 | Pen | P | P |
 | Text | T | T |
 | Pencil | Shift+Y | ⇧Y |
@@ -76,6 +81,15 @@ This page is generated from the editor's shortcut map, so it always matches the 
 | Action | Windows and Linux | macOS |
 |---|---|---|
 | Snapping › Snap to Objects | Ctrl+Shift+/, Ctrl+Shift+? | ⇧⌘/, ⇧⌘? |
+| Rulers | Ctrl+Alt+Shift+R | ⌥⇧⌘R |
+| Hide Edges | Ctrl+Shift+E | ⇧⌘E |
+| Grid › Show Grid | Ctrl+' | ⌘' |
+| Grid › Snap to Grid | Ctrl+Shift+' | ⇧⌘' |
+| Grid › Edit Grid… | Ctrl+Alt+G | ⌥⌘G |
+| Guides › Show Guides | Ctrl+; | ⌘; |
+| Guides › Lock Guides | Ctrl+Alt+; | ⌥⌘; |
+| Guides › Snap to Guides | Ctrl+Shift+; | ⇧⌘; |
+| Guides › Edit Guides… | Ctrl+Alt+Shift+G | ⌥⇧⌘G |
 | Fit Stage in Window | Ctrl+2 | ⌘2 |
 | Onion Skin On / Off | Alt+Shift+O | ⌥⇧O |
 | Select All Frames | Ctrl+Alt+A | ⌥⌘A |
@@ -86,6 +100,19 @@ This page is generated from the editor's shortcut map, so it always matches the 
 | Find Next | F3 | F3 |
 | Find Previous | Shift+F3 | ⇧F3 |
 | Movie Explorer | Alt+F3 | ⌥F3 |
+| Timeline Panel | Ctrl+Alt+T | ⌥⌘T |
+| Tools Panel | Ctrl+F2 | ⌘F2 |
+| Properties Panel | Ctrl+F3 | ⌘F3 |
+| Library Panel | Ctrl+L | ⌘L |
+| Output Panel | F2 | F2 |
+| Colour Panel | Ctrl+Shift+F9 | ⇧⌘F9 |
+| Swatches Panel | Ctrl+F9 | ⌘F9 |
+| History Panel | Ctrl+F10 | ⌘F10 |
+| Hide Panels / Show Panels | F4 | F4 |
+| Close Document | Ctrl+W | ⌘W |
+| Close All Documents | Ctrl+Alt+W | ⌥⌘W |
+| Next Document | Ctrl+PageDown | ⌘PageDown |
+| Previous Document | Ctrl+PageUp | ⌘PageUp |
 | Brush Size Down | \[ | \[ |
 | Brush Size Up | \] | \] |
 | Zoom in / out | Ctrl+=, Ctrl+- | ⌘=, ⌘- |
@@ -103,11 +130,13 @@ This page is generated from the editor's shortcut map, so it always matches the 
 | Timeline › Keyframe | F6 | F6 |
 | Timeline › Blank Keyframe | F7 | F7 |
 | Timeline › Clear Keyframe | Shift+F6 | ⇧F6 |
+| New Symbol… | Ctrl+F8 | ⌘F8 |
 
 ## Modify
 
 | Action | Windows and Linux | macOS |
 |---|---|---|
+| Document Settings | Ctrl+J | ⌘J |
 | Shape › Add Shape Hint | Ctrl+Shift+H | ⇧⌘H |
 | Arrange › Bring to Front | Ctrl+Shift+Up | ⇧⌘↑ |
 | Arrange › Bring Forward | Ctrl+Up | ⌘↑ |
@@ -115,15 +144,20 @@ This page is generated from the editor's shortcut map, so it always matches the 
 | Arrange › Send to Back | Ctrl+Shift+Down | ⇧⌘↓ |
 | Convert to Symbol… | F8 | F8 |
 | Break Apart | Ctrl+B | ⌘B |
+| Group | Ctrl+G | ⌘G |
+| Ungroup | Ctrl+Shift+G | ⇧⌘G |
 | Transform › Rotate 90° CW | Ctrl+Shift+9 | ⇧⌘9 |
 | Transform › Rotate 90° CCW | Ctrl+Shift+7 | ⇧⌘7 |
 | Transform › Remove Transform | Ctrl+Shift+Z | ⇧⌘Z |
+| Timeline › Distribute to Layers | Ctrl+Shift+D | ⇧⌘D |
 | Align › Left | Ctrl+Alt+1 | ⌥⌘1 |
 | Align › Horizontal Center | Ctrl+Alt+2 | ⌥⌘2 |
 | Align › Right | Ctrl+Alt+3 | ⌥⌘3 |
 | Align › Top | Ctrl+Alt+4 | ⌥⌘4 |
 | Align › Vertical Center | Ctrl+Alt+5 | ⌥⌘5 |
 | Align › Bottom | Ctrl+Alt+6 | ⌥⌘6 |
+| Shape › Advanced Smooth… | Ctrl+Alt+Shift+M | ⌥⇧⌘M |
+| Shape › Advanced Straighten… | Ctrl+Alt+Shift+N | ⌥⇧⌘N |
 
 ## Control
 
@@ -131,6 +165,8 @@ This page is generated from the editor's shortcut map, so it always matches the 
 |---|---|---|
 | Next Frame | . | . |
 | Previous Frame | , | , |
+| Previous Keyframe | Alt+, | ⌥, |
+| Next Keyframe | Alt+. | ⌥. |
 | Go to First Frame | Home, Shift+, | Home, ⇧, |
 | Go to Last Frame | End, Shift+. | End, ⇧. |
 | Previous Scene | Shift+PageUp | ⇧PageUp |

@@ -9,6 +9,8 @@ oracle; its output must stay bit-identical).
 ```sh
 cargo run --release -p anicraft-cli -- bench                      # 50 layers × 200 shapes × 240 frames
 cargo run --release -p anicraft-cli -- bench --layers 200 --shapes 500 --frames 600
+cargo run --release -p anicraft-cli -- bench --stroke 6000        # one long Brush stroke (ADR 0129)
+cargo run --release -p anicraft-cli -- bench --stroke-file drawing.anicraft   # the same steps on a file
 ```
 
 `bench` builds a deterministic stress document (`doc::sample::stress`) and reports file size,
@@ -37,11 +39,58 @@ The default `bench` scenario: 50 layers × 200 shapes × 240 frames, 200k elemen
 | UI frame while rendering | never blocked | worker thread ✅ | design (ADR 0002) |
 | Autosave: time on the editing thread | < 1 ms | 7–15 µs ✅ | `bench --check` |
 | Autosave of the 65 MB file, in the background | < 2 s | 183–184 ms ✅ | `bench --check` |
+| A long Brush stroke: tracing its outline (ADR 0129) | bounded: `MAX_STAMP_WORK` cells visited, whatever the stroke | 45 to 310 ms for 1,500 to 100,000 samples, sizes 3 to 60 (2026-11-21; 1,500 ms and growing before) | test, every PR (the budget, not the time) |
+| A long Brush stroke in the editor | the trace is never on the window's thread | worker thread ✅; the merge (75 to 220 ms at the largest) still is | test, every PR |
 | GPU stage, 1,000 shapes at 4K, stage tiles (M3 exit) | < 16.7 ms | 4.5–4.7 ms ✅ (2026-11-10, RTX 5090) | `gpu_bench --check` |
 | GPU stage, 10k shapes at 4K, stage tiles | < 16.7 ms | 10.1–10.4 ms ✅ | `gpu_bench --check` |
 | GPU stage, 50k shapes at 1080p, stage tiles | < 33.3 ms (30 fps) | 24.8–26.3 ms ✅ | `gpu_bench --check` |
 | GPU stage, 50k shapes at 4K, one texture | < 33.3 ms | 22.5–23.8 ms ✅ | `gpu_bench --check` |
 | GPU stage, onion ±5 outlines / tinted at 1080p, stage tiles | ≤ 1.25 | 1.03–1.06 ✅ | `gpu_bench --check` |
+
+**Memory and frame time stay flat (2026-11-23, P-004, ADR 0132; #314, #477).** Measured
+before changing anything, then after, on the same machine (release, 32 threads).
+
+*What the picture cache holds.* A drag makes a new document state on every pointer move, a
+zoom gesture a new zoom level on every frame, and each one's tiles used to stay until the
+768 MB budget (256 MB in the web build) was full.
+
+| Scenario | Before | After |
+|---|---|---|
+| Web build in Node (`tests/wasm.rs`): WebAssembly memory over a drag of 120 moves, a 1024 × 512 view | 27 MB to 255 MB (the cache at 240 MB) | 27 MB throughout (the cache at 4 MB) |
+| Desktop, Ctrl+wheel from fit to 6400 % (84 frames): pictures cached | 147 pictures, 136 MB | 44 pictures, 44 MB (the view and the ring around it, at this zoom and the one before) |
+| Desktop, a drag of 300 moves in a 1600 × 940 window: pictures cached, textures, process memory | not run; by the sizes below a move adds a view of about 12 MB, so the 768 MB budget is full after some 60 moves | 42 pictures (38 MB), 12 textures, the process at 102 MB |
+| Desktop, the sample's 48 frames played five times in that window | the budget | the same: 768 MB of pictures after the first lap and after the fifth (the movie at this size is larger than the budget), 192 textures, the process at 814 to 826 MB |
+
+*A stage view at each zoom*, 1600 × 900 in 512 px tiles on the CPU oracle, a drawing of 64
+brush strokes merged into three shapes
+(`cargo test --release -p anicraft-engine --lib stage_timings -- --ignored --nocapture`):
+
+| Zoom | Tiles | Edges walked, before | after | Prepare, before | after | One thread (as the browser draws), before | after | 32 threads, before | after |
+|---|---|---|---|---|---|---|---|---|---|
+| 100 % | 6 | 42,708 | 21,935 | 1.27 ms | 1.41 ms | 9.0 ms | 8.1 ms | 2.8 ms | 2.9 ms |
+| 400 % | 12 | 133,288 | 31,317 | 2.94 ms | 2.08 ms | 31.7 ms | 23.3 ms | 8.0 ms | 8.3 ms |
+| 1600 % | 12 | 226,884 | 22,901 | 3.67 ms | 2.14 ms | 34.4 ms | 20.1 ms | 8.7 ms | 7.9 ms |
+| 6400 % | 8 | 281,304 | 13,416 | 3.34 ms | 1.32 ms | 33.5 ms | 13.0 ms | 6.7 ms | 6.2 ms |
+
+Before, a tile walked every edge of every shape that touched it, cut finer the deeper the
+zoom; now the parts of a fill above, below and right of the tile are left out, and the
+pictures are the same to the last bit (`render::cut_tests` compares the float pixmaps). On one
+thread a tile at 6400 % costs what a tile at 100 % costs (1.6 ms against 1.4 ms; it was 4.2 ms
+against 1.5 ms). With 512 strokes the same view went from 25.1 ms to 12.0 ms on one thread.
+
+*Frame time during a zoom gesture.* The stage asks for nothing while the zoom is changing, so
+a frame of the gesture costs the interface alone (0.7 ms on the desktop, at every zoom up to 6400 %). In the
+browser each of those frames used to draw the whole view on the interface's thread: 9 to
+34 ms for the drawing above.
+
+Playing is bounded by the budget, not by this change: uncompressed, a 1600 × 940 view is
+about 12 MB a frame, so a movie of some 60 frames fills 768 MB. Storing flat and repeated
+tiles once is the next step (P-004 in the roadmap).
+
+The checks are relations, not timings (`engine::render_budget_tests`,
+`stage_budget_tests`, `render::cut_tests`, `tests/wasm.rs`): a long drag or zoom holds what a
+short one holds, playing longer adds nothing, a deep tile walks fewer edges than the whole
+drawing has at 100 %, and what the screen needs is drawn before look-ahead.
 
 **1080p render, back under budget (2026-11-06).** It had drifted to 19.4–20.2 ms (v0.1.0
 measured 18.0–18.9 ms on the same machine; the 16.5 ms of 2026-10-28 didn't reproduce).
@@ -74,6 +123,26 @@ to 0.85 ms, and evaluating the extra frames in parallel brought the whole to 3.0
 is unchanged (the onion tests compare items and pixels). The settings are part of every tile's
 key, so the frame cache keeps working: looking at the same frame again is 40 hits in 0.02 ms,
 and other settings are other pictures.
+
+**Strokes as one outline (2026-11-17, ADR 0110).** The stroker used to hand the rasterizers a
+quad per segment and a disc or fan per bend, whose overlaps made edge pixels too dark. It now
+builds one outline per run of segments and unites them (`anicraft_geom::polygons::union`, about
+60 ns an edge on an outline that is already nearly clean; uniting the old pieces would have
+cost 1.6 ms for one wide curve). The stroker itself is about three times slower (a wide curve:
+20 → 60 µs) and the rasterizers get 3 to 4 times fewer edges. CPU oracle, median of 80
+renders, 32 threads, before → after:
+
+| Scene | Edges | Before | After |
+|---|---|---|---|
+| 2,000 outlined ovals, stars and rounded rectangles, 1920 × 1080 | 703,000 → 254,000 | 9.3 ms | 9.0 ms |
+| The demo scene, 1280 × 720 | 1,345 → 767 | 2.5 ms | 2.6 ms |
+| Seven tangled lines (waves, dashes, a knot, a hairpin), 400 × 300 | 4,995 → 1,347 | 0.51 ms | 0.63 ms |
+| The same at 300 % | 12,341 → 2,284 | 2.5 ms | 2.65 ms |
+| 300 self-crossing scribbles, 1280 × 720 | 499,000 → 126,000 | 5.9 ms | 6.4 ms |
+
+Convex closed outlines (rectangles, ovals, rounded rectangles) and straight lines skip the
+union: their outline can't overlap. Output changes only at stroke edges (14 corpus goldens
+regenerated; ADR 0110 lists what changed).
 
 **Outlines as hairlines (2026-11-10, ADR 0048).** Outline mode drew half-pixel strokes (four
 edges per segment and a disc at every bend); it now draws hairlines, one edge per segment,
@@ -215,6 +284,344 @@ Vulkan only. With CPU binning, DX12's onion outlines take 10.1 ms in tiles again
 The CPU stage (the oracle through the render service's 256 px tiles, `onion_timings`, best of
 frames 12, 30 and 48) with hairlines: onion ±5 outlines **17.1 ms** against 14.8 tinted at
 1080p (was 34–39 against 16.2–17.2).
+
+### Filtered Array preview
+
+Run these manual benchmarks on an otherwise idle machine. They use the normal Cargo test
+profile and report timings without imposing a machine-dependent pass threshold.
+
+```sh
+cargo test --workspace --locked array_panel::tests::measure_filtered_preview -- --ignored --nocapture --test-threads=1
+cargo test --workspace --locked array_panel::tests::measure_cached_blur_translation -- --ignored --nocapture --test-threads=1
+```
+
+The first benchmark drives the real Array editor with pointer events and the CPU stage renderer.
+It uses the `array-blur` fixture, a 640 × 400 stage in a 1600 × 940 window at 65% zoom, with
+Dim Stage on, three authored stops, and one enabled Medium Blur on each copy. Counts include
+the original. Immediate mode renders each change synchronously. Six warm-up moves precede 30
+timed moves for each interaction. Frame time includes editor updates and painting commands.
+Stage time measures the synchronous tile batch, before texture upload. The benchmark checks
+that each measured move changes document state and produces a complete, fresh stage image.
+
+Baseline on Windows x86-64, Intel Core Ultra 9 185H, 22 logical processors available to the
+test. Each pair is p50 / p95 in milliseconds.
+
+| Instances | Interaction | Frame ms | Stage batch ms |
+|---:|---|---:|---:|
+| 10 | End on stage | 10.77 / 13.08 | 5.34 / 8.05 |
+| 10 | End on pasteboard | 10.59 / 13.59 | 5.60 / 8.33 |
+| 10 | Blur X field | 11.18 / 13.08 | 6.38 / 7.93 |
+| 50 | End on stage | 14.44 / 19.13 | 9.58 / 12.85 |
+| 50 | End on pasteboard | 14.84 / 17.97 | 9.63 / 12.14 |
+| 50 | Blur X field | 17.65 / 56.41 | 12.54 / 43.48 |
+| 200 | End on stage | 106.12 / 147.28 | 90.06 / 130.79 |
+| 200 | End on pasteboard | 80.62 / 99.18 | 68.15 / 85.47 |
+| 200 | Blur X field | 116.77 / 191.47 | 99.42 / 171.60 |
+
+At 200 copies the stage batch dominates frame time. A separate run put the onstage End
+median at 95.58 ms and the Blur X median at 98.54 ms, which gives a sense of run-to-run
+variation on this machine.
+
+The Auto probe starts from the same fixture and moves the Linear End handle onstage at a
+target cadence of 60 Hz. It asks for one repaint between pointer moves. A complete update
+shows the current document state while the button is still down. A partial update has some
+current stage tiles available. Missing tiles retain their previous pictures. The probe pauses
+with the button held and polls for the current image. It then moves once more and measures
+catch-up from button release at the new position.
+
+| Instances | Complete or partial updates during 30 moves | Catch-up with button held | Catch-up after release on next move |
+|---:|---:|---:|---:|
+| 10 | 0 | 24.63 ms | 4.14 ms |
+| 50 | 0 | 30.97 ms | 2.53 ms |
+| 200 | 0 | 139.35 ms | 74.46 ms |
+
+The sustained drag displayed older artwork in both runs. Each count caught up while the
+button was still held once the pointer paused. Auto can switch to the background renderer
+when a synchronous stage batch exceeds 12 ms. Each pointer edit can then replace the pending
+batch, so a completed render of an earlier state may miss its chance to appear.
+
+The cache probe uses the same 34 × 15 shape and a constant Medium Blur of X 22 px, Y 3 px
+for every copy. It renders one padded transparent image at 100% and composites translated
+copies in document order over a transparent 640 × 400 surface. It times the composite and
+compares every whole-pixel result with a fresh CPU render of the same Array. A half-pixel
+move tests whether the same cached sample can stand in for the exact result. The probe
+measures composition plus canvas clear with a warm cache. It excludes editor work, cache
+lookup, texture upload, and GPU presentation.
+
+| Instances | Fresh render p50 | Cached composite p50 | Pixels differing after half-pixel move |
+|---:|---:|---:|---:|
+| 10 | 4.03 ms | 0.41 ms | 8,930 |
+| 50 | 15.56 ms | 1.52 ms | 1,584 |
+| 200 | 165.27 ms | 13.69 ms | 1,181 |
+
+All 108 whole-pixel placements, including warm-up, matched byte for byte in RGBA8. The
+half-pixel oracle differed at every tested count. These timings characterize the isolated
+composition opportunity on this fixture with a shared raster per copy.
+
+When a filtered Array moves, the engine keeps its position-only preview generation. The
+stage falls back to state-based keys for every visible tile because its current position cache
+uses path bounds, and a filter can draw beyond them. This invalidates even tiles outside the
+affected region. The footprint check also builds a position map before it discovers filters
+and falls back. A Blur value change takes the full preview command path and creates a new
+generation on each measured field update. The renderer still quantizes blur widths to device
+pixels, so an eventual pixel cache could reuse resolved widths across edits that land on the
+same rasterized value.
+
+The original proposal was to reuse a padded image on translations at the same
+device-pixel phase. It would need to key the artwork frame, view scale, transform basis,
+resolved filters and effective colour, retain correct clipping and stacking, and composite
+with the current backdrop. Rotation, scale, filter edits that change the resolved effect,
+or a change in device-pixel phase require a suitable fresh raster. For fractional drags,
+a translated image could serve as a transient preview while the ordinary renderer draws
+the exact current image and the final released state. The probe covers isolated normal-blend
+copies with no masks. It does not exercise a GPU layer cache.
+
+#### Provisional Linear drag preview
+
+Auto now uses the position-only Array generation to keep a bounded warm set of
+premultiplied textures. The normal render service draws the backdrop tiles and the
+isolated Blur copies off the input path once the view and Array have been still for
+100 ms. The warm texture set holds one generation and view, up to 8 Mi pixels (32 MiB of
+RGBA8 textures), with a 2048-pixel patch edge limit and 32 texture uploads per UI frame.
+The render service accounts for the CPU images in its existing cache budget.
+
+During an eligible gizmo move, the stage draws the backdrop and places the warmed
+copy textures in stacking order. The ordinary exact tile batch resumes after 65 ms
+without motion or on release. The provisional frame stays visible until the whole
+current exact batch is ready. Texture interpolation at fractional offsets and separate
+8-bit layer composition can differ from fresh rasterization. The stage keeps the provisional
+pictures in their own cache, and the existing exact path renders the document and exports.
+
+Eligibility requires Linear geometry, stable realized transforms, an enabled source Blur,
+and an independent normal-blend foreground stack. Dim Stage can supply that order. The
+cache defers to standard rendering for cold starts, over-budget scenes, other active
+filter types, masks, shared groups, camera or onion previews, and unsupported stacking.
+Numerical edits, including Blur X/Y, use the exact stage path. Changing properties,
+renderers, or the view scale invalidates the warm set. Stage clipping is applied while
+drawing, so a prepared copy can cross onto the pasteboard without being cropped to its old
+position.
+
+The same `measure_filtered_preview` command now also runs paired Auto trials with the
+cache disabled and enabled in the same binary. Each trial starts with the same fixture,
+uses a wall-clock egui input clock, and samples 30 moves after six warm-up moves. Pointer
+time measures the UI frame that consumes each event. The probe counts current exact,
+provisional, and partial frames on the event frame and one intervening repaint. These are
+editor frame timings on the CPU stage, before display presentation.
+
+| Instances | Auto drag | Original pointer ms p50 / p95 | Warm-cache pointer ms p50 / p95 | Fresh frames out of 30, original → enabled |
+|---:|---|---:|---:|---:|
+| 10 | End on stage | 4.51 / 7.96 | 2.85 / 4.59 | 0 → 30 |
+| 10 | End crossing stage edge | 3.13 / 5.07 | 2.33 / 4.65 | 0 → 30 |
+| 10 | Translate bar | 3.86 / 5.62 | 2.33 / 4.72 | 0 → 30 |
+| 10 | Blur X field | 4.36 / 8.51 | 9.85 / 21.98 | 2 → 19 |
+| 50 | End on stage | 3.35 / 7.38 | 2.79 / 4.80 | 0 → 30 |
+| 50 | End crossing stage edge | 4.58 / 9.83 | 2.71 / 4.32 | 0 → 30 |
+| 50 | Translate bar | 2.90 / 5.34 | 2.93 / 4.40 | 0 → 30 |
+| 50 | Blur X field | 3.58 / 6.45 | 3.64 / 6.53 | 0 → 0 |
+| 200 | End on stage | 5.22 / 6.11 | 3.16 / 5.26 | 0 → 30 |
+| 200 | End crossing stage edge | 4.28 / 5.67 | 1.07 / 2.61 | 0 → 30 |
+| 200 | Translate bar | 2.51 / 3.08 | 2.70 / 4.13 | 0 → 30 |
+| 200 | Blur X field | 3.64 / 4.58 | 2.94 / 4.22 | 0 → 0 |
+
+Every fresh geometry frame in the enabled trials used provisional pictures. The original
+geometry trials in the table showed no fresh full or partial tiles during the sampled moves, consistent
+with the checkpoint. The 200-copy End drag still took 102.23 ms p50 in Immediate, compared
+with 106.12 ms at the checkpoint. Immediate continues to rasterize each edit synchronously.
+All Blur-field samples took the ordinary stage path in both Auto trials. At 10 copies, the
+trial with the cache enabled showed more exact updates and longer pointer frames. Auto's
+12 ms scheduling threshold depends on the preceding render, and both trials showed zero
+cache reuse on Blur-field edits.
+
+The textures were ready in 121–197 ms, including the 100 ms dwell. Across the enabled
+geometry trials, exact catch-up took 77–159 ms from the end of the timed motion with the
+button held, and 22–90 ms from release on the next move. The original geometry trials took
+19–183 ms held and 3–98 ms after release. The enabled trials kept the current artwork
+visible while waiting for exact tiles. The paired numbers are one run on Windows x86-64
+with the Intel Core Ultra 9 185H and 22 logical processors.
+
+A repeat run with the final texture cap produced the same 30/30 provisional updates in each
+geometry trial and zero during Blur edits. For 200 copies, End measured 4.78 → 2.08 ms p50
+on stage and 4.56 → 1.07 ms while crossing the stage edge. The 10-copy bar trial showed how
+Auto can vary with render cost: the original path drew 27/30 exact updates at 17.30 ms p50,
+and the warm cache drew 30/30 provisional updates at 2.50 ms p50.
+
+### Filtered Array GPU pressure
+
+On Intel Arc integrated graphics with Vulkan on Windows, the 2×-scale tile probe draws ten
+64 px shapes in 20 tiles of 512 × 512 px. It measures 30 batches, alternating translations
+in both directions. The switch variant starts with a radial batch and then translates the
+linear arrangement. The allocator report distinguishes live allocations from reserved blocks
+and covers wgpu's allocator for the test device.
+
+```powershell
+$env:WGPU_BACKEND = 'vulkan'
+cargo test -p anicraft-gpu --locked measure_filtered_tile_pressure -- --ignored --nocapture --test-threads=1
+cargo test --locked high_quality_shadow_glow_gpu_drag_lifecycle -- --ignored --nocapture --test-threads=1
+```
+
+In the original path, the probe held up to 384 completed textures, matching the render service's
+native tile budget. High quality increases filter reach and runs more blur passes. The passes
+reuse the same buffers, but the extra padding increases each layer's area. Each tile draws the
+filtered instances that touch it, so tiles can repeat the same padded layer work. Separate tile
+submissions can retain all those intermediates concurrently. New pointer updates replace the
+pending batch already, but prior submissions and finished textures can still consume memory.
+
+Exact preview pictures expire when their keys leave the visible preview. The background worker
+checks again before rasterizing each tile and releases stale results as they finish. The stage
+keeps one displayed replacement per missing tile while newer tiles arrive. The display owns its
+texture handle independently of the render cache.
+
+Filtered window textures and headless readbacks share an allowance of 64 MiB on integrated,
+virtual, and unclassified devices, or 128 MiB when the adapter reports a discrete GPU. A scoped
+allocation failure brings the discrete allowance back to 64 MiB for that renderer. The estimate
+counts float layers, coverage, paints, tile lists, edges, per-pass parameters and ramps, GPU
+binning buffers, and the output texture or both readback buffers. Small buffers are charged
+at least one 4 KiB page to account for allocation overhead. Bitmap and finished tile caches
+have their own bounds. Driver allocation policy, window resources and other applications can
+add pressure beyond those estimates. Allocator
+reports are optional diagnostics. Per-resource texture and buffer limits are checked
+independently, and no driver ID or reported VRAM size sets the allowance.
+
+The accounting retires submissions after their queue fence completes on native wgpu backends.
+The browser stage uses the CPU, and the budget rejects filtered GPU work on browser WebGPU,
+where a blocking poll cannot fence a submission. A tile that exceeds the allowance renders on
+the CPU with the same filter stack and quality. The GPU probe holds up to 40 textures to model
+one visible set and one incoming set. Blur's isolated provisional pictures retain their separate
+cache and exact redraw after the gesture.
+
+| Ten instances at 2× | Peak live MiB, before → after | Filter scratch MiB, before → after |
+|---|---:|---:|
+| Drop Shadow, Low | 421 → 53 | 15 → 8 |
+| Drop Shadow, High | 440 → 106 | 28 → 47 |
+| Glow, High | 456 → 120 | 39 → 49 |
+| Drop Shadow + Glow, Low | 447 → 112 | 33 → 51 |
+| Drop Shadow + Glow, High | 528 → 113 | 102 → 55 |
+| Drop Shadow + Glow, High, Radial to Linear | 532 → 113 | 102 → 55 |
+
+The mixed High switch case reserved 768 MiB before and 256 MiB after. Its live peak in the
+latter half of the fixed run was 111 MiB. Individual scratch readings reflect where the driver
+was in the queue when sampled, so a lighter trial can report more live scratch after the change.
+The original memory probe completed successfully. The reported device loss therefore remains
+dependent on the actual graphics budget and concurrent use of the window device.
+The switch case's median tile-batch call time was 27 ms before and 81–119 ms in two fixed runs.
+The fixed runs also overlapped other validation work, and their call times include waits for
+room in the GPU queue. The timings cover the synthetic batch calls, whose submissions can
+queue ahead of painting.
+
+The separate editor regression used the real shared Vulkan device with default Array settings.
+It ran eight Radial-to-Linear switches and 80 bar pointer moves with reversals and stage-boundary
+crossings. Over two runs, pointer frames took 2.42–2.78 ms p50 and 3.85–5.14 ms p95. The driver
+reported live peaks of 14.1–15.9 MiB, with the same peaks in the latter halves of the runs. Exact
+tiles settled after each release, including after Undo/Redo, Cancel and Commit. The tile probe
+above is a separate, higher-pressure workload.
+
+The portability review repeated the same 2× pressure probe on this Intel Arc adapter with
+Vulkan and Direct3D 12. The mixed High switch case peaked at 114 MiB live on Vulkan and
+82 MiB on Direct3D 12. Each reported 256 MiB in reserved allocator blocks. Their median
+batch calls took 72 ms and 238 ms respectively in these runs. The measurements describe
+these two driver paths on one Windows machine. Discrete and unknown adapter policies are
+covered by mocked budgets. An OpenGL window also displayed the mixed-filter Array using
+readback from a separate Vulkan device on the same adapter.
+
+The 80-move editor regression passed on both APIs. Vulkan pointer frames measured 3.06 ms p50
+and 5.56 ms p95, and driver-reported live allocations peaked at 12.5 MiB both overall and in
+the latter half. Direct3D 12 measured 2.43 ms p50 and 5.73 ms p95, with a 46.9 MiB overall peak
+and a 34.2 MiB latter-half peak. The test waits for GPU startup separately, so these timings
+start once the stage is rendering on the selected device.
+
+The Bevel milestone adds a repeat of the editor regression with ten instances, each with
+High-quality Blur, Drop Shadow, Glow, and Bevel. On the same Windows Intel Arc adapter,
+Vulkan measured 4.06 ms p50 and 7.99 ms p95, with a 39.5 MiB live allocation peak overall and
+in the latter half. Direct3D 12 measured 3.98 ms p50 and 6.03 ms p95, with 112.2 MiB overall and
+106.9 MiB in the latter half. Both runs settled to exact stage tiles after each drag. Set
+`WGPU_BACKEND` to `vulkan` or `dx12` and run
+`cargo test --locked high_quality_bevel_stack_gpu_drag_lifecycle -- --ignored --nocapture --test-threads=1`
+to repeat the test.
+
+The Gradient Bevel review repeated the editor workload with ten instances, each with High-quality
+Blur, Drop Shadow, Glow, Bevel, Gradient Glow, and Gradient Bevel. On the Windows Intel Arc adapter,
+the first Direct3D 12 run exceeded the test's 15-second stage-settle deadline. Two reruns on the
+same adapter completed all eight Radial-to-Linear switches and 80 pointer moves, including one
+after the other verification workloads had finished. Pointer-frame p95 was 10.51 ms on the first
+successful rerun and 6.91 ms on the isolated rerun. The Vulkan run completed with a 15.97 ms
+pointer-frame p95. The cause of the initial timeout remains undetermined.
+
+During Circle and Spiral UI verification, `stage_work_is_submitted_only_inside_the_frame`
+failed in the parallel workspace run at the assertion that submissions wait between frames.
+The test passed in a process by itself. The rest of the workspace suite and the exhaustive
+command fuzzer passed separately.
+
+### Filtered Motion Tween playback across a tile seam (PR #660)
+
+The earlier observation used ordinary editor playback with the Array preview inactive. On
+Windows with Intel Arc Vulkan and Auto rendering at 100% zoom, a 24-frame Motion Tween moved
+a symbol with Glow and Drop Shadow across the x=512 tile seam. Starting with an empty stage
+cache, the recorded comparison saw five mixed-frame UI passes on the Array branch and zero
+on the pre-Array baseline (`4a75c49`). The evaluated poses agreed. The report records the
+window backend and playback mode. Per-tile rasterizer and fallback status remain unknown
+for that run. The earlier stage path painted ready tiles over retained placeholders one
+tile at a time, which could expose both poses after a partial worker pass.
+[PR #660 reproduction](https://github.com/storytold/anicraft/pull/660)
+
+The stage presents a complete target frame, holds the previous complete frame for the same
+view, or paints only the backdrop. The worker can still publish one tile before its neighbour.
+The CPU fixtures read the stripe in the textures selected by one egui paint pass. They cover
+look-ahead arriving on either side first with an opaque stage, a transparent stage, and a seam
+at the stage/pasteboard edge. A gated worker pass covers a playhead that advances before the
+second tile finishes. The backdrop checks cover cold start, pan, zoom, document edit, and
+tile eviction.
+
+The native probe uses the same two samples and three distinguishable poses. It gates the
+right tile during both cold startup and a later look-ahead pass, advances the playhead while
+that pass is pending, and loops back to the warm first frame. It runs on opaque and transparent
+stages. The probe checks the bytes of registered GPU textures selected for painting and
+requires a backdrop-only pass while the first batch is partial. On Windows with Intel Arc
+integrated graphics, Vulkan driver 101.9175, both backgrounds held the first pose across the
+seam while the playhead advanced and the warm batch was partial. Both samples agreed for each
+completed pose and on the warm loop. Run it with `ANICRAFT_PLAYBACK_GPU_REQUIRED=1`,
+`WGPU_BACKEND=vulkan` and
+`cargo test --locked --bin anicraft native_playback_presents_whole_cold_and_warm_frames -- --nocapture --test-threads=1`.
+
+These checks use direct playhead steps and a controlled delay. Wall-clock scheduling of the
+original 24-frame loop, the window swapchain, native pasteboard seams, camera and reference-video
+views, other GPU backends, GPU readback presentation, and GPU-to-CPU fallback during a batch
+remain outside the probe.
+
+The editor's playback control is blocked during an active Array preview. Auto can paint
+CPU-rendered patches during an eligible Linear Blur drag and replace them with exact tiles.
+Other active Array previews can use per-tile placeholders while exact tiles arrive. The CPU
+Blur preview fixtures passed provisional drag and invalidation checks and compared settled
+pixels with the exact render. The native Glow and Drop Shadow Array fixture passed its
+drag and settle checks on the same Intel Arc Vulkan device. Its assertions cover the preview
+lifecycle and cache, while cross-seam pixel coherence during an incomplete active preview
+remains unmeasured. Separate stopped-stage CPU fixtures passed their partial-overlap,
+pasteboard, and zoom assertions.
+
+### Gradient selection stipple (#295)
+
+The selection overlay inverts the artwork's 256-entry gradient ramp with alpha ignored. It
+checks the colour range and midpoint of each 64-device-pixel strip before testing the pixels
+covered by dots. Sharp lookup transitions and a possible radial minimum inside a strip trigger
+refinement. One frame shares a limit of 131,072 pixel probes and 16,384 extra rectangles over
+all gradient fills. Each fill reserves some of its allowance for later scanline spans.
+
+After a span or frame uses its allowance, the remaining strips blend their corner colours.
+This keeps the entire selected area covered. Some narrow transitions can be softened or missed
+on busy fills. Features missing from the artwork's lookup table also stay out of the stipple.
+
+Two optimized CPU benchmark runs used identical pre-clipped 3840 × 2160 spans, with 31 timed
+mesh builds per implementation after warm-up. The 14-stop elliptical radial had an offset
+focal point, two clusters of close stops, a 31° rotation, and non-uniform scale. Times are the
+range of the two medians and include mesh allocation. Span preparation and drawing are outside
+the timings.
+
+| Spread | Original mesh | Pixel-by-pixel adaptive mesh | Bounded mesh |
+|---|---:|---:|---:|
+| Pad | 32,460 rectangles, 9.1–10.7 ms | 54,992 rectangles, 106.2–126.2 ms | 48,405 rectangles, 10.5–12.3 ms |
+| Reflect | 32,460 rectangles, 15.2–18.9 ms | 68,675 rectangles, 211.2–225.2 ms | 48,844 rectangles, 18.5–22.1 ms |
+
+The bounded mesh took 1.15–1.21× the original CPU time in these runs. The reflected fill can
+still exceed a 60 fps frame budget on this machine.
 
 ### How budgets are enforced
 

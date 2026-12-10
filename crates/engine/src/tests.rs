@@ -70,7 +70,7 @@ fn undo_step_in_a_large_document_costs_only_what_changed() {
     let before = s.doc.clone();
     run(&mut s, "element.translate", json!({"dx": 1, "dy": 0}));
     let shared = before.timeline(0).layers.iter().zip(&s.doc.timeline(s.scene).layers).filter(|(a, b)| std::sync::Arc::ptr_eq(a, b)).count();
-    assert_eq!(shared, 19);
+    assert_eq!(shared, before.timeline(0).layers.len() - 1, "every layer but the edited one");
 }
 
 #[test]
@@ -114,6 +114,23 @@ fn history_is_bounded_by_memory() {
     assert!(s.history().bytes() <= 64 * 1024 + 8 * 1024, "{}", s.history().bytes());
     assert!(s.history().evicted > 0);
     assert!(s.can_undo());
+}
+
+/// A History click on a step ahead while an edit is still open (a slider held): the open edit
+/// becomes a step, which leaves nothing ahead, and the click is not an error.
+#[test]
+fn travel_to_ahead_with_an_open_gesture_is_not_an_error() {
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10}));
+    run(&mut s, "draw.rect", json!({"x": 20, "y": 0, "w": 10, "h": 10}));
+    s.undo().unwrap();
+    assert!(s.can_redo());
+    s.begin_gesture("Move");
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "element.translate", json!({"dx": 5, "dy": 0}));
+    let v = s.travel_to(2).expect("no error");
+    assert!(!s.can_redo(), "the open edit replaced what was ahead");
+    assert_eq!(v["position"].as_u64(), Some(s.history_len() as u64));
 }
 
 #[test]
@@ -299,6 +316,245 @@ fn align_and_distribute() {
     assert!((s.selection_bounds().max.x - s.doc.stage.width as f32).abs() < 1e-3);
 }
 
+/// #517: Distribute to Layers puts each selected object on a new layer of its own above its
+/// layer, named after its symbol, stacked as they were; raw shapes stay.
+#[test]
+fn distribute_to_layers_gives_each_object_its_own_layer() {
+    let mut s = Session::default();
+    let home = s.layer;
+    for (name, x) in [("Back", 10), ("Front", 200)] {
+        run(&mut s, "draw.rect", json!({"x": x, "y": 10, "w": 50, "h": 50, "stroke": null, "object": true}));
+        run(&mut s, "modify.convert_to_symbol", json!({"name": name}));
+        run(&mut s, "edit.deselect", json!({}));
+    }
+    run(&mut s, "draw.rect", json!({"x": 400, "y": 10, "w": 50, "h": 50, "stroke": null, "object": false}));
+    run(&mut s, "edit.select_all", json!({}));
+    let layers_before = s.timeline().layers.len();
+    let v = run(&mut s, "modify.distribute_to_layers", json!({}));
+    assert_eq!(v["left_raw"].as_u64(), Some(1), "{v}");
+    let tl = s.timeline();
+    assert_eq!(tl.layers.len(), layers_before + 2);
+    let names: Vec<&str> = tl.layers.iter().map(|l| l.name.as_str()).collect();
+    let at = |n: &str| names.iter().position(|x| *x == n).unwrap_or_else(|| panic!("a layer named {n}: {names:?}"));
+    let src = tl.layers.iter().position(|l| l.id == home).expect("the old layer");
+    assert!(at("Front") < at("Back") && at("Back") < src, "the front instance on the top layer, both above their old layer: {names:?}");
+    let left = tl.layer(home).and_then(|l| l.keyframe_at(0)).map(|k| k.elements.len());
+    assert_eq!(left, Some(1), "only the raw square stays");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.timeline().layers.len(), layers_before, "one undo step");
+
+    // A layer's camera depth goes with it; a faded layer and the end of a tween are refused.
+    run(&mut s, "layer.set_depth", json!({"layer": home.0, "depth": 40}));
+    run(&mut s, "edit.select_all", json!({}));
+    let v = run(&mut s, "modify.distribute_to_layers", json!({}));
+    let first = anicraft_doc::LayerId(v["layers"][0].as_u64().unwrap_or(0));
+    assert_eq!(s.timeline().layer(first).map(|l| l.depth), Some(40.0));
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "layer.set_opacity", json!({"layer": home.0, "opacity": 50}));
+    run(&mut s, "edit.select_all", json!({}));
+    let e = s.execute("modify.distribute_to_layers", &json!({})).expect_err("a faded layer");
+    assert!(e.to_string().contains("opacity"), "{e}");
+    run(&mut s, "layer.set_opacity", json!({"layer": home.0, "opacity": 100}));
+    run(&mut s, "timeline.insert_frame", json!({"layer": home.0, "frame": 0, "count": 9}));
+    run(&mut s, "timeline.insert_keyframe", json!({"layer": home.0, "frame": 10}));
+    run(&mut s, "timeline.create_tween", json!({"layer": home.0, "frame": 0}));
+    run(&mut s, "timeline.goto", json!({"frame": 10}));
+    run(&mut s, "edit.select_all", json!({}));
+    let e = s.execute("modify.distribute_to_layers", &json!({})).expect_err("the end of a tween");
+    assert!(e.to_string().contains("tweened"), "{e}");
+}
+
+/// #566: Match Size makes every selected object the largest one's size (or the stage's),
+/// each keeping its top-left corner; Space Evenly makes the gaps between neighbours equal,
+/// leaving the outer two where they are.
+#[test]
+fn match_size_and_space_evenly() {
+    let mut s = Session::default();
+    for (x, y, w, h) in [(10, 50, 20, 40), (200, 10, 60, 10), (90, 120, 30, 30)] {
+        run(&mut s, "draw.rect", json!({"x": x, "y": y, "w": w, "h": h, "stroke": null}));
+    }
+    run(&mut s, "edit.select_all", json!({}));
+    let boxes = |s: &Session| s.selection.ids().map(|id| s.element_bounds(id)).collect::<Vec<_>>();
+    let before = boxes(&s);
+    run(&mut s, "align.match_width", json!({}));
+    let after = boxes(&s);
+    let widest = before.iter().map(|b| b.width()).fold(0.0, f32::max);
+    for (a, b) in after.iter().zip(&before) {
+        assert!((a.width() - widest).abs() < 1e-3 && (a.height() - b.height()).abs() < 1e-3, "as wide as the widest, as tall as before: {a:?}");
+        assert!((a.min - b.min).length() < 1e-3, "the left and top edges stay");
+    }
+    run(&mut s, "align.match_size", json!({"to_stage": true}));
+    let (w, h) = (s.doc.stage.width as f32, s.doc.stage.height as f32);
+    assert!(boxes(&s).iter().all(|b| (b.width() - w).abs() < 1e-2 && (b.height() - h).abs() < 1e-2), "the stage's size");
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+
+    // Space evenly: equal gaps between neighbours across, the outer two unmoved.
+    run(&mut s, "align.space_h", json!({}));
+    let mut b = boxes(&s);
+    b.sort_by(|p, q| p.min.x.total_cmp(&q.min.x));
+    let gaps: Vec<f32> = b.windows(2).map(|w| w[1].min.x - w[0].max.x).collect();
+    assert!((gaps[0] - gaps[1]).abs() < 1e-3, "{gaps:?}");
+    let mut was = before.clone();
+    was.sort_by(|p, q| p.min.x.total_cmp(&q.min.x));
+    assert!((b[0].min.x - was[0].min.x).abs() < 1e-3 && (b[2].max.x - was[2].max.x).abs() < 1e-3, "the outer two stay");
+    run(&mut s, "align.space_v", json!({}));
+    let mut b = boxes(&s);
+    b.sort_by(|p, q| p.min.y.total_cmp(&q.min.y));
+    let gaps: Vec<f32> = b.windows(2).map(|w| w[1].min.y - w[0].max.y).collect();
+    assert!((gaps[0] - gaps[1]).abs() < 1e-3, "{gaps:?}");
+    // Two objects have no gap between others to share.
+    run(&mut s, "edit.deselect", json!({}));
+    let ids: Vec<u64> = s.visible_elements().iter().take(2).map(|e| e.id.0).collect();
+    run(&mut s, "element.select", json!({"ids": ids}));
+    assert!(s.execute("align.space_h", &json!({})).is_err());
+    // One long object over two short ones: no even spacing keeps their order, so nothing moves.
+    let mut s = Session::default();
+    for (x, w) in [(0, 200), (20, 20), (80, 20)] {
+        run(&mut s, "draw.rect", json!({"x": x, "y": 0, "w": w, "h": 10, "stroke": null, "object": true}));
+    }
+    run(&mut s, "edit.select_all", json!({}));
+    let before = boxes(&s);
+    assert!(s.execute("align.space_h", &json!({})).is_err());
+    assert_eq!(boxes(&s), before);
+}
+
+/// #301, #297: a raw rectangle (one fill and one stroke per side, ADR 0042) aligns, distributes,
+/// turns and scales as one shape, so its outline stays on its fill.
+#[test]
+fn a_raw_drawing_aligns_distributes_and_turns_as_one() {
+    use anicraft_geom::Rect;
+    fn raw_rect(s: &mut Session) {
+        run(
+            s,
+            "draw.rect",
+            json!({"x": 100, "y": 100, "w": 200, "h": 100, "fill": "#3366ff", "stroke": "#000000", "stroke_width": 4, "object": false}),
+        );
+    }
+    fn pieces(s: &Session) -> Vec<Rect> {
+        s.visible_elements().iter().filter(|e| crate::merge::mergeable(e).is_some()).map(|e| s.element_bounds(e.id)).collect()
+    }
+    // Where each piece sits in the drawing's box: what aligning and distributing must keep.
+    fn layout(s: &Session) -> Vec<[f32; 4]> {
+        let p = pieces(s);
+        let all = p.iter().fold(Rect::EMPTY, |r, b| r.union(b));
+        p.iter().map(|b| [b.min.x - all.min.x, b.min.y - all.min.y, b.max.x - all.min.x, b.max.y - all.min.y]).collect()
+    }
+    fn same(a: &[[f32; 4]], b: &[[f32; 4]]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.iter().zip(y).all(|(p, q)| (p - q).abs() < 0.01))
+    }
+    for cmd in
+        ["align.left", "align.hcenter", "align.right", "align.top", "align.vcenter", "align.bottom", "align.distribute_h", "align.distribute_v"]
+    {
+        let mut s = Session::default();
+        raw_rect(&mut s);
+        let shape = layout(&s);
+        assert_eq!(shape.len(), 5, "one fill and four sides");
+        for (x, y) in [(400, 300), (600, 40)] {
+            run(&mut s, "draw.rect", json!({"x": x, "y": y, "w": 50, "h": 50, "fill": "#ff0000", "stroke": null, "object": true}));
+        }
+        run(&mut s, "edit.select_all", json!({}));
+        let v = run(&mut s, cmd, json!({}));
+        assert!(same(&layout(&s), &shape), "{cmd} {v}: the rectangle came apart: {:?}", pieces(&s));
+    }
+    // Alone, the drawing is one element: it aligns to the stage.
+    let mut s = Session::default();
+    raw_rect(&mut s);
+    let shape = layout(&s);
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "align.left", json!({}));
+    assert!(same(&layout(&s), &shape));
+    // Its outline goes to the stage's edge, with its stroke over it (#569).
+    let outline = s.selected_elements().iter().fold(Rect::EMPTY, |r, (l, e)| r.union(&s.element_outline_bounds_on(*l, e.id)));
+    assert!(outline.min.x.abs() < 1e-3 && s.selection_bounds().min.x < outline.min.x, "{outline:?} {:?}", s.selection_bounds());
+
+    // The Properties panel's Rotation and Scale fields: about the drawing's centre, as Rotate 90°
+    // does.
+    let mut s = Session::default();
+    raw_rect(&mut s);
+    run(&mut s, "edit.select_all", json!({}));
+    let mut turned = Session::default();
+    raw_rect(&mut turned);
+    run(&mut turned, "edit.select_all", json!({}));
+    run(&mut turned, "modify.rotate_cw", json!({}));
+    run(&mut s, "element.set_transform", json!({"rotation": 90}));
+    let (got, want) = (pieces(&s), pieces(&turned));
+    assert!(got.iter().zip(&want).all(|(a, b)| (a.min - b.min).length() < 0.01 && (a.max - b.max).length() < 0.01), "{got:?} vs {want:?}");
+    assert!(s.visible_elements().iter().all(|e| (e.transform.decompose().rotation.to_degrees() - 90.0).abs() < 1e-3), "each piece reads 90°");
+    run(&mut s, "element.set_transform", json!({"rotation": 0}));
+    run(&mut s, "element.set_transform", json!({"sx": 2}));
+    let fill =
+        s.visible_elements().iter().find(|e| matches!(&e.kind, ElementKind::Shape(sh) if sh.fill.is_some())).map(|e| s.element_bounds(e.id)).unwrap();
+    assert!(
+        (fill.min.x - 0.0).abs() < 0.01 && (fill.max.x - 400.0).abs() < 0.01 && (fill.min.y - 100.0).abs() < 0.01,
+        "twice as wide about its centre: {fill:?}"
+    );
+    run(&mut s, "element.set_transform", json!({"sx": 1}));
+    let mut fresh = Session::default();
+    raw_rect(&mut fresh);
+    assert!(same(&layout(&s), &layout(&fresh)) && (s.selection_bounds().min - fresh.selection_bounds().min).length() < 0.01, "back where it was");
+}
+
+/// #568: inside a symbol, To Stage aligns to the symbol's own space: centring puts the
+/// artwork's centre on the symbol's registration point, not the middle of the document's stage.
+#[test]
+fn align_to_stage_inside_a_symbol_centres_on_its_registration_point() {
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 40, "y": 60, "w": 100, "h": 100, "stroke": null}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "modify.convert_to_symbol", json!({"name": "Box"}));
+    let inst = s.selection.ids().next().unwrap();
+    run(&mut s, "symbol.edit", json!({"id": inst.0}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "align.hcenter", json!({"to_stage": true}));
+    run(&mut s, "align.vcenter", json!({"to_stage": true}));
+    let c = s.selection_bounds().center();
+    assert!(c.x.abs() < 0.01 && c.y.abs() < 0.01, "centred on the registration point: {c:?}");
+    // A group opened inside the symbol is still inside it.
+    run(&mut s, "element.translate", json!({"dx": 70, "dy": 30}));
+    run(&mut s, "modify.group", json!({}));
+    let group = s.selection.ids().next().unwrap();
+    run(&mut s, "symbol.edit", json!({"id": group.0}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "align.hcenter", json!({"to_stage": true}));
+    let c = s.selection_bounds().center();
+    assert!(c.x.abs() < 0.01, "inside a group in the symbol, still its registration point: {c:?}");
+    // On the stage itself, To Stage is still the document's stage.
+    run(&mut s, "symbol.exit", json!({"all": true}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "align.hcenter", json!({"to_stage": true}));
+    let c = s.selection_bounds().center();
+    assert!((c.x - s.doc.stage.width as f32 / 2.0).abs() < 0.01, "{c:?}");
+}
+
+/// #569: align lines up where a shape's outline is, not the edge of its stroke, so a thick
+/// stroke hangs over the edge it is aligned to, and changing its width moves nothing.
+#[test]
+fn align_lines_up_outlines_not_stroke_edges() {
+    use anicraft_geom::Rect;
+    for object in [false, true] {
+        let mut s = Session::default();
+        run(&mut s, "draw.rect", json!({"x": 100, "y": 100, "w": 200, "h": 100, "fill": "#3366ff", "stroke": "#000000", "stroke_width": 16, "object": object}));
+        run(&mut s, "edit.select_all", json!({}));
+        let outline = |s: &Session| s.selected_elements().iter().fold(Rect::EMPTY, |r, (l, e)| r.union(&s.element_outline_bounds_on(*l, e.id)));
+        let covered = |s: &Session| s.selected_elements().iter().fold(Rect::EMPTY, |r, (l, e)| r.union(&s.element_bounds_on(*l, e.id)));
+        run(&mut s, "align.left", json!({"to_stage": true}));
+        run(&mut s, "align.top", json!({"to_stage": true}));
+        let (o, c) = (outline(&s), covered(&s));
+        assert!(o.min.x.abs() < 0.01 && o.min.y.abs() < 0.01, "the outline's corner is on the stage's (object: {object}): {o:?}");
+        assert!(c.min.x < o.min.x && c.min.y < o.min.y, "the stroke hangs over the edge (object: {object})");
+    }
+    // A turned outline is measured by its own points, not by its unturned box turned with it.
+    let mut s = Session::default();
+    run(&mut s, "draw.ellipse", json!({"x": 100, "y": 100, "w": 200, "h": 40, "stroke": null, "object": true}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "element.set_transform", json!({"rotation": 45}));
+    let (l, e) = s.selected_elements()[0].clone();
+    let outline = s.element_outline_bounds_on(l, e.id);
+    let boxed = s.display_list().items.iter().filter(|i| i.element == e.id).fold(Rect::EMPTY, |r, i| r.union(&i.path.bounds().transformed(&i.transform)));
+    assert!(outline.width() < boxed.width() - 1.0, "{outline:?} inside {boxed:?}");
+}
+
 #[test]
 fn svg_frame_export_writes_vectors_and_asks_before_replacing() {
     let dir = std::env::temp_dir().join(format!("anicraft-svg-{}", std::process::id()));
@@ -358,6 +614,35 @@ fn svg_round_trip_looks_the_same_and_imports_as_one_undo_step() {
 }
 
 #[test]
+fn svg_import_matches_stage_only_when_requested_and_undoes_together() {
+    let dir = std::env::temp_dir().join(format!("anicraft-svg-stage-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let svg = dir.join("badge.svg");
+    std::fs::write(&svg, r#"<svg width="40.5" height="20.25"><rect width="40.5" height="20.25"/></svg>"#).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.new", json!({"width": 160, "height": 80, "fps": 30}));
+    let previous = s.doc.stage;
+    let name = svg.display().to_string();
+    run(&mut s, "file.import", json!({"path": name}));
+    assert_eq!(s.doc.stage, previous);
+    let centered = s.visible_elements()[0].transform.translation();
+    assert!(centered.x > 0.0 && centered.y > 0.0, "the default import still centres the file");
+    s.undo().unwrap();
+
+    let report = run(&mut s, "file.import", json!({"path": name, "match_stage": true}));
+    let stage = s.doc.stage;
+    assert_eq!(stage.width, report["width"].as_f64().unwrap().ceil() as u32);
+    assert_eq!(stage.height, report["height"].as_f64().unwrap().ceil() as u32);
+    assert_eq!(stage.fps, previous.fps);
+    let offset = s.visible_elements()[0].transform.translation();
+    assert!(offset.x.abs() < 1e-5 && offset.y.abs() < 1e-5, "the SVG starts at the new stage's origin: {offset:?}");
+    s.undo().unwrap();
+    assert_eq!(s.doc.stage, previous);
+    assert!(s.visible_elements().is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn animated_gif_export() {
     let dir = std::env::temp_dir().join(format!("anicraft-gif-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -368,15 +653,10 @@ fn animated_gif_export() {
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(&bytes[..6], b"GIF89a");
     // decode: 48 frames, 160×90, total delay ≈ 2 s at 24 fps
-    let mut opts = gif::DecodeOptions::new();
-    opts.set_color_output(gif::ColorOutput::Indexed);
-    let mut dec = opts.read_info(std::fs::File::open(&path).unwrap()).unwrap();
-    assert_eq!((dec.width(), dec.height()), (160, 90));
-    let (mut n, mut total) = (0, 0u32);
-    while let Some(f) = dec.read_next_frame().unwrap() {
-        n += 1;
-        total += u32::from(f.delay);
-    }
+    let info = craft_gif::scan(&bytes, 1024).unwrap();
+    assert_eq!((info.width, info.height), (160, 90));
+    let n = info.frames.len();
+    let total: u32 = info.frames.iter().map(|f| u32::from(f.delay_cs)).sum();
     assert_eq!(n, 48);
     assert_eq!(total, 200, "delays sum to exactly 2 s");
     // overwriting asks; absurd sizes are refused
@@ -510,9 +790,28 @@ fn save_load_round_trip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Adversarial params for every command: must return Ok or Err, never panic.
-#[test]
-fn panic_hunt_every_command() {
+/// One test per starting document, `panic_hunt_every_command::<start>`, so the test runner
+/// runs them side by side: as one test the sweep took 318 s of the 319 s the engine's tests
+/// take (docs/reviews/2026-11-principal-review.md). The names are the starting documents in
+/// the order [`panic_hunt`] lists them.
+macro_rules! panic_hunts {
+    ($($start:ident),*) => {
+        const HUNTS: &[&str] = &[$(stringify!($start)),*];
+        mod panic_hunt_every_command {
+            $(
+                #[test]
+                fn $start() {
+                    super::panic_hunt(stringify!($start));
+                }
+            )*
+        }
+    };
+}
+panic_hunts!(blank, demo, with_sound, arm, on_path, raw, rig, shaped, mixed, warped, layered, in_symbol, keyed, library, button, grouped, eased);
+
+/// Adversarial params for every command, from the starting document called `only`: must return
+/// Ok or Err, never panic. Every start gets the whole hostile list, whichever is run.
+fn panic_hunt(only: &str) {
     let mut hostile: Vec<Value> = vec![
         Value::Null,
         json!({}),
@@ -552,12 +851,19 @@ fn panic_hunt_every_command() {
         json!({"id": 3, "profile": [[0, 1e30, -5], ["x"], [0.5, 16, 16]], "index": u64::MAX, "t": -0.5, "left": 1e9, "width": f64::MAX}),
         json!({"id": 3, "profile": "taper_both", "index": 0, "t": 1, "x": 1e30, "y": -1e30, "left": 0, "right": 16}),
         json!({"profile": (0..500).map(|i| json!([f64::from(i) / 500.0, 2, 2])).collect::<Vec<_>>()}),
+        json!({"mode": "grid", "rows": 0, "columns": u64::MAX, "spacing_x": -1e38, "flip_on_reverse": "yes"}),
+        json!({"mode": "grid", "rows": 3, "columns": 2, "spacing_x": -50, "spacing_y": -25}),
         // Brush presets, curves and the Paint Brush (ADR 0068): junk, extremes, both modes.
         json!({"points": [[0, 0, 0.5], [300, 40, 1], [600, 0, 0]], "preset": "chalk", "as_stroke": true, "curve": [[0, 1], [0.5, 0], [1, 1]], "taper_start": 50, "taper_end": 50}),
         json!({"points": [[0, 0], [1e5, 1e5]], "preset": "dotted", "spacing": 5, "jitter": 50, "size": 2000, "name": "x", "to": "y"}),
         json!({"points": [[0, 0], [10, 0]], "preset": "nope", "curve": "wobbly", "spacing": 1, "jitter": -1, "name": "", "from": "missing", "names": [1, 2]}),
         json!({"points": [[f64::MAX, 0]], "curve": [[f64::NAN, 2]], "pressure_size": "yes", "pressure_opacity": 1, "as_stroke": "no", "name": "Chalk", "to": "Pencil"}),
         json!({"points": (0..2000).map(|i| json!([f64::from(i), f64::from(i % 7) * 3.0, f64::from(i % 3) * 0.5])).collect::<Vec<_>>(), "preset": "ink_pen", "as_stroke": true, "name": "a".repeat(5000)}),
+        // Swatches (ADR 0078): junk kinds, indices and paints, both targets, a missing file.
+        json!({"index": 0, "from": 18, "to": 0, "target": "stroke", "name": "a".repeat(5000)}),
+        json!({"index": 12, "target": "stroke", "selection": false, "type": "radial", "stops": [{"offset": 0, "color": "#000000"}, {"offset": 1, "color": "#ffffff"}], "focal": 0.98, "at": 0}),
+        json!({"index": u64::MAX, "from": "nowhere", "target": 3, "type": "conic", "stops": [{"offset": 2, "color": "#00"}], "spread": "wrap", "path": "no/such/palette.gpl"}),
+        json!({"color": "#ff000000", "name": "\u{0}\n", "at": u64::MAX, "replace": true, "path": ""}),
         // Stroke styles (ADR 0046): junk, extremes and patterns that would be very fine.
         json!({"cap": "none", "join": "miter", "miter": 100, "dash": [0, 1e-30], "dash_offset": -1e4, "style": "dashed"}),
         json!({"cap": 7, "join": "mitre", "miter": f64::NAN, "dash": vec![1e4; 16], "dot_spacing": 0, "style": "dotted"}),
@@ -569,6 +875,15 @@ fn panic_hunt_every_command() {
         json!({"sound": SOUND, "frame": 3, "extend": true, "name": "renamed"}),
         json!({"sound": u64::MAX, "repeat": 1e9}),
         json!({"sound": "a", "sync": 3}),
+        // Audio to keyframes and lip-sync (ADR 0114): every property at its limits, ranges
+        // past the sound, mouths that aren't frames, on whatever layer and object is there.
+        json!({"property": "scale", "min": 1, "max": 10_000, "threshold": 0, "smoothing": 24, "step": 1, "output": "keyframes", "to": 99_999}),
+        json!({"property": "rotation", "min": -3600, "max": 3600, "output": "motion", "channel": "left", "step": 240, "layer": 2}),
+        json!({"property": "first_frame", "min": 0, "max": 100_000, "threshold": 0.99, "from": 0, "to": 0, "mouths": {"rest": u64::MAX, "open": "nope"}}),
+        json!({"property": "alpha", "min": 100, "max": 0, "sound_layer": u64::MAX, "sound_frame": u64::MAX, "hold": 12, "what": "visemes"}),
+        json!({"property": "x", "min": -1e5, "max": 1e5, "from": 5, "to": 2, "element": u64::MAX, "mouths": [1, 2], "hold": 0, "what": 7}),
+        json!({"property": "y", "min": f64::NAN, "max": 1e30, "threshold": -1, "smoothing": 1e9, "channel": "middle", "step": 0, "output": "film", "mouths": {"grin": 1}}),
+        json!({"property": "scale_x", "min": 100, "max": 150, "sound_layer": 1, "sound_frame": 0, "layer": 1, "from": 0, "to": 100_000, "hold": 2, "mouths": {"closed": 0, "wide": 0}}),
         // Effects, envelopes and layer volumes (ADR 0039).
         json!({"effect": "custom", "envelope": [{"at": 1e300, "left": 2, "right": -1}], "volume": 1e30, "muted": "x"}),
         json!({"effect": "fade_in", "envelope": (0..40).map(|i| json!([i, 0.5, 0.5])).collect::<Vec<_>>(), "volume": -0.5}),
@@ -605,11 +920,29 @@ fn panic_hunt_every_command() {
         json!({"x0": 10, "y0": 10, "x1": 45, "y1": 75, "add": true, "from": [1, 2, 3], "snap": 3}),
         json!({"x0": -1e7, "y0": 1e7, "x1": 1e7, "y1": -1e7, "add": false, "from": [45, 45], "snap": 0.2}),
         json!({"x0": 30, "y0": 30, "x1": 30, "y1": 30, "point_slop": -5, "ids": [u64::MAX], "points": "x"}),
+        // Lasso selection (`raw.select_area`, #515): empty, NaN, huge, degenerate, self-crossing and over-limit loops.
+        json!({"points": [], "add": false}),
+        json!({"points": [[0, 0], [f64::NAN, 10], [10, 10]], "add": true}),
+        json!({"points": [[-1e30, 0], [1e30, 1e30], [0, -1e30]], "add": false}),
+        json!({"points": [[0, 0], [100, 100], [100, 0], [0, 100]], "add": false}),
+        json!({"points": (0..10_005).map(|i| json!([i, i % 3])).collect::<Vec<_>>()}),
+        // Distort, the primitives and the Magic Wand (ADR 0142): frames folded, far away and
+        // short of corners, radii and angles out of range, wands at the limits.
+        json!({"corners": [[1e6, -1e6], [0, 0], [0, 0], [-1e6, 1e6]], "index": 9, "x": 30, "y": 30, "tolerance": 0.001, "below": 0, "above": 180}),
+        json!({"corners": [[0, 0], [f64::NAN, 1]], "index": 2, "x": -1e6, "y": 1e6, "radii": [1e30, -1e30, 0, "x"], "radius": -1e6, "w": 1e6, "h": 0.5}),
+        json!({"x": 30, "y": 30, "w": 40, "h": 40, "radii": [-500, 500, 3, 0], "start": 359.99, "end": 0.01, "inner": 99, "close": false, "threshold": 200, "smoothing": "pixels", "add": true}),
+        json!({"x": 45, "y": 45, "w": -1e6, "h": 1e6, "start": 360, "end": 360, "inner": 100, "close": "no", "threshold": u64::MAX, "smoothing": 3, "id": 3}),
         // Subselection on raw shapes (ADR 0042): handles that aren't there or move too far,
         // anchors to move along that are hostile, connected sets of anything.
         json!({"id": 3, "cmd": 1, "slot": 2, "dx": 1e30, "dy": 0, "x": 30, "y": 30, "to_x": 31, "to_y": 30, "with": [[30, 30], [1e30, 0]]}),
         json!({"id": 5, "cmd": u64::MAX, "slot": 9, "dx": 1, "dy": 1, "with": "x", "x0": 0, "y0": 0, "x1": 1e9, "y1": 1e9}),
         json!({"id": 4, "cmd": 2, "slot": 1, "dx": -3, "dy": 2, "x": 60, "y": 60, "to_x": 61, "to_y": 61, "with": [[60, 60], [30, 90], [90, 30]], "merge": false}),
+        // Styled text (ADR 0085): thousands of runs, hostile sizes, ranges and links.
+        json!({"text": "ab
+cd", "start": 1, "end": 99_999, "runs": (0..12_000).map(|i| json!({"chars": i % 3, "size": 10 + i % 5})).collect::<Vec<_>>(), "paragraphs": [{"indent": 1e9}], "shift": "superscript", "url": "javascript:x", "underline": "y"}),
+        json!({"start": u64::MAX, "end": 0, "size": 12, "shift": "sub", "runs": "x", "paragraphs": 3}),
+        json!({"text": "Hi
+there", "runs": [{"chars": 1, "bold": true, "shift": "superscript", "color": "#ff0000", "url": "https://a.b"}, {"chars": u32::MAX, "size": 2000, "letter_spacing": -1000}], "paragraphs": [{"align": "right", "left_margin": 1000, "right_margin": 1000}, {"indent": -1000}, {}], "start": 0, "end": 1, "underline": true, "indent": -1000}),
         // Kept scripts (ADR 0013 tier 1): odd text, unknown languages, class names that aren't.
         json!({"text": "\u{0}\r\n]]>\u{202e}stop();", "language": "other", "class": "a.b", "base": "c", "symbol": 1}),
         json!({"text": "x".repeat(1 << 20), "language": 3, "class": "not a class", "base": ""}),
@@ -623,6 +956,16 @@ fn panic_hunt_every_command() {
         json!({"from": 10, "to": 12, "head": [0, 0], "tail": [1e30, 0], "name": "x".repeat(300)}),
         json!({"from": 12, "to": 10, "head": [5], "tail": "x", "bone": u64::MAX}),
         json!({"from": 11, "to": 13, "head": [-1e6, 1e6], "layer": 101}),
+        // Springs and joint translation (ADR 0084): hostile strengths, damping and limits.
+        json!({"bone": 102, "axis": "x", "enabled": true, "constrain": true, "min": 1e30, "max": -1e30, "strength": 1e30, "damping": -1e30, "slide_x": 1e30, "slide_y": f64::NAN}),
+        json!({"bone": 102, "axis": "y", "enabled": "yes", "constrain": false, "min": -10_000, "max": 10_000, "strength": 100, "damping": 0, "slide_y": -10_000, "x": 1e5, "y": -1e5}),
+        json!({"bone": 100, "axis": 7, "min": 0, "max": 0, "strength": 0.000_001, "damping": 99.999_99, "slide_x": 0.5, "enabled": false}),
+        json!({"bone": u64::MAX, "axis": "x", "strength": f64::MAX, "damping": f64::MIN, "enabled": true, "layer": 101}),
+        // Shape armatures (ADR 0071): the shaped session's tail is 3, its bones 100 and 103.
+        json!({"shape": 3, "head": [1e30, 0], "tail": [-1e30, 0], "parent": 103, "points": [0, 1, u64::MAX], "mode": "add"}),
+        json!({"shape": 3, "head": [150, 150], "tail": [150, 150], "bone": 103, "points": (0..30).collect::<Vec<_>>(), "mode": "remove"}),
+        json!({"parent": 100, "tail": [250, 290], "bone": 100, "points": [], "mode": "auto", "points_": true}),
+        json!({"bone": 100, "points": ["a", -1, 1e30], "mode": 7}),
         // Edit Multiple Frames (ADR 0047): ranges past the end or reversed, items that aren't
         // there or aren't triples, moves at the limits.
         json!({"first": 0, "last": 99_999, "dx": 1e7, "dy": -1e7, "items": [[0, 0, 1], "x", [u64::MAX, u64::MAX, u64::MAX]]}),
@@ -651,6 +994,23 @@ fn panic_hunt_every_command() {
         json!({"format": "sprite_sheet", "columns": u64::MAX, "padding": 256, "from": null, "to": null, "output": "{name}{name}{name}.png"}),
         json!({"profile": {"gif": {"scale": 1e30, "range": {"from": 5, "to": 1}, "output": ""}, "audio": {"bits": 3, "rate": 0}, "html": {"title": "x"}}}),
         json!({"profile": {"png": {"frame": 99_999, "enabled": true}}, "format": "svg", "enabled": true}),
+        // Desktop integration (ADR 0094): system folders, missing files, line breaks, junk.
+        json!({"appimage": "/no/such/AniCraft.AppImage", "data_home": "/usr/share", "refresh": "x"}),
+        json!({"appimage": "/a
+Exec=evil", "data_home": "relative/share", "refresh": false}),
+        // Modify › Shape (ADR 0109): distances and steps at and past the limits, on whatever is
+        // selected, and samples far from the stage.
+        json!({"distance": 1000, "steps": 50, "direction": "inset", "id": 2}),
+        json!({"distance": 400, "steps": 6, "direction": "inset"}),
+        json!({"distance": 1000, "steps": 3}),
+        json!({"distance": 0.0001, "steps": 1, "direction": "expand"}),
+        json!({"distance": 37.5, "direction": "inset", "id": 3}),
+        json!({"distance": 1e30, "steps": u64::MAX, "direction": 7}),
+        json!({"distance": f64::NAN, "steps": -3, "direction": "sideways", "id": "x"}),
+        json!({"x": 1e7, "y": -1e7, "scale": 64, "origin": "center"}),
+        json!({"x": 12.5, "y": 40, "scale": 0.01, "origin": "registration", "a": 2, "b": 0, "c": 0, "d": 0.5, "e": 1e30, "f": 0}),
+        json!({"a": 0.3, "b": 1, "c": -1, "d": 0.3, "e": 5, "f": 5, "origin": "nowhere", "mode": "center"}),
+        json!({"mode": 9, "origin": 4}),
     ];
     // File commands are exercised separately (they touch the disk).
     let skip = |id: &str| id.starts_with("file.");
@@ -689,8 +1049,60 @@ fn panic_hunt_every_command() {
     for (id, p) in [("bone.pose", json!({"bone": b1, "angle": 30, "frame": 8})), ("bone.set_limits", json!({"bone": b2, "min": -30, "max": 30})), ("bone.pin", json!({"bone": b1, "pinned": true}))] {
         rig.execute(id, &p).unwrap();
     }
+    // A bouncy, sliding elbow (ADR 0084), the root moving under it.
+    for (id, p) in [("bone.set_spring", json!({"bone": b2, "strength": 100, "damping": 0})), ("bone.set_translation", json!({"bone": b2, "axis": "x", "min": -40, "max": 40})), ("bone.pose", json!({"dx": 0, "dy": 90, "frame": 12}))] {
+        rig.execute(id, &p).unwrap();
+    }
     assert_eq!((b1, b2), (100, 102), "the hostile params name these bones");
     rig.set_frame(4);
+    // A shape armature: a tail with two bones, bent at frame 8, a point bound by hand (ADR 0071).
+    let mut shaped = Session::default();
+    shaped.style.object_drawing = false;
+    shaped.execute("draw.rect", &json!({"x": 100, "y": 140, "w": 200, "h": 20})).unwrap();
+    shaped.doc.next_id = 100;
+    let tail = shaped.doc.timeline(0).layers[0].keyframes[0].elements[0].id.0;
+    let sb1 = shaped.execute("bone.add_in_shape", &json!({"shape": tail, "head": [100, 150], "tail": [200, 150]})).unwrap()["bone"].as_u64().unwrap();
+    let sb2 = shaped.execute("bone.add_in_shape", &json!({"parent": sb1, "tail": [300, 150]})).unwrap()["bone"].as_u64().unwrap();
+    for (id, p) in [("bone.pose", json!({"bone": sb2, "angle": 60, "frame": 8})), ("bone.bind", json!({"bone": sb1, "points": [0], "mode": "add"}))] {
+        shaped.execute(id, &p).unwrap();
+    }
+    assert_eq!((tail, sb1, sb2), (3, 100, 103), "the hostile params name these");
+    shaped.set_frame(4);
+    // A mixed armature (ADR 0098): bones inside a body shape, an instance head on its neck
+    // joint, a plume shape on the head with a bone of its own; posed at frame 8.
+    let (mut mixed, mr) = crate::tests_mixed_bone::character();
+    for (id, p) in [("bone.pose", json!({"bone": mr.spine2, "angle": 40, "frame": 8})), ("bone.set_spring", json!({"bone": mr.neck, "strength": 60, "damping": 10})), ("bone.set_translation", json!({"bone": mr.neck, "axis": "y", "enabled": true}))] {
+        mixed.execute(id, &p).unwrap();
+    }
+    assert_eq!((mr.spine1, mr.spine2, mr.neck, mr.crest, mr.feather), (100, 103, 105, 106, 107), "the hostile params name these");
+    mixed.set_frame(4);
+    let (body, head, plume) = (crate::tests_mixed_bone::BODY, crate::tests_mixed_bone::HEAD, crate::tests_mixed_bone::PLUME);
+    hostile.extend([
+        json!({"parent": 103, "to": head, "from": plume, "bone": 105, "shape": plume, "head": [200, 90], "tail": [1e30, -1e30], "points": [0, 9, 10, 17], "at": [[200, 140]], "weight": 50, "angle": 720, "x": 260, "y": 150, "frame": 3}),
+        json!({"bone": 107, "parent": 106, "to": body, "tail": [200, 40], "head": [200, 60], "mode": "auto", "confirm": true, "dx": 1e6, "x": -1e6, "y": 1e6}),
+        json!({"bone": 106, "parent": 107, "to": 108, "shape": body, "head": [200, 200], "tail": [200, 201.5], "confirm": true, "points": [0], "weight": 100, "at": [[200, 60], [200, 300]], "radius": 2000, "strength": 100, "mode": "subtract"}),
+        json!({"bone": 100, "from": 104, "to": plume, "parent": u64::MAX, "confirm": true, "axis": "x", "slide_x": 1e9, "strength": 100, "damping": 0, "local": [1e9, -1e9]}),
+        json!({"bone": 103, "from": head, "to": 101, "confirm": true, "layer": 102, "enabled": false, "pinned": true, "points": "all"}),
+    ]);
+    // Asset Warp (ADR 0079): a warped rectangle and bitmap, a pin moved at frame 8 inside a
+    // tween, the playhead mid-tween, the rectangle selected.
+    let (mut warped, wr, wb) = crate::tests_warp::warped();
+    let pin = |s: &mut Session, el: u64, x: f32, y: f32| s.execute("warp.pin_add", &json!({"element": el, "x": x, "y": y})).unwrap()["pin"].as_u64().unwrap();
+    let (wp1, wp2) = (pin(&mut warped, wr, 110.0, 140.0), pin(&mut warped, wr, 290.0, 140.0));
+    let wp3 = pin(&mut warped, wb, 290.0, 230.0);
+    for (id, p) in [("timeline.goto", json!({"frame": 8})), ("timeline.insert_keyframe", json!({})), ("timeline.goto", json!({"frame": 0})), ("timeline.create_tween", json!({})), ("warp.pin_move", json!({"element": wr, "pin": wp2, "x": 300, "y": 220, "frame": 8}))] {
+        warped.execute(id, &p).unwrap();
+    }
+    warped.selection = crate::Selection::only(warped.layer, [anicraft_doc::ElementId(wr)]);
+    warped.set_frame(4);
+    hostile.extend([
+        json!({"element": wr, "pin": wp2, "x": 1e30, "y": -1e30, "dx": 1e7, "dy": -1e7, "frame": 99_999, "resolution": 0}),
+        json!({"element": wr, "pin": wp1, "x": 200, "y": 140, "dx": f64::NAN, "resolution": 48}),
+        json!({"element": wb, "pin": wp3, "x": 0, "y": 0, "dx": -1e6, "dy": 1e6, "resolution": u64::MAX}),
+        json!({"element": wb, "pin": u64::MAX, "x": 290, "y": 231, "frame": 4, "resolution": 2}),
+        json!({"element": u64::MAX, "pin": "a", "x": "b", "y": [1], "resolution": -3}),
+        json!({"element": wr, "x": 299.9, "y": 179.9, "pin": wp1, "dx": 0.0001}),
+    ]);
     // Raw drawings and an object on two layers, selected on both through a marquee's cut that
     // is still provisional (ADR 0041, 0044).
     let mut layered = Session::default();
@@ -780,12 +1192,72 @@ fn panic_hunt_every_command() {
         json!({"all": true, "filter": "a", "show": {"frames": false, "symbols": "x"}, "expanded": ["s0", 5], "offset": u64::MAX, "limit": u64::MAX}),
         json!({"all": true, "scope": "scene", "definitions": false, "show": {"frames": false}, "limit": 0}),
     ]);
+    // Eases (ADR 0081): a classic tween with a custom ease of several segments and property
+    // groups of their own, an ease saved and one copied; the fuzz edits, saves and pastes them
+    // with hostile curves (NaN-like and reversed points, thousands of them, ends that move).
+    let mut eased = Session::new(sample::demo());
+    let tl = eased.doc.timeline(0).layers.iter().find(|l| l.keyframes.first().is_some_and(|k| k.tween.is_some() && k.motion.is_none())).map(|l| l.id.0).unwrap();
+    for (id, p) in [
+        ("timeline.set_easing", json!({"easing": {"custom": [[0, 0], [0.2, 1.4], [0.3, 1.4], [0.4, 1.4], [0.5, 1.4], [0.6, 0.8], [0.7, 0.8], [0.8, 0.8], [0.9, 1], [1, 1]]}, "frame": 0, "layer": tl})),
+        ("ease.separate", json!({"separate": true, "frame": 0, "layer": tl})),
+        ("ease.set", json!({"easing": "ElasticOut", "group": "rotation", "frame": 0, "layer": tl})),
+        ("ease.save", json!({"name": "Wobble", "easing": "BounceOut"})),
+        ("ease.copy", json!({"frame": 0, "layer": tl})),
+        ("timeline.goto", json!({"frame": 5})),
+        ("layer.select", json!({"layer": tl})),
+    ] {
+        eased.execute(id, &p).unwrap_or_else(|e| panic!("{id}: {e}"));
+    }
+    hostile.extend([
+        json!({"easing": {"custom": (0..30_000).map(|i| json!([f64::from(i) / 30_000.0, f64::from(i % 7) * 1e30])).collect::<Vec<_>>()}, "t": 0.5, "index": 1, "x": 0.5, "y": 1e30, "handle": "out", "smooth": true, "name": "Wobble", "group": "position"}),
+        json!({"easing": {"custom": {"points": [{"at": {"x": 1, "y": 1}}, {"at": {"x": -5, "y": 1e30}, "in": {"x": 9, "y": -1e30}}, {"at": {"x": 0.5, "y": 0.5}, "out": {"x": -9, "y": 0}}]}}, "saved": "Wobble", "index": 0, "handle": "sideways", "t": 2}),
+        json!({"easing": {"custom": {"points": (0..20_000).map(|i| json!({"at": {"x": f64::from(20_000 - i) / 20_000.0, "y": 0.5}})).collect::<Vec<_>>()}}, "saved": "Wobble", "index": u64::MAX, "x": f64::MAX, "y": f64::MIN}),
+        json!({"easing": {"saved": 3}, "group": "sparkle", "to": "", "name": "a".repeat(500), "replace": "yes", "separate": true}),
+        json!({"easing": {"saved": "Wobble"}, "group": "filters", "name": "Wobble", "replace": true, "to": "wobble", "separate": false, "property": "x", "index": 1, "smooth": false}),
+        json!({"easing": {"custom": [[0, 0], [1, 1]]}, "t": f64::NAN, "index": 1, "handle": "in", "x": -1e7, "y": 1e7, "property": "nope", "saved": ""}),
+    ]);
     // A button open for editing, its hit area drawn over its other states (ADR 0057).
     let mut button = Session::new(sample::interactive());
     if let Some(id) = button.doc.library.iter().find(|x| x.kind == anicraft_doc::SymbolKind::Button).map(|x| x.id) {
         button.execute("symbol.edit", &json!({"symbol": id.0})).unwrap();
     }
-    for start in [Session::default(), Session::new(sample::demo()), Session::new(with_sound), on_path, raw, rig, layered, in_symbol, keyed, library, button] {
+    // Groups (ADR 0073): raw shapes, an object and a symbol instance in a group inside a group,
+    // the outer one moved and translucent, the inner one open for editing in place.
+    let mut grouped = Session::new(sample::demo());
+    grouped.style.object_drawing = false;
+    for (id, p) in [
+        ("draw.rect", json!({"x": 0, "y": 0, "w": 60, "h": 60})),
+        ("draw.ellipse", json!({"x": 20, "y": 20, "w": 60, "h": 60, "fill": "#ff0000", "object": true})),
+        ("edit.select_all", json!({})),
+        ("modify.group", json!({})),
+        ("draw.rect", json!({"x": 100, "y": 0, "w": 60, "h": 60, "object": true})),
+        ("edit.select_all", json!({})),
+        ("modify.group", json!({})),
+        ("element.translate", json!({"dx": 30, "dy": 15})),
+        ("element.set_alpha", json!({"alpha": 0.5})),
+        ("symbol.edit", json!({})),
+        ("edit.select_all", json!({})),
+    ] {
+        grouped.execute(id, &p).unwrap();
+    }
+    let inner = grouped.visible_elements().into_iter().find(|e| matches!(e.kind, anicraft_doc::ElementKind::Group { .. })).map(|e| e.id.0).unwrap();
+    grouped.execute("symbol.edit", &json!({"id": inner})).unwrap();
+    assert_eq!(grouped.editing.len(), 2, "the fuzz starts inside a group inside a group");
+    // Layer parenting (ADR 0113): an arm of three parented layers, the playhead mid-tween; links
+    // to missing layers, to themselves and round cycles, wrong-typed parents.
+    let mut arm = Session::new(sample::arm());
+    arm.set_frame(12);
+    let limbs: Vec<u64> = arm.timeline().layers.iter().map(|l| l.id.0).collect();
+    hostile.extend([
+        json!({"parent": limbs.first(), "layer": limbs.last(), "keep": true, "dx": 40, "dy": -40, "rotation": 90}),
+        json!({"parent": limbs.last(), "layers": limbs, "keep": "no", "type": "guide"}),
+        json!({"parent": u64::MAX, "layer": limbs.get(1), "keep": false, "sx": 0, "sy": 0}),
+        json!({"parent": null, "layers": [u64::MAX, 0], "frame": 4_000_000_000u64}),
+    ]);
+    // A start added here needs its name in `panic_hunts!` (the array's length says so).
+    let starts: [Session; HUNTS.len()] = [Session::default(), Session::new(sample::demo()), Session::new(with_sound), arm, on_path, raw, rig, shaped, mixed, warped, layered, in_symbol, keyed, library, button, grouped, eased];
+    let which = HUNTS.iter().position(|n| *n == only).unwrap_or_else(|| panic!("no starting document is called {only}"));
+    for start in starts.into_iter().skip(which).take(1) {
         let mut s = start;
         for spec in commands().iter().filter(|c| !skip(c.id)) {
             for p in &hostile {
@@ -1062,6 +1534,55 @@ fn add_delete_and_convert_points() {
 }
 
 #[test]
+fn convert_point_with_handle_pulls_mirrored_curves_and_undoes() {
+    use anicraft_geom::edit::{ANCHOR, C1, C2};
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 80, "object": true}));
+    let id = s.selection.ids().next().unwrap().0;
+    let before = shape_path(&s, id);
+    let a0 = stage_anchor(&s, id, 0);
+    // Zero vector makes no change and adds no undo step.
+    let z = run(&mut s, "path.convert_point", json!({"id": id, "cmd": 0, "smooth": true, "handle": [0, 0]}));
+    assert_eq!(z["changed"], json!(false));
+    assert_eq!(shape_path(&s, id), before);
+    // Bad handle input is rejected.
+    for bad in [json!("nope"), json!([1]), json!([1, null]), json!([1e9, 0])] {
+        assert!(s.execute("path.convert_point", &json!({"id": id, "cmd": 0, "smooth": true, "handle": bad})).is_err(), "{bad}");
+    }
+    // Pull handles on corner 0 (also exercises the implicit closing edge of a rectangle).
+    let drag = Vec2::new(20.0, 30.0);
+    let r = run(&mut s, "path.convert_point", json!({"id": id, "cmd": 0, "smooth": true, "handle": [drag.x, drag.y]}));
+    assert_eq!(r["changed"], json!(true));
+    assert!((stage_anchor(&s, id, 0) - a0).length() < 1e-4, "the anchor did not move");
+    let el = s.visible_elements().into_iter().find(|e| e.id.0 == id).unwrap();
+    let ElementKind::Shape(sh) = &el.kind else { panic!() };
+    let (Some(i), Some(o)) = sh.path.anchor_segments(0) else { panic!("two segments at corner: {:?}", sh.path.cmds) };
+    assert!(matches!(sh.path.cmds[i], anicraft_geom::PathCmd::CubicTo(..)) && matches!(sh.path.cmds[o], anicraft_geom::PathCmd::CubicTo(..)));
+    let h_in = el.transform.apply(sh.path.point(i, C2).unwrap());
+    let h_out = el.transform.apply(sh.path.point(o, C1).unwrap());
+    let (v_in, v_out) = (h_in - a0, h_out - a0);
+    assert!(v_out.dot(drag) > 0.0 && v_in.dot(drag) < 0.0, "opposite sides along drag: {v_in:?} {v_out:?}");
+    assert!(v_out.cross(drag).abs() < 1e-3 && v_in.cross(drag).abs() < 1e-3, "collinear with drag: {v_in:?} {v_out:?}");
+    assert!((v_out.length() - drag.length()).abs() < 1e-3 && (v_in.length() - drag.length()).abs() < 1e-3);
+    // Undo restores the straight rectangle in one step.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(shape_path(&s, id), before);
+    // Ends of an open path get one curve handle each.
+    let open = run(&mut s, "draw.path", json!({"d": "M0 0 L100 0 L100 80", "object": true}))["element"].as_u64().unwrap();
+    let start_a = stage_anchor(&s, open, 0);
+    let end_a = stage_anchor(&s, open, 2);
+    run(&mut s, "path.convert_point", json!({"id": open, "cmd": 0, "smooth": true, "handle": [15, -20]}));
+    run(&mut s, "path.convert_point", json!({"id": open, "cmd": 2, "smooth": true, "handle": [10, 25]}));
+    let el = s.visible_elements().into_iter().find(|e| e.id.0 == open).unwrap();
+    let ElementKind::Shape(sh) = &el.kind else { panic!() };
+    assert!(matches!(sh.path.cmds[1], anicraft_geom::PathCmd::CubicTo(..)) && matches!(sh.path.cmds[2], anicraft_geom::PathCmd::CubicTo(..)));
+    assert!((el.transform.apply(sh.path.point(1, C1).unwrap()) - (start_a + Vec2::new(15.0, -20.0))).length() < 1e-3);
+    assert!((el.transform.apply(sh.path.point(2, C2).unwrap()) - (end_a - Vec2::new(10.0, 25.0))).length() < 1e-3);
+    assert!((el.transform.apply(sh.path.point(0, ANCHOR).unwrap()) - start_a).length() < 1e-3);
+    assert!((el.transform.apply(sh.path.point(2, ANCHOR).unwrap()) - end_a).length() < 1e-3);
+}
+
+#[test]
 fn pencil_modes() {
     let mut s = Session::default();
     let wave: Vec<[f32; 2]> = (0..=200).map(|i| [100.0 + i as f32, 100.0 + (i as f32 * 0.05).sin() * 30.0]).collect();
@@ -1209,6 +1730,21 @@ fn copy_and_paste_frames_inserts_and_cuts_at_the_selection_edges() {
     run(&mut s, "timeline.cut_frames", json!({"frame": 0, "count": 2}));
     assert_eq!(s.doc.frame_count(), before - 2);
     assert!(s.execute("timeline.copy_frames", &json!({"frame": 500})).is_err(), "nothing there");
+}
+
+#[test]
+fn a_failed_cut_keeps_previously_copied_frames() {
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10}));
+    run(&mut s, "timeline.copy_frames", json!({"frame": 0}));
+    run(&mut s, "layer.new", json!({}));
+
+    let err = s.execute("timeline.cut_frames", &json!({"frame": 0})).unwrap_err();
+    assert!(matches!(err, EngineError::State(message) if message == "cannot remove the layer's only frame"));
+
+    run(&mut s, "timeline.paste_frames", json!({"frame": 0}));
+    let pasted = s.active_layer().unwrap().keyframe_at(0).unwrap();
+    assert_eq!(pasted.elements.len(), 1);
 }
 
 #[test]
@@ -1403,6 +1939,7 @@ fn animate_default_keys_map_to_the_same_commands() {
         ("Shift+,", "timeline.first_frame"),
         ("Shift+.", "timeline.last_frame"),
         ("F8", "modify.convert_to_symbol"),
+        ("Ctrl+F8", "library.new_symbol"),
         ("Ctrl+Enter", "control.test_movie"),
         ("Ctrl+B", "modify.break_apart"),
         ("Ctrl+Shift+Z", "modify.remove_transform"),
@@ -1506,6 +2043,99 @@ fn masked_frames_round_trip_through_svg_onto_mask_layers() {
 }
 
 #[test]
+fn soft_masks_round_trip_through_svg_onto_soft_mask_layers() {
+    // A grey ellipse as a luminance mask (ADR 0070) over an orange rect, on a dark background.
+    let mut src = Session::default();
+    run(&mut src, "draw.rect", json!({"x": 0, "y": 0, "w": 640, "h": 360, "fill": "#20304a"}));
+    run(&mut src, "layer.new", json!({"name": "Art"}));
+    run(&mut src, "draw.rect", json!({"x": 100, "y": 60, "w": 400, "h": 240, "fill": "#ff6b4a"}));
+    run(&mut src, "layer.new", json!({"name": "Mask"}));
+    run(&mut src, "draw.ellipse", json!({"x": 180, "y": 80, "w": 260, "h": 200, "fill": "#808080", "stroke": null}));
+    run(&mut src, "layer.toggle_mask", json!({}));
+    run(&mut src, "layer.set_mask", json!({"mask": "luminance"}));
+    // The middle shows half the orange (grey #808080 is 0.502 bright) over the background.
+    let pm = anicraft_render::render_frame(&src.doc, 0, 1.0).unwrap();
+    let px = pm.pixel(310, 180).unwrap();
+    let k = 128.0 / 255.0;
+    let want = [k * 1.0 + (1.0 - k) * 0x20 as f32 / 255.0, k * 0x6b as f32 / 255.0 + (1.0 - k) * 0x30 as f32 / 255.0];
+    assert!((px[0] - want[0]).abs() < 2e-3 && (px[1] - want[1]).abs() < 2e-3, "{px:?} vs {want:?}");
+    let svg_text = crate::cmds_file::frame_svg(&src.doc, 0);
+    assert!(svg_text.contains("<mask id=\"c0\"") && !svg_text.contains("mask-type"), "{svg_text}");
+
+    let dir = std::env::temp_dir().join(format!("anicraft-svg-soft-mask-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let svg = dir.join("soft.svg");
+    std::fs::write(&svg, &svg_text).unwrap();
+    let mut s = Session::default();
+    let v = run(&mut s, "file.import", json!({"path": svg.display().to_string(), "x": 0, "y": 0}));
+    assert_eq!(v["masks"].as_u64(), Some(1), "{v}");
+    let tl = s.doc.timeline(s.scene);
+    let mask = tl.layers.iter().find(|l| l.kind == anicraft_doc::LayerKind::Mask).unwrap();
+    assert_eq!(mask.mask_mode, anicraft_doc::MaskMode::Luminance);
+    let mask_id = mask.id;
+    // The same picture comes back, and exports the same mask again.
+    let a = anicraft_render::render_frame(&src.doc, 0, 0.5).unwrap().to_rgba8();
+    let b = anicraft_render::render_frame(&s.doc, 0, 0.5).unwrap().to_rgba8();
+    let worst = a.iter().zip(&b).map(|(x, y)| (i32::from(*x) - i32::from(*y)).unsigned_abs()).max().unwrap();
+    let mean = a.iter().zip(&b).map(|(x, y)| (i32::from(*x) - i32::from(*y)).unsigned_abs() as f64).sum::<f64>() / a.len() as f64;
+    assert!(mean < 0.01 && worst <= 2, "mean {mean:.3}, worst {worst} of 255");
+    assert_eq!(crate::cmds_file::frame_svg(&s.doc, 0).matches("<mask ").count(), 1);
+    // As an alpha mask the opaque grey ellipse reveals fully: it comes back as a plain mask.
+    run(&mut s, "layer.select", json!({"layer": mask_id.0}));
+    run(&mut s, "layer.set_mask", json!({"mask": "alpha"}));
+    std::fs::write(&svg, crate::cmds_file::frame_svg(&s.doc, 0)).unwrap();
+    let mut t = Session::default();
+    run(&mut t, "file.import", json!({"path": svg.display().to_string(), "x": 0, "y": 0}));
+    let tl = t.doc.timeline(t.scene);
+    assert_eq!(tl.layers.iter().find(|l| l.kind == anicraft_doc::LayerKind::Mask).unwrap().mask_mode, anicraft_doc::MaskMode::Coverage);
+    let a = anicraft_render::render_frame(&s.doc, 0, 0.5).unwrap().to_rgba8();
+    let b = anicraft_render::render_frame(&t.doc, 0, 0.5).unwrap().to_rgba8();
+    assert!(a.iter().zip(&b).all(|(x, y)| (i32::from(*x) - i32::from(*y)).abs() <= 2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_soft_mask_and_text_path_fixture_imports_with_its_goldens() {
+    // crates/svg/fixtures/soft-masks-text-paths.svg (ADR 0070): pixel values worked out from
+    // the drawing itself.
+    let dir = std::env::temp_dir().join(format!("anicraft-svg-fixture-0070-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let svg = dir.join("fixture.svg");
+    std::fs::write(&svg, include_str!("../../svg/fixtures/soft-masks-text-paths.svg")).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.new", json!({"width": 200, "height": 100}));
+    run(&mut s, "file.import", json!({"path": svg.display().to_string(), "x": 0, "y": 0}));
+    let tl = s.doc.timeline(s.scene);
+    let mut modes: Vec<anicraft_doc::MaskMode> = tl.layers.iter().filter(|l| l.kind == anicraft_doc::LayerKind::Mask).map(|l| l.mask_mode).collect();
+    modes.sort_by_key(|m| m.key());
+    assert_eq!(modes, [anicraft_doc::MaskMode::Alpha, anicraft_doc::MaskMode::Luminance]);
+    let pm = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap();
+    let px = |x, y| pm.pixel(x, y).unwrap();
+    // Alpha mask: red fades out left to right, x 25 → 1 − 25.5 / 100.
+    for (x, y) in [(25u32, 10u32), (75, 10)] {
+        let want = 1.0 - (x as f32 + 0.5) / 100.0;
+        assert!((px(x, y)[0] - want).abs() < 6e-3 && px(x, y)[1] < 1e-3, "({x}, {y}): {:?} vs {want}", px(x, y));
+    }
+    // Luminance mask: #808080 shows 128 / 255 of the green.
+    assert!((px(150, 95)[1] - 128.0 / 255.0).abs() < 3e-3 && px(150, 95)[0] < 1e-3, "{:?}", px(150, 95));
+    // The text follows the arc, centred on it, when this computer has fonts.
+    if !anicraft_text::Fonts::get().families().is_empty() {
+        let els: Vec<std::sync::Arc<anicraft_doc::Element>> = s.timeline().layers.iter().filter_map(|l| anicraft_doc::evaluate_layer_elements(l, 0)).flat_map(|(_, e)| e.into_owned()).collect();
+        let text = els.into_iter().find_map(|e| match &e.kind {
+            anicraft_doc::ElementKind::Text(t) => Some((e.transform, t.clone())),
+            _ => None,
+        });
+        let (xf, t) = text.expect("the text");
+        assert_eq!(t.text, "on the arc");
+        let on = t.on_path.as_ref().expect("on its path");
+        assert!(t.align == anicraft_doc::TextAlign::Center && on.offset > 50.0);
+        let b = t.outline.bounds().transformed(&xf);
+        assert!((b.center().x - 100.0).abs() < 4.0 && b.min.y > 20.0 && b.max.y < 70.0, "{b:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn imported_svg_text_is_editable_text() {
     if anicraft_text::Fonts::get().families().is_empty() {
         return;
@@ -1541,7 +2171,10 @@ fn mask_layers_reveal_hide_pick_and_move_as_a_group() {
     let bg = px(&s, 500, 500);
     assert_eq!(px(&s, 10, 10), bg, "masked away");
     assert_ne!(px(&s, 60, 60), bg, "revealed");
-    run(&mut s, "layer.toggle_lock", json!({"layer": mask.0}));
+    // A new mask is locked, as Animate leaves it (#429): its edge stays off the stage and its
+    // shapes can't be picked until it is unlocked.
+    assert_eq!(r["locked"], true);
+    assert!(s.timeline().layer(mask).is_some_and(|l| l.locked));
     assert_eq!(s.hit_test(Vec2::new(10.0, 10.0), 0.0), None);
     assert_eq!(s.hit_test(Vec2::new(60.0, 60.0), 0.0).map(|(l, _)| l), Some(art));
 
@@ -1587,7 +2220,7 @@ fn create_shape_tween_morphs_and_keeps_the_easing() {
     run(&mut s, "timeline.create_tween", json!({"easing": "ease-in"}));
     let v = run(&mut s, "timeline.create_shape_tween", json!({}));
     assert_eq!(v["kind"], "shape");
-    let t = s.active_layer().unwrap().keyframes[0].tween.unwrap();
+    let t = s.active_layer().unwrap().keyframes[0].tween.clone().unwrap();
     assert_eq!(t.kind, anicraft_doc::TweenKind::Shape);
     assert_ne!(t.easing, anicraft_doc::Easing::Linear, "switching kinds keeps the easing");
     // Midway the shape has moved off the square.
@@ -1595,7 +2228,69 @@ fn create_shape_tween_morphs_and_keeps_the_easing() {
     let mid = item.path.bounds().transformed(&item.transform);
     assert!(mid.max.x > 110.0, "{mid:?}");
     s.undo().unwrap();
-    assert_eq!(s.active_layer().unwrap().keyframes[0].tween.unwrap().kind, anicraft_doc::TweenKind::Classic);
+    assert_eq!(s.active_layer().unwrap().keyframes[0].tween.clone().unwrap().kind, anicraft_doc::TweenKind::Classic);
+}
+
+/// The flattened outlines of `items` (stage space), as line segments.
+fn outline_segments<'a>(items: impl Iterator<Item = &'a anicraft_doc::DisplayItem>) -> Vec<(Vec2, Vec2)> {
+    let mut segs = Vec::new();
+    for it in items {
+        for pl in it.path.flatten(&it.transform, 0.05) {
+            segs.extend(pl.points.windows(2).map(|w| (w[0], w[1])));
+            if let (true, Some(&a), Some(&b)) = (pl.closed, pl.points.last(), pl.points.first()) {
+                segs.push((a, b));
+            }
+        }
+    }
+    segs
+}
+
+/// How far `p` is from the nearest of `segs`.
+fn distance_to(segs: &[(Vec2, Vec2)], p: Vec2) -> f32 {
+    segs.iter()
+        .map(|&(a, b)| {
+            let ab = b - a;
+            let t = if ab.dot(ab) > 0.0 { ((p - a).dot(ab) / ab.dot(ab)).clamp(0.0, 1.0) } else { 0.0 };
+            p.distance(a + ab * t)
+        })
+        .fold(f32::INFINITY, f32::min)
+}
+
+#[test]
+fn shape_tweens_carry_the_stroke_round_shapes_with_more_or_fewer_sides() {
+    // Issue #119. A stroked triangle into a stroked hexagon and back (raw shapes: Merge Drawing
+    // makes one stroke piece per side, 3 and 6 of them). In between, the stroke must follow the
+    // whole morphing fill outline: no side left bare, no line left standing off it.
+    let mut s = Session::default();
+    let polygon = |s: &mut Session, sides: u32| {
+        let inner = 60.0 * (std::f32::consts::PI / sides as f32).cos(); // on the edges: a polygon
+        run(s, "draw.star", json!({"cx": 100, "cy": 100, "outer": 60, "inner": inner, "points": sides, "fill": "#ff0000", "stroke": "#000000", "stroke_width": 2, "object": false}));
+    };
+    polygon(&mut s, 3);
+    let strokes = |s: &Session| s.active_layer().unwrap().keyframes.last().unwrap().elements.iter().filter(|e| matches!(&e.kind, ElementKind::Shape(sh) if sh.fill.is_none())).count();
+    assert_eq!(strokes(&s), 3, "one stroke piece per side");
+    run(&mut s, "timeline.goto", json!({"frame": 10}));
+    run(&mut s, "timeline.insert_blank_keyframe", json!({}));
+    polygon(&mut s, 6);
+    assert_eq!(strokes(&s), 6);
+    run(&mut s, "timeline.goto", json!({"frame": 20}));
+    run(&mut s, "timeline.insert_blank_keyframe", json!({}));
+    polygon(&mut s, 3);
+    for frame in [0, 10] {
+        run(&mut s, "timeline.create_shape_tween", json!({"frame": frame}));
+    }
+    for frame in [3, 5, 8, 13, 15, 18] {
+        let list = anicraft_doc::evaluate(&s.doc, frame);
+        let fill = outline_segments(list.items.iter().filter(|i| i.fill.is_some()));
+        let stroke = outline_segments(list.items.iter().filter(|i| i.stroke.is_some()));
+        assert!(!fill.is_empty() && !stroke.is_empty(), "frame {frame}");
+        // Every point of the fill's outline has the stroke on it, and every point of the stroke
+        // lies on the outline.
+        let bare = fill.iter().flat_map(|&(a, b)| (0..=8).map(move |k| a.lerp(b, k as f32 / 8.0))).map(|p| distance_to(&stroke, p)).fold(0.0, f32::max);
+        let stray = stroke.iter().flat_map(|&(a, b)| (0..=8).map(move |k| a.lerp(b, k as f32 / 8.0))).map(|p| distance_to(&fill, p)).fold(0.0, f32::max);
+        assert!(bare < 0.5, "frame {frame}: part of the outline is {bare} from the stroke");
+        assert!(stray < 0.5, "frame {frame}: a stroke is {stray} off the outline");
+    }
 }
 
 #[test]
@@ -1763,7 +2458,7 @@ fn add_motion_guide_steers_the_tween_and_stays_out_of_exports() {
     // Orient to path, and the guided type.
     run(&mut s, "layer.select", json!({"layer": art.0}));
     assert_eq!(run(&mut s, "timeline.set_orient", json!({"orient": true}))["orient"], true);
-    assert!(s.active_layer().unwrap().keyframes[0].tween.unwrap().orient);
+    assert!(s.active_layer().unwrap().keyframes[0].tween.clone().unwrap().orient);
     assert_eq!(run(&mut s, "layer.set_type", json!({"type": "normal"}))["type"], "normal");
     assert_eq!(run(&mut s, "layer.set_type", json!({"type": "guided"}))["type"], "guided");
     // A masked layer can't also follow a guide.
@@ -1800,11 +2495,9 @@ fn sprite_sheet_export_lays_frames_in_a_grid_with_a_frame_map() {
     let total: u64 = frames.values().map(|f| f["duration"].as_u64().unwrap()).sum();
     assert!((200..=220).contains(&total), "5 frames at 24 fps ≈ 208 ms: {total}");
     // The PNG is that size, transparent between frames, and each cell matches a plain render.
-    let dec = png::Decoder::new(std::io::Cursor::new(std::fs::read(&sheet).unwrap()));
-    let mut r = dec.read_info().unwrap();
-    let mut buf = vec![0; r.output_buffer_size()];
-    let info = r.next_frame(&mut buf).unwrap();
-    assert_eq!((info.width, info.height), (388, 146));
+    let img = craft_image_codecs::decode_as(craft_image_codecs::Format::Png, &std::fs::read(&sheet).unwrap()).unwrap();
+    assert_eq!(img.dimensions(), (388, 146));
+    let buf = img.to_rgba8();
     let at = |x: usize, y: usize| buf[(y * 388 + x) * 4 + 3];
     assert_eq!(at(129, 10), 0, "the padding is transparent");
     // Replacing either file asks first; an impossible sheet is refused.
@@ -1933,6 +2626,39 @@ fn images_import_as_bitmaps_render_save_and_export() {
     // Anything else is refused cleanly.
     std::fs::write(dir.join("fake.png"), b"not an image").unwrap();
     assert!(s.execute("file.import", &json!({"path": dir.join("fake.png").display().to_string()})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bmp_webp_and_gif_import_to_stage_and_library() {
+    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let dir = std::env::temp_dir().join(format!("anicraft-bmp-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
+    let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let bmp_path = dir.join("sprite.bmp");
+    std::fs::write(&bmp_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgb, rgb).unwrap(), Format::Bmp, &EncodeOptions::default()).unwrap()).unwrap();
+    let webp_path = dir.join("sprite.webp");
+    std::fs::write(&webp_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, rgba.to_vec()).unwrap(), Format::WebP, &EncodeOptions::default()).unwrap()).unwrap();
+    let gif_path = dir.join("sprite.gif");
+    std::fs::write(&gif_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, rgba.to_vec()).unwrap(), Format::Gif, &EncodeOptions::default()).unwrap()).unwrap();
+
+    let mut s = Session::default();
+    let v = run(&mut s, "file.import", json!({"path": bmp_path.display().to_string(), "x": 10, "y": 20}));
+    assert_eq!((v["width"].as_f64(), v["height"].as_f64()), (Some(2.0), Some(2.0)));
+    assert_eq!(s.doc.bitmaps.len(), 1);
+    assert!(s.doc.bitmaps[0].png.starts_with(b"\x89PNG"));
+    assert_eq!(s.doc.bitmaps[0].pixels().unwrap().rgba, rgba);
+
+    let v = run(&mut s, "file.import_to_library", json!({"path": webp_path.display().to_string()}));
+    assert_eq!((v["width"].as_u64(), v["height"].as_u64()), (Some(2), Some(2)));
+    let v = run(&mut s, "file.import_to_library", json!({"path": gif_path.display().to_string()}));
+    assert_eq!((v["width"].as_u64(), v["height"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(s.doc.bitmaps.len(), 3);
+
+    let v = run(&mut s, "file.drop", json!({"path": bmp_path.display().to_string(), "to": "stage", "x": 50, "y": 40}));
+    assert_eq!(v["elements"].as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(s.doc.bitmaps.len(), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2105,7 +2831,7 @@ fn blend_modes_apply_to_movie_clips_and_survive_a_save() {
     run(&mut s, "layer.new", json!({}));
     run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 100, "fill": "#ff0000"}));
     run(&mut s, "modify.convert_to_symbol", json!({"name": "Red"}));
-    // A graphic can't blend, as in Animate; a movie clip can.
+    // A graphic can't blend; a movie clip can.
     assert!(s.execute("element.set_blend", &json!({"mode": "multiply"})).unwrap_err().to_string().contains("movie clip"));
     run(&mut s, "symbol.set_kind", json!({"kind": "movie_clip"}));
     assert!(s.execute("element.set_blend", &json!({"mode": "sparkle"})).is_err());
@@ -2156,7 +2882,7 @@ fn filters_render_on_movie_clips_clip_after_masks_and_save() {
     assert!(crate::cmds_file::frame_svg(&s.doc, 0).contains("<feDropShadow dx=\"0\" dy=\"0\""));
     assert!(anicraft_render::lottie::to_lottie(&s.doc, "f", 0, 0, false).report.keys().any(|k| k.starts_with("filters")));
 
-    // Under a mask, the blur is clipped by the mask after filtering (as in Animate).
+    // Under a mask, the blur is clipped by the mask after filtering.
     run(&mut s, "element.set_filters", json!({"filters": [{"type": "blur", "blur_x": 40, "blur_y": 40, "quality": 3}]}));
     run(&mut s, "layer.new", json!({"name": "Mask"}));
     run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 150, "h": 400}));
@@ -2239,7 +2965,7 @@ fn bevel_and_gradient_filters_render_save_and_export() {
     // A gradient glow whose ramp ends in blue; its start stays transparent whatever is sent.
     run(&mut s, "element.set_filters", json!({"filters": [{"type": "gradient_glow", "blur_x": 0, "blur_y": 0, "distance": 0, "stops": [{"offset": 0, "color": "#ff00ffff"}, {"offset": 1, "color": "#0000ff"}]}]}));
     let ElementKind::Symbol { filters, .. } = &s.doc.timeline(s.scene).layers[0].keyframes[0].elements[0].kind else { panic!() };
-    let Some(Filter::GradientGlow { stops, side: FilterSide::Outer, .. }) = filters.first() else { panic!("{filters:?}") };
+    let Some(Filter::GradientGlow { stops, side: FilterSide::Outer, .. }) = filters.first().map(|e| &e.filter) else { panic!("{filters:?}") };
     assert_eq!(stops[0].color.a, 0.0, "pinned transparent");
     assert_eq!(px(&s, 150, 150), [1.0, 0.0, 0.0, 1.0]);
     assert!(s.execute("element.set_filters", &json!({"filters": [{"type": "gradient_bevel", "stops": vec![json!({"offset": 0.5, "color": "#ffffff"}); 16]}]})).is_err(), "too many stops");
@@ -2266,4 +2992,232 @@ fn bevel_and_gradient_filters_render_save_and_export() {
     assert_eq!(values[4], "1", "the peak at 4/256");
     // Lottie reports them, as it does every filter.
     assert!(anicraft_render::lottie::to_lottie(&s.doc, "f", 0, 0, false).report.keys().any(|k| k.starts_with("filters")));
+}
+
+/// The stage-space anchors of shape `id`.
+fn stage_anchors(s: &Session, id: u64) -> Vec<(f32, f32)> {
+    let p = shape_path(s, id);
+    (0..p.cmds.len()).filter(|&c| p.point(c, 0).is_some()).map(|c| stage_anchor(s, id, c)).map(|q| (q.x.round(), q.y.round())).collect()
+}
+
+#[test]
+fn path_extend_continues_an_open_path_from_either_end_and_closes_it() {
+    // ADR 0115: the Pen picks an open drawing object up at an end and draws on.
+    let mut s = Session::default();
+    run(&mut s, "draw.path", json!({"d": "M0 0 L100 0 L100 50", "object": true}));
+    let id = s.selection.ids().next().unwrap().0;
+    // Moved and turned, so stage space isn't the shape's own.
+    run(&mut s, "element.translate", json!({"dx": 20, "dy": 10}));
+    assert_eq!(stage_anchors(&s, id), [(20.0, 10.0), (120.0, 10.0), (120.0, 60.0)]);
+    // From its end: the piece's start is the end point, and its segments are appended.
+    let v = run(&mut s, "path.extend", json!({"id": id, "d": "M120 60 C120 90 90 110 60 110 L20 110"}));
+    assert_eq!(v["closed"], false);
+    assert_eq!(stage_anchors(&s, id), [(20.0, 10.0), (120.0, 10.0), (120.0, 60.0), (60.0, 110.0), (20.0, 110.0)]);
+    assert!(matches!(shape_path(&s, id).cmds[3], anicraft_geom::PathCmd::CubicTo(..)), "the curve is kept");
+    // From its start: drawn away from it, joined so the path keeps its direction.
+    run(&mut s, "path.extend", json!({"id": id, "d": "M20 10 L-30 10 C-30 30 -30 50 -30 60", "end": "start"}));
+    assert_eq!(stage_anchors(&s, id), [(-30.0, 60.0), (-30.0, 10.0), (20.0, 10.0), (120.0, 10.0), (120.0, 60.0), (60.0, 110.0), (20.0, 110.0)]);
+    assert!(matches!(shape_path(&s, id).cmds[1], anicraft_geom::PathCmd::CubicTo(..)));
+    // One undo step each.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(stage_anchors(&s, id).len(), 5);
+    // Onto its own other end, closing it.
+    let v = run(&mut s, "path.extend", json!({"id": id, "d": "M20 110 L20 10", "close": true}));
+    assert_eq!(v["closed"], true);
+    let p = shape_path(&s, id);
+    assert!(matches!(p.cmds.last(), Some(anicraft_geom::PathCmd::Close)));
+    assert_eq!(p.editable_anchors().len(), 5, "the closing point is the start, once");
+    // A closed path has no end to continue, and hostile pieces are refused without a change.
+    let before = shape_path(&s, id);
+    for bad in [json!({"id": id, "d": "M0 0 L10 10"}), json!({"id": id, "d": "L10 10"}), json!({"id": id, "d": "M0 0"}), json!({"id": id, "d": "M0 0 L1 1 M5 5 L6 6"}), json!({"id": id, "d": "M0 0 L10 10", "end": "middle"}), json!({"d": "M0 0 L10 10"}), json!({"id": id, "d": 5})] {
+        assert!(s.execute("path.extend", &bad).is_err(), "{bad}");
+    }
+    assert_eq!(shape_path(&s, id), before);
+    let mut s = Session::default();
+    run(&mut s, "draw.path", json!({"d": "M0 0 L100 0", "object": true}));
+    let id = s.selection.ids().next().unwrap().0;
+    assert!(s.execute("path.extend", &json!({"id": id, "d": "M100 0 L1e30 0"})).is_err(), "too large");
+    assert!(s.execute("path.extend", &json!({"id": id, "d": "M100 0 L100 0 Z"})).is_err(), "a closed piece");
+    assert_eq!(stage_anchors(&s, id), [(0.0, 0.0), (100.0, 0.0)]);
+}
+
+/// #454: the registry is rebuilt by every caller (the menu bar asks each frame), so nothing in a
+/// spec may be made afresh per call and kept forever. Each text of every command is the same
+/// allocation from one call to the next.
+#[test]
+fn building_the_registry_again_allocates_no_new_static_text() {
+    let (a, b) = (crate::commands(), crate::commands());
+    assert_eq!(a.len(), b.len());
+    for (x, y) in a.iter().zip(&b) {
+        assert_eq!(x.id, y.id);
+        for (what, p, q) in [("id", x.id, y.id), ("label", x.label, y.label), ("menu", x.menu, y.menu), ("params", x.params, y.params)] {
+            assert!(std::ptr::eq(p.as_ptr(), q.as_ptr()), "{}: its {what} is a new string on every call (leaked each frame)", x.id);
+        }
+    }
+}
+
+/// #438: F5 with no frame selection extends every layer at the playhead, so Shift+F5 there takes
+/// the frame off every layer too, and Shift+F6 clears the keyframes there on every layer
+/// (`all_layers`, as the editor sends with no frame selection). One undo step each.
+#[test]
+fn removing_frames_and_clearing_keys_on_every_layer_at_the_playhead() {
+    let mut s = Session::default();
+    let a = s.layer;
+    let b = anicraft_doc::LayerId(run(&mut s, "layer.new", json!({}))["layer"].as_u64().unwrap());
+    let c = anicraft_doc::LayerId(run(&mut s, "layer.new", json!({}))["layer"].as_u64().unwrap());
+    run(&mut s, "timeline.insert_frame", json!({"frame": 0, "count": 5, "all_layers": true}));
+    for l in [a, b, c] {
+        assert_eq!(starts(&s, l), vec![(0, 6)]);
+    }
+    // Shift+F5 three times: every layer loses the frames, not only the active one.
+    for _ in 0..3 {
+        run(&mut s, "timeline.remove_frame", json!({"frame": 2, "all_layers": true}));
+    }
+    for l in [a, b, c] {
+        assert_eq!(starts(&s, l), vec![(0, 3)], "layer {l:?}");
+    }
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(starts(&s, a), vec![(0, 4)], "each press is one undo step, on every layer");
+    assert_eq!(starts(&s, c), vec![(0, 4)]);
+    run(&mut s, "edit.redo", json!({}));
+    // Without it, as before: the one layer.
+    run(&mut s, "timeline.remove_frame", json!({"layer": a.0, "frame": 1}));
+    assert_eq!((starts(&s, a), starts(&s, b)), (vec![(0, 2)], vec![(0, 3)]));
+    run(&mut s, "edit.undo", json!({}));
+
+    // A layer that ends before the frame is left alone; one whose frames start later closes up.
+    run(&mut s, "timeline.remove_frame", json!({"layer": a.0, "frame": 2}));
+    assert_eq!(starts(&s, a), vec![(0, 2)]);
+    let r = run(&mut s, "timeline.remove_frame", json!({"frame": 2, "all_layers": true}));
+    assert_eq!(r["removed"], 2);
+    assert_eq!((starts(&s, a), starts(&s, b), starts(&s, c)), (vec![(0, 2)], vec![(0, 2)], vec![(0, 2)]));
+
+    // Shift+F6: keyframes at the playhead on two of the three layers are cleared together; the
+    // layer without one is skipped.
+    run(&mut s, "timeline.insert_frame", json!({"frame": 0, "count": 6, "all_layers": true}));
+    run(&mut s, "timeline.insert_keyframe", json!({"layers": [a.0, c.0], "frame": 4}));
+    assert_eq!(starts(&s, a), vec![(0, 4), (4, 4)]);
+    let r = run(&mut s, "timeline.clear_keyframe", json!({"frame": 4, "all_layers": true}));
+    assert_eq!(r["cleared"], 2);
+    for l in [a, b, c] {
+        assert_eq!(starts(&s, l), vec![(0, 8)]);
+    }
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((starts(&s, a), starts(&s, c)), (vec![(0, 4), (4, 4)], vec![(0, 4), (4, 4)]));
+    assert!(s.execute("timeline.clear_keyframe", &json!({"frame": 2, "all_layers": true})).is_err(), "no keyframe starts there on any layer");
+    assert!(s.execute("timeline.remove_frame", &json!({"all_layers": "yes"})).is_err());
+
+    // The question before artwork is lost counts every layer the key acts on (ADR 0004).
+    run(&mut s, "timeline.goto", json!({"frame": 4}));
+    run(&mut s, "layer.select", json!({"layer": c.0}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10}));
+    run(&mut s, "layer.select", json!({"layer": b.0}));
+    assert!(s.confirmation("timeline.clear_keyframe", &json!({"frame": 4})).is_none(), "the active layer has no keyframe there");
+    assert!(s.confirmation("timeline.clear_keyframe", &json!({"frame": 4, "all_layers": true})).is_some(), "another layer's artwork would go");
+}
+
+/// #490: a guide drawn as a zigzag with the Line tool is several raw strokes (one per straight
+/// run between corners). The guided object stopped at the first sharp peak, since only the
+/// first stroke was followed. The strokes that meet end to end are one path.
+#[test]
+fn a_motion_guide_with_sharp_corners_is_followed_to_its_end() {
+    let mut s = Session::default();
+    let art = s.layer;
+    run(&mut s, "draw.ellipse", json!({"x": -10, "y": -10, "w": 20, "h": 20}));
+    run(&mut s, "timeline.goto", json!({"frame": 20}));
+    run(&mut s, "timeline.insert_keyframe", json!({}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "element.translate", json!({"dx": 400, "dy": 0}));
+    run(&mut s, "timeline.goto", json!({"frame": 0}));
+    run(&mut s, "timeline.create_tween", json!({}));
+    run(&mut s, "layer.add_motion_guide", json!({"layer": art.0}));
+    // A zigzag as the editor draws it (merge drawing): peak at (100,-100), valley at (200,0),
+    // peak at (300,-100). Drawn out of order, and one run backwards.
+    for (a, b) in [((100, -100), (200, 0)), ((0, 0), (100, -100)), ((400, 0), (300, -100)), ((200, 0), (300, -100))] {
+        run(&mut s, "draw.line", json!({"x0": a.0, "y0": a.1, "x1": b.0, "y1": b.1, "object": false}));
+    }
+    let at = |s: &Session, f| anicraft_doc::evaluate_scene(&s.doc, s.scene, f).items.iter().find(|i| i.layer == art).unwrap().transform.translation();
+    let (first, last) = (at(&s, 0), at(&s, 20));
+    assert!(first.distance(anicraft_geom::Vec2::new(0.0, 0.0)) < 1.0 && last.distance(anicraft_geom::Vec2::new(400.0, 0.0)) < 1.0, "{first:?} → {last:?}");
+    // Even speed along the whole zigzag (four runs of the same length): a quarter of the way
+    // is the first peak, half the valley, three quarters the second peak.
+    for (f, want) in [(5, (100.0, -100.0)), (10, (200.0, 0.0)), (15, (300.0, -100.0))] {
+        let p = at(&s, f);
+        assert!(p.distance(anicraft_geom::Vec2::new(want.0, want.1)) < 1.5, "frame {f}: {p:?}, not {want:?}");
+    }
+    // And it keeps moving past each corner.
+    let mut prev = at(&s, 0);
+    for f in 1..=20 {
+        let p = at(&s, f);
+        assert!(p.distance(prev) > 10.0, "it stopped at frame {f}: {prev:?} → {p:?}");
+        prev = p;
+    }
+}
+
+/// ADR 0128: a frame cut short by its allowance of work is still written, and every command
+/// that writes it says so; a whole frame's results are as they always were. (The symbols hold
+/// thousands of empty layers, so the allowance goes on looking at them and little is drawn.)
+#[test]
+fn exports_of_a_frame_too_large_to_draw_say_artwork_was_left_out() {
+    let dir = std::env::temp_dir().join(format!("anicraft-left-out-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut large = anicraft_doc::sample::doubling(31);
+    for sym in &mut large.library {
+        let tl = &mut std::sync::Arc::make_mut(sym).timeline;
+        for i in 0..5_000 {
+            tl.layers.push(std::sync::Arc::new(anicraft_doc::Layer::new(anicraft_doc::LayerId(9_000 + i), "empty")));
+        }
+    }
+    for (doc, cut) in [(large, true), (anicraft_doc::sample::doubling(6), false)] {
+        let mut s = Session::new(doc);
+        let at = |name: &str| dir.join(format!("{cut}-{name}")).display().to_string();
+        let results = [
+            s.info(),
+            run(&mut s, "file.export_png", json!({"path": at("f.png"), "scale": 0.1})),
+            run(&mut s, "file.export_svg", json!({"path": at("f.svg")})),
+            run(&mut s, "file.export_png_sequence", json!({"dir": at("png"), "scale": 0.1})),
+            run(&mut s, "file.export_svg_sequence", json!({"dir": at("svg")})),
+            run(&mut s, "file.export_sprite_sheet", json!({"path": at("sheet.png"), "scale": 0.1})),
+            run(&mut s, "file.export_gif", json!({"path": at("f.gif"), "scale": 0.1})),
+            run(&mut s, "file.export_apng", json!({"path": at("a.png"), "scale": 0.1})),
+        ];
+        for v in &results {
+            assert_eq!(v.get("left_out").and_then(Value::as_bool).unwrap_or(false), cut, "{v}");
+            assert_eq!(v.get("warning").is_some(), cut, "{v}");
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// P-011: two raw fills side by side, their outlines joined along the edge they share, on a
+/// shape tween that follows a motion guide. A guide places every element by its own origin, so
+/// the stroke runs used to leave the fills and cross them. Each run rides with the fill it
+/// edges, the same number of runs on both keys or not; the shared edge goes with the lower fill.
+#[test]
+fn guided_shape_tweens_keep_each_raw_outline_on_its_fill() {
+    let mut s = Session::default();
+    for (x, fill) in [(100, "#e63946"), (180, "#457b9d")] {
+        run(&mut s, "draw.rect", json!({"x": x, "y": 240, "w": 80, "h": 80, "fill": fill, "stroke": "#000000", "stroke_width": 4, "object": false}));
+    }
+    let art = s.active_layer().unwrap().id;
+    run(&mut s, "timeline.goto", json!({"frame": 20}));
+    run(&mut s, "timeline.insert_keyframe", json!({}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "element.translate", json!({"dx": 440, "dy": 0}));
+    run(&mut s, "timeline.goto", json!({"frame": 0}));
+    run(&mut s, "timeline.create_shape_tween", json!({}));
+    run(&mut s, "layer.add_motion_guide", json!({"layer": art.0}));
+    for (a, b) in [((140, 280), (400, 80)), ((400, 80), (660, 280))] {
+        run(&mut s, "draw.line", json!({"x0": a.0, "y0": a.1, "x1": b.0, "y1": b.1, "object": false}));
+    }
+    let length = |segs: &[(Vec2, Vec2)]| segs.iter().map(|(a, b)| a.distance(*b)).sum::<f32>();
+    let on_art = |list: &anicraft_doc::DisplayList| (outline_segments(list.items.iter().filter(|i| i.layer == art && i.fill.is_some())), outline_segments(list.items.iter().filter(|i| i.layer == art && i.stroke.is_some())));
+    let drawn = length(&on_art(&anicraft_doc::evaluate_scene(&s.doc, s.scene, 0)).1);
+    assert!(drawn > 500.0, "seven sides of 80: {drawn}");
+    for frame in [3, 5, 10, 15, 18] {
+        let (fill, stroke) = on_art(&anicraft_doc::evaluate_scene(&s.doc, s.scene, frame));
+        let stray = stroke.iter().flat_map(|&(a, b)| (0..=8).map(move |k| a.lerp(b, k as f32 / 8.0))).map(|p| distance_to(&fill, p)).fold(0.0, f32::max);
+        assert!(stray < 0.5, "frame {frame}: a stroke is {stray} off the fills' outlines");
+        assert!((length(&stroke) - drawn).abs() < 1.0, "frame {frame}: every run is still drawn: {} of {drawn}", length(&stroke));
+    }
 }
