@@ -5291,7 +5291,8 @@ pub(crate) fn xf_total(kind: XfKind, b: [f32; 4], start: Pos2, cur: Pos2, shift:
 /// about (Alt holds the opposite handle still, #193), and what Alt skews about (ADR 0111).
 pub(crate) fn xf_total_about(kind: XfKind, b: [f32; 4], about: Option<Pos2>, start: Pos2, cur: Pos2, shift: bool, alt: bool) -> Affine {
     let [x0, y0, x1, y1] = b;
-    let (cx, cy) = about.map_or(((x0 + x1) / 2.0, (y0 + y1) / 2.0), |p| (p.x, p.y));
+    let (mx, my) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let (cx, cy) = about.map_or((mx, my), |p| (p.x, p.y));
     let about = |px: f32, py: f32, m: Affine| Affine::translate(px, py).mul(&m).mul(&Affine::translate(-px, -py));
     match kind {
         // Moving the transformation point transforms nothing.
@@ -5311,8 +5312,8 @@ pub(crate) fn xf_total_about(kind: XfKind, b: [f32; 4], about: Option<Pos2>, sta
         XfKind::Scale { hx, hy } => {
             // About the transformation point (the centre of the box, as drawn) like rotation;
             // Alt holds the opposite handle still instead (#193).
-            let px = if alt { [x1, cx, x0][(hx + 1) as usize] } else { cx };
-            let py = if alt { [y1, cy, y0][(hy + 1) as usize] } else { cy };
+            let px = if alt { [x1, mx, x0][(hx + 1) as usize] } else { cx };
+            let py = if alt { [y1, my, y0][(hy + 1) as usize] } else { cy };
             // Measured from the handle itself, moved by the pointer, not from the press: a press
             // anywhere in the handle's zone (which can reach the pivot on a narrow box) scales alike.
             let factor = |h: f32, d: f32, p: f32| {
@@ -5701,6 +5702,31 @@ mod xf_tests {
         let m = xf_total(XfKind::Scale { hx: 1, hy: 0 }, B, pos2(100.0, 25.0), pos2(150.0, 25.0), false, true);
         assert_eq!(apply(&m, 0.0, 25.0), Vec2::new(0.0, 25.0), "the opposite edge stays put");
         assert_eq!(apply(&m, 100.0, 0.0).x, 150.0);
+    }
+
+    #[test]
+    fn alt_shift_edge_scale_keeps_opposite_handle_fixed_when_pivot_moved() {
+        let custom = pos2(20.0, 10.0);
+
+        let mh = xf_total_about(XfKind::Scale { hx: 1, hy: 0 }, B, Some(custom), pos2(100.0, 25.0), pos2(150.0, 25.0), true, true);
+        assert!(apply(&mh, 0.0, 25.0).distance(Vec2::new(0.0, 25.0)) < 1e-3, "horizontal Shift+Alt keeps opposite handle fixed");
+        assert!(apply(&mh, 100.0, 25.0).distance(Vec2::new(150.0, 25.0)) < 1e-3, "horizontal Shift+Alt moves dragged handle");
+        let dh = mh.decompose();
+        assert!((dh.sx - dh.sy).abs() < 1e-4 && dh.sx > 1.0, "horizontal Shift+Alt scales uniformly: {dh:?}");
+
+        let mv = xf_total_about(XfKind::Scale { hx: 0, hy: 1 }, B, Some(custom), pos2(50.0, 50.0), pos2(50.0, 75.0), true, true);
+        assert!(apply(&mv, 50.0, 0.0).distance(Vec2::new(50.0, 0.0)) < 1e-3, "vertical Shift+Alt keeps opposite handle fixed");
+        assert!(apply(&mv, 50.0, 50.0).distance(Vec2::new(50.0, 75.0)) < 1e-3, "vertical Shift+Alt moves dragged handle");
+        let dv = mv.decompose();
+        assert!((dv.sx - dv.sy).abs() < 1e-4 && dv.sy > 1.0, "vertical Shift+Alt scales uniformly: {dv:?}");
+
+        let plain_h = xf_total_about(XfKind::Scale { hx: 1, hy: 0 }, B, Some(custom), pos2(100.0, 25.0), pos2(150.0, 25.0), true, false);
+        assert!(apply(&plain_h, custom.x, custom.y).distance(Vec2::new(custom.x, custom.y)) < 1e-3, "ordinary horizontal scale keeps pivot");
+        assert!(apply(&plain_h, 0.0, 25.0).distance(Vec2::new(0.0, 25.0)) > 1.0, "ordinary horizontal scale moves opposite handle");
+
+        let plain_v = xf_total_about(XfKind::Scale { hx: 0, hy: 1 }, B, Some(custom), pos2(50.0, 50.0), pos2(50.0, 75.0), true, false);
+        assert!(apply(&plain_v, custom.x, custom.y).distance(Vec2::new(custom.x, custom.y)) < 1e-3, "ordinary vertical scale keeps pivot");
+        assert!(apply(&plain_v, 50.0, 0.0).distance(Vec2::new(50.0, 0.0)) > 1.0, "ordinary vertical scale moves opposite handle");
     }
 
     #[test]
