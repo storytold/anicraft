@@ -5313,12 +5313,14 @@ pub(crate) fn xf_total_about(kind: XfKind, b: [f32; 4], about: Option<Pos2>, sta
             // Alt holds the opposite handle still instead (#193).
             let px = if alt { [x1, cx, x0][(hx + 1) as usize] } else { cx };
             let py = if alt { [y1, cy, y0][(hy + 1) as usize] } else { cy };
-            let factor = |s: f32, c: f32, p: f32| {
-                let den = s - p;
-                if den.abs() < 1e-3 { 1.0 } else { (c - p) / den }
+            // Measured from the handle itself, moved by the pointer, not from the press: a press
+            // anywhere in the handle's zone (which can reach the pivot on a narrow box) scales alike.
+            let factor = |h: f32, d: f32, p: f32| {
+                let den = h - p;
+                if den.abs() < 1e-3 { 1.0 } else { (h + d - p) / den }
             };
-            let mut sx = if hx != 0 { factor(start.x, cur.x, px) } else { 1.0 };
-            let mut sy = if hy != 0 { factor(start.y, cur.y, py) } else { 1.0 };
+            let mut sx = if hx != 0 { factor(if hx < 0 { x0 } else { x1 }, cur.x - start.x, px) } else { 1.0 };
+            let mut sy = if hy != 0 { factor(if hy < 0 { y0 } else { y1 }, cur.y - start.y, py) } else { 1.0 };
             if shift {
                 if hx != 0 && hy != 0 {
                     let m = sx.abs().max(sy.abs());
@@ -5677,6 +5679,18 @@ mod xf_tests {
         let m = xf_total(XfKind::Scale { hx: -1, hy: 0 }, B, pos2(0.0, 25.0), pos2(-50.0, 25.0), false, false);
         assert_eq!(apply(&m, 50.0, 25.0), Vec2::new(50.0, 25.0), "edge handle: the pivot stays put");
         assert_eq!(apply(&m, 100.0, 0.0), Vec2::new(150.0, 0.0), "the opposite edge moves out");
+    }
+
+    #[test]
+    fn a_press_near_the_pivot_of_a_narrow_box_still_scales_evenly() {
+        // A 10 wide box: the right handle's zone covers the centre line. Pressed on the pivot
+        // or just beside it, the same drag scales the box the same amount.
+        let narrow = [0.0, 0.0, 10.0, 50.0];
+        let right = |from: f32| xf_total(XfKind::Scale { hx: 1, hy: 0 }, narrow, pos2(from, 25.0), pos2(from + 5.0, 25.0), false, false);
+        for from in [5.0, 6.0, 10.0] {
+            assert_eq!(apply(&right(from), 10.0, 0.0).x, 15.0, "pressed at {from}: the right edge follows the pointer");
+            assert_eq!(apply(&right(from), 5.0, 0.0).x, 5.0, "pressed at {from}: the pivot stays put");
+        }
     }
 
     #[test]
