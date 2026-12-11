@@ -39,12 +39,15 @@ Some things open in windows of their own, which stay open while you work:
 * **Control › Test Movie** (**Ctrl+Enter**) plays your movie in its own window.
 
 **Window › Actions** (**F9**) opens the Actions panel floating in a window of its own (see
-[Interactivity](interactivity.md)); you can dock it like any other panel.
+[Interactivity](interactivity.md)). It only ever floats: it can't be docked, and a workspace
+saved with it docked opens with it floating.
 
 ## Arranging panels and workspaces
 
-Every panel can go anywhere: Tools, Properties, Align, Colour, Swatches, Library, Movie
-Explorer, History, Layer Depth, Frame Picker, Timeline, Motion Editor, Actions and Output.
+Every panel can go anywhere (Tools, Properties, Align, Colour, Swatches, Library, Movie
+Explorer, History, Layer Depth, Frame Picker, Timeline, Motion Editor and Output), except Actions,
+which only floats. If you try to dock Actions, the status bar says it floats in its own window;
+you can still stack other panels in its window as tabs, and **Dock** puts only those back.
 
 * **Move a panel** by dragging its tab. While you drag, a blue area shows where it will go:
   * onto another group's header, or onto a floating window: it joins that group or window as
