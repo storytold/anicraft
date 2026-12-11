@@ -5,6 +5,7 @@ use crate::a11y::Named;
 use crate::theme::{self, T};
 use crate::{autosave, dialogs, keymap, menus, motion_editor, panels, pathtools, platform, prefs, stage, timeline};
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use anicraft_engine::{Session, commands};
 use egui::{Key, Modifiers};
 use serde_json::{Value, json};
@@ -706,6 +707,13 @@ pub struct App {
     /// Paste looks at the system clipboard for a picture from another app (#263). Off in
     /// screenshot runs and tests, which must not depend on what this computer last copied.
     system_clipboard: bool,
+    /// A picture still on the system clipboard after Copy tried to clear it (#735).
+    /// Paste leaves that picture alone. `None` when the clear worked, so a picture
+    /// copied later is pasted (#263).
+    stale_clipboard_image: Option<platform::ClipboardImageId>,
+    /// Replaces the operating-system clipboard in tests, so they never read this computer.
+    #[cfg(test)]
+    clipboard_fake: Option<FakeClipboard>,
     swallowed_paste: platform::SwallowedPaste,
     /// Document revision at the end of the last frame (edits schedule a repaint).
     pub(crate) last_revision: u64,
@@ -1037,6 +1045,9 @@ impl App {
             web_archive: None,
             web_archive_failed: None,
             system_clipboard: !shot_mode && !platform::WEB,
+            stale_clipboard_image: None,
+            #[cfg(test)]
+            clipboard_fake: None,
             swallowed_paste: platform::SwallowedPaste::default(),
             last_revision: 0,
             title: String::new(),
@@ -4461,21 +4472,101 @@ impl App {
         }
     }
 
-    /// The stage point at the centre of the visible canvas.
-    /// Pastes the system clipboard's picture, when it is newer than what AniCraft copied.
-    /// AniCraft's own Copy leaves a note as text on the system clipboard, so while that note is
-    /// still there the artwork copied here is the newest thing.
+    /// Text Copy puts on the system clipboard so Paste can tell this app's copy from a
+    /// picture copied in another app (#197, #263). English on purpose: it is compared
+    /// and stored, not shown as interface text.
+    // i18n-exempt: clipboard token, compared and stored, not interface text
+    const CLIPBOARD_NOTE: &'static str = "Copied from AniCraft";
+
+    /// Pastes the system clipboard's picture when it is newer than what AniCraft copied.
+    /// Copy leaves [`Self::CLIPBOARD_NOTE`] and clears the clipboard first. While the note
+    /// is what the clipboard's text says, the artwork copied here is newer. A picture that
+    /// was already there and survived the clear is older too (#735): Paste ignores it.
+    /// A different picture, or the same pixels put back after a clear that worked, is newer
+    /// and is pasted (#263).
     fn paste_from_system(&mut self) -> bool {
-        if !self.system_clipboard {
-            return false;
-        }
-        let own = !self.s.clipboard.is_empty() && platform::clipboard_text().is_some_and(|t| t == tr!("Copied from AniCraft"));
-        if own {
-            return false;
-        }
-        let Some(image) = platform::clipboard_image() else { return false };
+        let Some(image) = self.newer_system_picture() else { return false };
         self.paste_image(&image);
         true
+    }
+
+    /// The system clipboard's picture when it is newer than the artwork copied here.
+    /// `None` when Paste should use AniCraft's own clipboard instead.
+    fn newer_system_picture(&mut self) -> Option<platform::ClipboardImage> {
+        if !self.system_clipboard {
+            return None;
+        }
+        let note = self.system_clipboard_text().is_some_and(|text| text == Self::CLIPBOARD_NOTE);
+        if !self.s.clipboard.is_empty() && note {
+            return None;
+        }
+        match self.read_system_clipboard_image() {
+            platform::ClipboardImageRead::Unavailable => None,
+            platform::ClipboardImageRead::Absent => {
+                self.stale_clipboard_image = None;
+                None
+            }
+            platform::ClipboardImageRead::Present(image) => {
+                let id = platform::clipboard_image_id(&image);
+                if let Some(stale) = self.stale_clipboard_image
+                    && stale != id
+                {
+                    self.stale_clipboard_image = None;
+                }
+                if !self.s.clipboard.is_empty() && self.stale_clipboard_image == Some(id) {
+                    return None;
+                }
+                Some(image)
+            }
+        }
+    }
+
+    /// Reads the system clipboard, or the test stand-in when one is set.
+    fn system_clipboard_text(&self) -> Option<String> {
+        #[cfg(test)]
+        if let Some(fake) = &self.clipboard_fake {
+            return fake.text.clone();
+        }
+        platform::clipboard_text()
+    }
+
+    fn read_system_clipboard_image(&self) -> platform::ClipboardImageRead {
+        #[cfg(test)]
+        if let Some(fake) = &self.clipboard_fake {
+            if fake.image_read_unavailable {
+                return platform::ClipboardImageRead::Unavailable;
+            }
+            return match &fake.image {
+                Some(image) => platform::ClipboardImageRead::Present(image.clone()),
+                None => platform::ClipboardImageRead::Absent,
+            };
+        }
+        platform::read_clipboard_image()
+    }
+
+    fn system_clipboard_clear(&mut self) -> bool {
+        #[cfg(test)]
+        if let Some(fake) = &mut self.clipboard_fake {
+            return fake.clear();
+        }
+        platform::clipboard_clear()
+    }
+
+    /// Copy replaces the system clipboard. A picture that is still there afterwards is
+    /// remembered, so Paste does not treat it as something copied later (#735).
+    fn note_copied_on_system_clipboard(&mut self) {
+        if !self.system_clipboard {
+            self.stale_clipboard_image = None;
+            return;
+        }
+        let prior = self.stale_clipboard_image;
+        let cleared = self.system_clipboard_clear();
+        self.stale_clipboard_image = match (cleared, self.read_system_clipboard_image()) {
+            (_, platform::ClipboardImageRead::Present(image)) => Some(platform::clipboard_image_id(&image)),
+            (true, platform::ClipboardImageRead::Absent | platform::ClipboardImageRead::Unavailable) => None,
+            (false, platform::ClipboardImageRead::Absent) => None,
+            (false, platform::ClipboardImageRead::Unavailable) => prior,
+        };
     }
 
     /// Places `image` in the middle of the view as a bitmap, in the Library too (as an image
@@ -4489,10 +4580,9 @@ impl App {
             }
         };
         // The engine imports files: the picture goes through one, removed again at once.
-        let dir = std::env::temp_dir().join(format!("anicraft-paste-{}", std::process::id()));
-        // The file's name becomes the bitmap's name in the Library, so it is translated.
-        let path = dir.join(format!("{}.png", tr!("Pasted image")));
-        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, png)) {
+        let scratch = PasteScratch::new();
+        let path = scratch.png_path();
+        if let Err(e) = std::fs::create_dir_all(&scratch.dir).and_then(|()| std::fs::write(&path, png)) {
             self.status_err(tr!("The copied picture could not be pasted: {error}", error = e.to_string()));
             return;
         }
@@ -4500,10 +4590,9 @@ impl App {
         if self.run("file.drop", json!({"paths": [path.display().to_string()], "to": "stage", "x": c.x, "y": c.y})).is_some() {
             self.status_ok(tr!("Pasted the copied picture ({w} × {h} px) — {undo} to undo", w = image.width, h = image.height, undo = self.undo_key()));
         }
-        let _ = std::fs::remove_file(&path);
-        let _ = std::fs::remove_dir(&dir);
     }
 
+    /// The stage point at the centre of the visible canvas.
     pub fn view_center_stage(&self) -> egui::Vec2 {
         let size = egui::vec2(self.s.doc.stage.width as f32, self.s.doc.stage.height as f32);
         let zoom = self.view.zoom;
@@ -4764,8 +4853,14 @@ impl App {
         }
         // Ctrl/⌘+V with a picture on the clipboard never arrives as a key or a paste (#263).
         let swallowed = ctx.input(|i| self.swallowed_paste.frame(i));
-        if swallowed && self.paste_from_system() {
-            return;
+        if swallowed {
+            if self.paste_from_system() {
+                return;
+            }
+            if !self.s.clipboard.is_empty() {
+                self.invoke("edit.paste");
+                return;
+            }
         }
         let control = keys == crate::a11y::Keyboard::Control;
         let stop_has_focus = control && crate::colour_panel::stop_has_focus(ctx);
@@ -5251,6 +5346,30 @@ impl eframe::App for App {
     }
 }
 
+/// One temporary folder per picture paste; removed on drop after import or a failed write.
+struct PasteScratch {
+    dir: PathBuf,
+}
+
+impl PasteScratch {
+    fn new() -> Self {
+        static PASTE_SERIAL: AtomicU64 = AtomicU64::new(0);
+        let serial = PASTE_SERIAL.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("anicraft-paste-{}-{}", std::process::id(), serial));
+        Self { dir }
+    }
+
+    fn png_path(&self) -> PathBuf {
+        self.dir.join(format!("{}.png", tr!("Pasted image")))
+    }
+}
+
+impl Drop for PasteScratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 impl App {
     /// Shows `p` on the stage while the pointer rests on its swatch (#436): set each frame by
     /// the picker it is in, dropped the first frame nobody sets it. Never an edit.
@@ -5490,10 +5609,12 @@ impl App {
         // A browser asks before leaving a page with unsaved work (its close guard).
         platform::set_unsaved(crate::tabs::any_dirty(self));
         // Copied artwork or frames: the system clipboard says so, as any copy replaces what it
-        // held, and so the next Ctrl/⌘+V comes through (issue #197). A browser sends that key
-        // press whatever its clipboard holds.
+        // held, and so the next Ctrl/⌘+V comes through (issue #197). The picture that was
+        // already there is cleared; if it survives, Paste will not prefer it (#735). A browser
+        // sends that key press whatever its clipboard holds.
         if std::mem::take(&mut self.copied) && !platform::WEB {
-            ctx.copy_text(tr!("Copied from AniCraft").to_string());
+            self.note_copied_on_system_clipboard();
+            ctx.copy_text(Self::CLIPBOARD_NOTE.to_string());
         }
 
         // An edit late in this frame (after the stage drew) must be shown without waiting for
@@ -5525,6 +5646,31 @@ fn clipboard_keys_as_presses(i: &mut egui::InputState) {
         })
         .collect();
     i.events.extend(keys.into_iter().map(|key| egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }));
+}
+
+/// Stand-in for the operating-system clipboard. A test sets `App::clipboard_fake` and never
+/// reads this computer.
+#[cfg(test)]
+#[derive(Default)]
+struct FakeClipboard {
+    text: Option<String>,
+    image: Option<platform::ClipboardImage>,
+    /// `clear` leaves the contents as they are: the write never replaced them.
+    writes_fail: bool,
+    /// The picture cannot be read, though `image` may still be set.
+    image_read_unavailable: bool,
+}
+
+#[cfg(test)]
+impl FakeClipboard {
+    fn clear(&mut self) -> bool {
+        if self.writes_fail {
+            return false;
+        }
+        self.text = None;
+        self.image = None;
+        true
+    }
 }
 
 /// #263: a picture copied in another app pastes as a bitmap.
@@ -5584,6 +5730,212 @@ mod system_paste_tests {
         // The V key by itself (the Selection tool).
         assert!(!feed(&mut state, 11.0, none, vec![key(true, none)]));
         assert!(!feed(&mut state, 11.1, none, vec![key(false, none)]));
+    }
+}
+
+/// #735: Copy must win over a picture that was already on the clipboard, and a picture
+/// copied afterwards must still paste (#263).
+#[cfg(test)]
+mod clipboard_picture_tests {
+    use super::{App, FakeClipboard};
+    use crate::platform::ClipboardImage;
+    use egui::{RawInput, Rect, pos2, vec2};
+
+    fn picture(mark: u8) -> ClipboardImage {
+        ClipboardImage { width: 4, height: 4, rgba: [mark, 20, 30, 255].repeat(16) }
+    }
+
+    fn elements(app: &App) -> usize {
+        app.s.visible_elements().len()
+    }
+
+    /// One frame, so a copy's clipboard note is published.
+    fn publish(ctx: &egui::Context, app: &mut App) {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 940.0))), ..Default::default() };
+        ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
+    }
+
+    fn copied_shape(writes_fail: bool, image: ClipboardImage) -> (egui::Context, App) {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        assert!(app.run("draw.rect", serde_json::json!({"x": 10, "y": 10, "w": 20, "h": 20})).is_some(), "a shape to copy");
+        app.system_clipboard = true;
+        app.clipboard_fake = Some(FakeClipboard { image: Some(image), writes_fail, ..Default::default() });
+        assert!(app.run("edit.copy", serde_json::json!({})).is_some());
+        // The note is published at the end of the frame. A first frame that returns
+        // before that leaves `copied` set, so a second frame still publishes it.
+        publish(&ctx, &mut app);
+        publish(&ctx, &mut app);
+        (ctx, app)
+    }
+
+    #[test]
+    fn a_picture_copy_could_not_replace_is_not_what_paste_uses() {
+        let (_ctx, mut app) = copied_shape(true, picture(1));
+        let fake = app.clipboard_fake.as_ref().expect("the stand-in clipboard");
+        assert!(fake.image.is_some(), "the write left the picture in place");
+        assert!(fake.text.is_none(), "and did not leave the note");
+        let (before, bitmaps) = (elements(&app), app.s.doc.bitmaps.len());
+        app.invoke("edit.paste");
+        assert!(elements(&app) > before, "paste used the copied shape");
+        assert_eq!(app.s.doc.bitmaps.len(), bitmaps, "the picture that was already there was not pasted");
+        // A different picture copied afterwards is newer, even though the earlier write failed.
+        let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+        fake.image = Some(picture(2));
+        fake.text = None;
+        assert!(app.newer_system_picture().is_some(), "a different picture copied later is what Paste takes");
+    }
+
+    #[test]
+    fn external_text_clears_the_stale_marker_so_the_same_picture_pastes_later() {
+        let (_ctx, mut app) = copied_shape(true, picture(1));
+        assert!(app.newer_system_picture().is_none(), "the untouched stale picture stays rejected");
+        {
+            let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+            fake.image = None;
+            fake.text = Some("from another app".into());
+        }
+        assert!(app.newer_system_picture().is_none());
+        {
+            let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+            fake.image = Some(picture(1));
+            fake.text = None;
+        }
+        assert!(
+            app.newer_system_picture().is_some(),
+            "the same picture after non-image replacement is a new copy"
+        );
+    }
+
+    #[test]
+    fn a_successful_clear_retires_the_marker_when_the_read_fails() {
+        let (_ctx, mut app) = copied_shape(true, picture(1));
+        assert!(app.newer_system_picture().is_none(), "the untouched stale picture stays rejected");
+        {
+            let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+            fake.writes_fail = false;
+            fake.image = Some(picture(1));
+            fake.image_read_unavailable = true;
+        }
+        app.note_copied_on_system_clipboard();
+        {
+            let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+            fake.image_read_unavailable = false;
+            fake.image = Some(picture(1));
+            fake.text = None;
+        }
+        assert!(
+            app.newer_system_picture().is_some(),
+            "a successful clear retires the old marker even when the read fails"
+        );
+    }
+
+    #[test]
+    fn a_failed_clear_keeps_the_marker_when_the_read_fails() {
+        let (_ctx, mut app) = copied_shape(true, picture(1));
+        assert!(app.newer_system_picture().is_none(), "the untouched stale picture stays rejected");
+        {
+            let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+            fake.image_read_unavailable = true;
+        }
+        app.note_copied_on_system_clipboard();
+        {
+            let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+            fake.image_read_unavailable = false;
+        }
+        assert!(app.newer_system_picture().is_none(), "the marker still rejects untouched A");
+    }
+
+    #[test]
+    fn a_transient_clipboard_read_keeps_the_stale_marker() {
+        let (_ctx, mut app) = copied_shape(true, picture(1));
+        assert!(app.newer_system_picture().is_none(), "the untouched stale picture stays rejected");
+        {
+            let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+            fake.image_read_unavailable = true;
+        }
+        assert!(app.newer_system_picture().is_none(), "a read error does not clear the marker");
+        {
+            let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+            fake.image_read_unavailable = false;
+        }
+        assert!(app.newer_system_picture().is_none(), "the marker still rejects untouched A");
+    }
+
+    #[test]
+    fn the_stale_marker_steps_aside_when_the_clipboard_picture_changes() {
+        let (_ctx, mut app) = copied_shape(true, picture(1));
+        assert!(app.newer_system_picture().is_none(), "the untouched stale picture stays rejected");
+        {
+            let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+            fake.image = Some(picture(2));
+            fake.text = None;
+        }
+        assert!(app.newer_system_picture().is_some());
+        {
+            let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+            fake.image = Some(picture(1));
+            fake.text = None;
+        }
+        assert!(
+            app.newer_system_picture().is_some(),
+            "the same picture on the clipboard again is new once something else appeared in between"
+        );
+    }
+
+    #[test]
+    fn the_same_picture_put_back_after_copy_is_pasted() {
+        let (_ctx, mut app) = copied_shape(false, picture(1));
+        let fake = app.clipboard_fake.as_ref().expect("the stand-in clipboard");
+        assert!(fake.image.is_none(), "copy cleared the picture");
+        let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+        fake.image = Some(picture(1));
+        fake.text = None;
+        assert!(app.newer_system_picture().is_some(), "the same pixels copied again are a new copy");
+    }
+
+    #[test]
+    fn the_clipboard_note_keeps_paste_on_the_copied_artwork() {
+        let (_ctx, mut app) = copied_shape(false, picture(1));
+        let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+        // The note is on the clipboard and a picture is offered as well.
+        fake.text = Some(App::CLIPBOARD_NOTE.to_string());
+        fake.image = Some(picture(1));
+        let (before, bitmaps) = (elements(&app), app.s.doc.bitmaps.len());
+        app.invoke("edit.paste");
+        assert!(elements(&app) > before, "the note means the copied artwork is newer");
+        assert_eq!(app.s.doc.bitmaps.len(), bitmaps, "the picture beside the note was not pasted");
+    }
+
+    fn swallowed_ctrl_v(ctx: &egui::Context, app: &mut App) {
+        use egui::{Event, Key, Modifiers};
+        let ctrl = Modifiers::COMMAND | Modifiers::CTRL;
+        let release = Event::Key { key: Key::V, physical_key: None, pressed: false, repeat: false, modifiers: ctrl };
+        let screen = RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 940.0))), ..Default::default() };
+        ctx.run_ui(screen.clone(), |ui| app.frame(ui)).textures_delta.clear();
+        ctx.run_ui(RawInput { time: Some(1.0), events: vec![Event::ModifiersChanged(ctrl)], screen_rect: screen.screen_rect, ..Default::default() }, |ui| app.frame(ui)).textures_delta.clear();
+        ctx.run_ui(RawInput { time: Some(1.1), events: vec![release], screen_rect: screen.screen_rect, ..Default::default() }, |ui| app.frame(ui)).textures_delta.clear();
+    }
+
+    #[test]
+    fn a_swallowed_ctrl_v_pastes_the_copied_artwork_when_the_stale_picture_is_rejected() {
+        let (ctx, mut app) = copied_shape(true, picture(1));
+        let (before, bitmaps) = (elements(&app), app.s.doc.bitmaps.len());
+        swallowed_ctrl_v(&ctx, &mut app);
+        assert!(elements(&app) > before, "paste used the copied shape");
+        assert_eq!(app.s.doc.bitmaps.len(), bitmaps, "the stale picture was not pasted");
+    }
+
+    #[test]
+    fn a_swallowed_ctrl_v_pastes_a_different_clipboard_picture() {
+        let (ctx, mut app) = copied_shape(true, picture(1));
+        let fake = app.clipboard_fake.as_mut().expect("the stand-in clipboard");
+        fake.image = Some(picture(2));
+        fake.text = None;
+        let (before, bitmaps) = (elements(&app), app.s.doc.bitmaps.len());
+        swallowed_ctrl_v(&ctx, &mut app);
+        assert!(app.s.doc.bitmaps.len() > bitmaps, "the different picture became a bitmap");
+        assert!(elements(&app) > before, "the pasted bitmap is on the stage");
     }
 }
 
