@@ -1795,6 +1795,10 @@ mod tests {
                 assert!(!preview(run_frame(&ctx, &mut app, lost)));
                 assert_eq!((app.dock_view.drag, app.dock_view.remote, app.dock_view.from_window), (None, None, None));
                 assert_eq!(app.dock, before, "focus loss wins over a drop");
+                if let Drag::Window(id) = what {
+                    let area = ctx.memory(|m| m.area_rect(Id::unique(("dock_float", id)))).expect("embedded window");
+                    assert_eq!(Some([area.left().round(), area.top().round()]), before.floating[0].at, "the window returns to its pre-drag position on focus loss");
+                }
 
                 frame(&ctx, &mut app, vec![egui::Event::WindowFocused(true)]);
                 assert!(app.dock_view.drag.is_none(), "refocusing does not resume the drag");

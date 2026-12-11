@@ -122,7 +122,15 @@ fn inside(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, acts: 
     let size = vec2(f.size[0], f.size[1]);
     let mut w = crate::windows::new(ctx, title).id(id).open(&mut open).collapsible(false).resizable(true).default_size(size).min_size([crate::dock::MIN_FLOAT, 120.0]);
     let at = f.at.map_or_else(|| ctx.content_rect().center() - size * 0.5, |a| pos2(a[0], a[1]));
-    w = if app.dock_view.placed.insert(f.id) { w.current_pos(at) } else { w.default_pos(at) };
+    let needs_placement = app.dock_view.placed.insert(f.id);
+    let restoring = needs_placement && lost_focus;
+    if restoring && let Some(mut state) = egui::AreaState::load(ctx, id) {
+        // The title-bar path reapplies the cached pivot after Area::begin reads current_pos.
+        state.set_left_top_pos(at);
+        let layer = egui::LayerId::new(egui::Order::Middle, id);
+        ctx.memory_mut(|mem| mem.areas_mut().set_state(layer, state));
+    }
+    w = if needs_placement { w.current_pos(at) } else { w.default_pos(at) };
     let shown = w.show(ctx, |ui| {
         float_body(app, ui, f, layout, true, acts)
     });
@@ -135,7 +143,7 @@ fn inside(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, acts: 
         }
         let (now_at, now_size) = ([r.left().round(), r.top().round()], [r.width().round(), r.height().round()]);
         let moved = f.at.is_none_or(|a| (a[0] - now_at[0]).abs() > 0.5 || (a[1] - now_at[1]).abs() > 0.5);
-        if (moved || (f.size[0] - now_size[0]).abs() > 1.0 || (f.size[1] - now_size[1]).abs() > 1.0) && !ctx.input(|i| i.pointer.any_down()) {
+        if !restoring && (moved || (f.size[0] - now_size[0]).abs() > 1.0 || (f.size[1] - now_size[1]).abs() > 1.0) && !ctx.input(|i| i.pointer.any_down()) {
             acts.push(Act::Placed(f.id, now_at, now_size));
         }
     }
