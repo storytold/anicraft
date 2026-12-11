@@ -201,6 +201,8 @@ format_settings!(
         range: FrameRange = FrameRange::default(),
         scale: f32 = 1.0,
         audio: bool = true,
+        /// The stage colour behind it; off: transparent (.webm only, #753).
+        background: bool = true,
     }
 );
 format_settings!(
@@ -395,7 +397,7 @@ mod tests {
         assert!(partial.gif.enabled && partial.html.enabled);
         assert_eq!(partial.gif.output, "{name}.gif");
         assert_eq!(partial.gif.scale, 1.0);
-        assert_eq!((partial.apng.plays, partial.webp.background, partial.webp.enabled), (0, false, false), "formats newer than the file get their defaults");
+        assert_eq!((partial.apng.plays, partial.webp.background, partial.webp.enabled, partial.video.background), (0, false, false, true), "formats newer than the file get their defaults");
         let mut q = PublishProfile::default();
         q.apng.plays = 3;
         q.webp.background = true;

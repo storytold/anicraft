@@ -378,7 +378,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 |---|---|---|---|
 | Import video as reference frames or a reference layer | **done** | [ADR 0116](adr/0116-importing-video-through-the-users-ffmpeg.md), through the user's own ffmpeg. [#369](https://github.com/storytold/anicraft/issues/369) can close for video. |
 | Video embedded on the timeline, scrubbed with the playhead | **partial** | The frames come in as bitmaps; the video's sound does not come with a reference layer (P-045). |
-| Video with an alpha channel | **missing** | P-045. |
+| Video with an alpha channel | **partial** | WebM (VP9) with `background: false` (`file.export_video`, Publish Settings); MP4 has none. The rest of P-045. |
 | A playback component that loads video while the movie plays | **won't do** | It belongs to a retired runtime. The HTML export could carry a `<video>` element: P-045. |
 | FLV and F4V encoding and cue points | **won't do** | Retired formats. |
 | Export video (MP4, WebM, MOV) | **done** | Through the user's ffmpeg; the reference app sends this to a separate encoder app. |
