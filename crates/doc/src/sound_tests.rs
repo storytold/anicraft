@@ -458,6 +458,22 @@ fn frame_times_follow_the_frame_rate_exactly() {
     assert_eq!(frame_start(5, f32::NAN, 24), 5);
 }
 
+#[test]
+fn an_armature_members_loop_enters_its_frames_again_at_a_pose_keyframe() {
+    let ev = with(SoundSync::Event, 1, false);
+    // A 3-frame looping graphic on pose keyframes 0 and 3 of an armature layer runs on across them
+    // (ADR 0084): its frame 0, reached again at 3, plays its sound again.
+    let armature = |mut d: Document| {
+        Arc::make_mut(&mut d.timeline_mut(0).layers[0]).kind = LayerKind::Armature;
+        d
+    };
+    let d = armature(nested(SymbolKind::Graphic, 3, &[(0, 1, ev.clone()), (1, 2, None)], &[(0, 3, LoopMode::Loop, 0, 90), (3, 3, LoopMode::Loop, 0, 90)], 100));
+    assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![0, 3000]);
+    // A single frame held across the pose keyframe is entered once.
+    let d = armature(nested(SymbolKind::Graphic, 3, &[(0, 1, ev), (1, 2, None)], &[(0, 3, LoopMode::SingleFrame, 0, 90), (3, 3, LoopMode::SingleFrame, 0, 90)], 100));
+    assert_eq!(spans(&voices(&d, 8000)).iter().map(|s| s.1).collect::<Vec<_>>(), vec![0]);
+}
+
 fn trimmed(sync: SoundSync, repeat: u32, looping: bool, a: u64, b: Option<u64>, offset: u64) -> Option<FrameSound> {
     Some(FrameSound { in_frames: a, out_frames: b, offset_frames: offset, ..with(sync, repeat, looping).unwrap() })
 }

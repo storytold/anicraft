@@ -1271,24 +1271,96 @@ fn colour_effect_rows(app: &mut App, ui: &mut egui::Ui, fx: &ColorEffect, m: cra
     }
 }
 
+/// Swap Symbol row (ADR 0050): another symbol in this instance's place, keeping its transform,
+/// colour effect, filters and name (and on an armature layer, its bone binding across every pose).
+fn swap_symbol_row(app: &mut App, ui: &mut egui::Ui, current: anicraft_engine::doc::SymbolId, is_mixed: bool) {
+    let mut choices: Vec<(anicraft_engine::doc::SymbolId, String)> = app.s.doc.library.iter().map(|x| (x.id, app.s.doc.entry_path(anicraft_engine::doc::LibraryEntry::Item(LibraryItem::Symbol(x.id))))).collect();
+    choices.sort_by_key(|(_, p)| p.to_lowercase());
+    let name = app.s.doc.symbol(current).map(|x| x.name.clone()).unwrap_or_default();
+    row_prose(ui, tr!("Symbol"), |ui| {
+        ui.label(text(Type::Body, name));
+        ui.menu_button(tr!("Swap…"), |ui| {
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for (id, path) in &choices {
+                    if ui.selectable_label(*id == current, path.as_str()).clicked() {
+                        ui.close();
+                        if *id != current || is_mixed {
+                            app.run("element.swap_symbol", json!({"symbol": id.0}));
+                        }
+                    }
+                }
+            });
+        })
+        .response
+        .on_hover_text(tr!("Show another symbol here, keeping position, colour effect, filters and name"))
+        .set_name(tr!("Swap Symbol"));
+        mixed(ui, is_mixed);
+    });
+}
+
+/// Looping and First frame rows for a graphic symbol instance (plus Auto Lip-Sync when `lip_sync`
+/// is offered on this layer).
+fn graphic_loop_rows(app: &mut App, ui: &mut egui::Ui, loop_mode: anicraft_engine::doc::LoopMode, first_frame: u32, frames: u32, m: crate::mixed::Mixed, lip_sync: bool) {
+    use anicraft_engine::doc::LoopMode;
+    let names = [(LoopMode::Loop, "loop", tr!("Loop")), (LoopMode::PlayOnce, "play_once", tr!("Play once")), (LoopMode::SingleFrame, "single_frame", tr!("Single frame"))];
+    let current = names.iter().find(|(mode, _, _)| *mode == loop_mode).map_or(tr!("Loop"), |(_, _, l)| l);
+    row_prose(ui, tr!("Looping"), |ui| {
+        egui::ComboBox::from_id_salt("prop_loop").width(crate::theme::fit(ui, 150.0)).selected_text(current).show_ui(ui, |ui| {
+            for (mode, id, l) in names {
+                if ui.selectable_label(mode == loop_mode, l).clicked() && (mode != loop_mode || m.looping) {
+                    app.run("element.set_loop", json!({"loop": id}));
+                }
+            }
+        })
+        .response
+        .set_name(tr!("Looping"));
+        mixed(ui, m.looping);
+    });
+    let mut first = u64::from(first_frame) + 1;
+    row(ui, tr!("First frame"), |ui| {
+        let r = ui.add(egui::DragValue::new(&mut first).range(1..=u64::from(frames.max(1))).clamp_existing_to_range(false).speed(0.2)).named(tr!("First frame"));
+        if r.changed() {
+            live(app, tr_noop!("First frame"), "element.set_loop", json!({"first_frame": first.saturating_sub(1)}));
+        }
+        ui.label(text(Type::Caption, tr!("of {frames}", frames = frames)));
+        mixed(ui, m.first_frame);
+    });
+    // Animate's Lip Syncing sits with Looping: the frames of a mouth symbol picked
+    // by a sound on the timeline (ADR 0114).
+    if lip_sync && app.s.timeline().layers.iter().any(|l| l.has_sounds()) {
+        row_prose(ui, tr!("Lip sync"), |ui| {
+            if ui.small_button(tr!("Lip Sync…")).on_hover_text(tr!("Auto Lip-Sync: a sound on the timeline picks this symbol's frame for each mouth shape")).named(tr!("Auto lip-sync")).clicked() {
+                crate::audio_keys::open(app, crate::audio_keys::Kind::Lips);
+            }
+        });
+    }
+}
+
 /// The selection's properties: `e` is the first selected element, `all` the whole selection.
 fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::Element, all: &[std::sync::Arc<anicraft_engine::doc::Element>]) {
     let many = all.len() > 1;
     // Which rows differ across the selection (ADR 0053): they say "mixed", and a change sets all.
     let m = crate::mixed::of(&app.s.doc, all);
-    // Members of an armature (ADR 0084): their bones place them, so only the look is edited
-    // here, in place on every pose.
+    // Members of an armature (ADR 0084): their bones place them, so only the look, symbol and
+    // looping are edited here, in place on every pose.
     let tl = app.s.timeline();
     let layers = app.s.selected_layers();
     if !layers.is_empty() && layers.iter().all(|l| tl.layer(*l).is_some_and(|l| l.kind == anicraft_engine::doc::LayerKind::Armature)) {
         colour_effect_rows(app, ui, &e.color, m.color, EffectOf::Selection);
-        if let ElementKind::Symbol { symbol, filters, blend, .. } = &e.kind
-            && app.s.doc.symbol(*symbol).is_some_and(|x| x.kind != SymbolKind::Graphic)
+        if let ElementKind::Symbol { symbol, loop_mode, first_frame, filters, blend, .. } = &e.kind
+            && let Some((kind, frames)) = app.s.doc.symbol(*symbol).map(|x| (x.kind, x.timeline.frame_count()))
         {
-            filter_rows(app, ui, filters, m.filters, EffectOf::Selection);
-            blend_row(app, ui, *blend, m.blend, EffectOf::Selection);
+            if kind != SymbolKind::Graphic {
+                filter_rows(app, ui, filters, m.filters, EffectOf::Selection);
+                blend_row(app, ui, *blend, m.blend, EffectOf::Selection);
+            }
+            ui.add_space(4.0);
+            swap_symbol_row(app, ui, *symbol, m.symbol);
+            if kind == SymbolKind::Graphic {
+                graphic_loop_rows(app, ui, *loop_mode, *first_frame, frames, m, false);
+            }
         }
-        ui.label(text(Type::Caption, tr!("Posed by its bone: drag it with the Selection tool. Colour effect, blending and filters apply on every pose of the armature.")));
+        ui.label(text(Type::Caption, tr!("Posed by its bone: drag it with the Selection tool. Colour effect, blending, filters, symbol and looping apply on every pose of the armature.")));
         return;
     }
     // At the top of a shape's properties (#530): the same command as Modify › Shape ›
@@ -1428,7 +1500,6 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
         if let ElementKind::Symbol { symbol, loop_mode, first_frame, .. } = &e.kind
             && let Some(sym) = app.s.doc.symbol(*symbol).map(|s| (s.kind, s.timeline.frame_count()))
         {
-            use anicraft_engine::doc::LoopMode;
             let (kind, frames) = sym;
             ui.add_space(4.0);
             // How the instance plays: the symbol's type, and a graphic's looping.
@@ -1449,31 +1520,7 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
                 .set_name(tr!("Symbol type"));
                 mixed(ui, m.kind);
             });
-            // Swap Symbol (ADR 0050): another symbol in this instance's place, keeping its
-            // transform, colour effect, filters and name.
-            let current = *symbol;
-            let mut choices: Vec<(anicraft_engine::doc::SymbolId, String)> = app.s.doc.library.iter().map(|x| (x.id, app.s.doc.entry_path(anicraft_engine::doc::LibraryEntry::Item(LibraryItem::Symbol(x.id))))).collect();
-            choices.sort_by_key(|(_, p)| p.to_lowercase());
-            let name = app.s.doc.symbol(current).map(|x| x.name.clone()).unwrap_or_default();
-            row_prose(ui, tr!("Symbol"), |ui| {
-                ui.label(text(Type::Body, name));
-                ui.menu_button(tr!("Swap…"), |ui| {
-                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-                        for (id, path) in &choices {
-                            if ui.selectable_label(*id == current, path.as_str()).clicked() {
-                                ui.close();
-                                if *id != current || m.symbol {
-                                    app.run("element.swap_symbol", json!({"symbol": id.0}));
-                                }
-                            }
-                        }
-                    });
-                })
-                .response
-                .on_hover_text(tr!("Show another symbol here, keeping position, colour effect, filters and name"))
-                .set_name(tr!("Swap Symbol"));
-                mixed(ui, m.symbol);
-            });
+            swap_symbol_row(app, ui, *symbol, m.symbol);
             // 9-slice scaling is the symbol's (ADR 0055): on here, it is on for every instance.
             let sym_id = *symbol;
             row_prose(ui, tr!("Scaling"), |ui| {
@@ -1493,38 +1540,7 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
                 });
             }
             if kind == SymbolKind::Graphic {
-                let names = [(LoopMode::Loop, "loop", tr!("Loop")), (LoopMode::PlayOnce, "play_once", tr!("Play once")), (LoopMode::SingleFrame, "single_frame", tr!("Single frame"))];
-                let current = names.iter().find(|(mode, _, _)| mode == loop_mode).map_or(tr!("Loop"), |(_, _, l)| l);
-                row_prose(ui, tr!("Looping"), |ui| {
-                    egui::ComboBox::from_id_salt("prop_loop").width(crate::theme::fit(ui, 150.0)).selected_text(current).show_ui(ui, |ui| {
-                        for (mode, id, l) in names {
-                            if ui.selectable_label(mode == *loop_mode, l).clicked() && (mode != *loop_mode || m.looping) {
-                                app.run("element.set_loop", json!({"loop": id}));
-                            }
-                        }
-                    })
-                    .response
-                    .set_name(tr!("Looping"));
-                    mixed(ui, m.looping);
-                });
-                let mut first = first_frame + 1;
-                row(ui, tr!("First frame"), |ui| {
-                    let r = ui.add(egui::DragValue::new(&mut first).range(1..=frames.max(1)).speed(0.2)).named(tr!("First frame"));
-                    if r.changed() {
-                        live(app, tr_noop!("First frame"), "element.set_loop", json!({"first_frame": first.saturating_sub(1)}));
-                    }
-                    ui.label(text(Type::Caption, tr!("of {frames}", frames = frames)));
-                    mixed(ui, m.first_frame);
-                });
-                // Animate's Lip Syncing sits with Looping: the frames of a mouth symbol picked
-                // by a sound on the timeline (ADR 0114).
-                if app.s.timeline().layers.iter().any(|l| l.has_sounds()) {
-                    row_prose(ui, tr!("Lip sync"), |ui| {
-                        if ui.small_button(tr!("Lip Sync…")).on_hover_text(tr!("Auto Lip-Sync: a sound on the timeline picks this symbol's frame for each mouth shape")).named(tr!("Auto lip-sync")).clicked() {
-                            crate::audio_keys::open(app, crate::audio_keys::Kind::Lips);
-                        }
-                    });
-                }
+                graphic_loop_rows(app, ui, *loop_mode, *first_frame, frames, m, true);
             } else if kind == SymbolKind::MovieClip {
                 ui.label(text(Type::Caption, trn!("Plays its {n}-frame timeline on a loop from when it appears.", "Plays its {n}-frame timeline on a loop from when it appears.", frames)));
             }
@@ -4570,5 +4586,50 @@ mod tests {
         app.run("paint.set_fill", json!({"type": "linear", "stops": [{"offset": 0, "color": "#ff0000"}, {"offset": 1, "color": "#0000ff"}]})).expect("gradient fill");
         let nodes = settle(&ctx, &mut app);
         assert!(slider_node(&nodes).is_none(), "no Fill alpha slider for a gradient fill");
+    }
+
+    /// #696: selecting a graphic symbol member of an armature shows Looping, First frame and
+    /// Swap Symbol in Properties while keeping Position hidden (bones place it).
+    #[test]
+    fn armature_graphic_member_shows_looping_first_frame_and_swap_symbol() {
+        use egui::accesskit::{Action, Node};
+        use egui::Pos2;
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Properties);
+
+        let r1 = app.run("draw.rect", json!({"x": 40.0, "y": 80.0, "w": 80.0, "h": 20.0, "fill": "#336699", "stroke": null, "object": true})).expect("root rect")["element"].as_u64().expect("id");
+        app.run("element.select", json!({"ids": [r1]})).expect("select root");
+        let root_id = app.run("modify.convert_to_symbol", json!({"name": "Root", "kind": "graphic"})).expect("root sym")["instance"].as_u64().expect("id");
+
+        let r2 = app.run("draw.rect", json!({"x": 140.0, "y": 80.0, "w": 60.0, "h": 20.0, "fill": "#cc4422", "stroke": null, "object": true})).expect("hand rect")["element"].as_u64().expect("id");
+        app.run("element.select", json!({"ids": [r2]})).expect("select hand");
+        let hand_id = app.run("modify.convert_to_symbol", json!({"name": "Hand", "kind": "graphic"})).expect("hand sym")["instance"].as_u64().expect("id");
+
+        let rigged = app.run("bone.add", json!({"from": root_id, "to": hand_id})).expect("bone.add");
+        let arm_layer = rigged["layer"].as_u64().expect("armature layer");
+        app.run("element.select", json!({"ids": [hand_id], "layer": arm_layer})).expect("select armature member");
+
+        let input = || egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1200.0))),
+            ..Default::default()
+        };
+        let mut nodes: Vec<(egui::accesskit::NodeId, Node)> = Vec::new();
+        for _ in 0..4 {
+            let mut out = ctx.run_ui(input(), |ui| app.frame(ui));
+            out.textures_delta.clear();
+            nodes = out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default();
+        }
+        let by_name = |name: &str| nodes.iter().map(|(_, n)| n).find(|n| n.label().is_some_and(|l| l.starts_with(name))).cloned();
+
+        let looping = by_name("Looping").expect("Looping control shows for a graphic armature member");
+        assert!(looping.supports_action(Action::Focus), "Looping is keyboard-focusable");
+        let first = by_name("First frame").expect("First frame control shows for a graphic armature member");
+        assert!(first.supports_action(Action::Focus), "First frame is keyboard-focusable");
+        let swap = by_name("Swap Symbol").expect("Swap Symbol control shows for an armature member");
+        assert!(swap.supports_action(Action::Focus), "Swap Symbol is keyboard-focusable");
+        assert!(by_name("Position X").is_none(), "Position stays hidden for armature members");
     }
 }
