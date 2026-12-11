@@ -1842,10 +1842,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let bar = Rect::from_min_max(pos2(grid.left(), body.bottom() - FOOTER_H), body.right_bottom());
     painter.rect_filled(bar, 0.0, T.panel_alt);
     painter.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, T.border));
-    // Frame zoom and Frame View at the bar's right end, as Animate has them; the scroll track
-    // takes the rest.
-    let zoom_area = Rect::from_min_max(pos2((bar.right() - ZOOM_W).max(bar.left()), bar.top()), bar.right_bottom());
-    let bar = Rect::from_min_max(bar.left_top(), pos2(zoom_area.left(), bar.bottom()));
+    // Auto Keyframe toggle at the bar's left end, Frame zoom and Frame View at its right end;
+    // the scroll track takes the rest.
+    let auto_key_w = if bar.width() >= ZOOM_W + TARGET + 12.0 + 20.0 + TARGET { TARGET + 12.0 } else { 0.0 };
+    let auto_key_area = Rect::from_min_max(bar.left_top(), pos2(bar.left() + auto_key_w, bar.bottom()));
+    let zoom_area = Rect::from_min_max(pos2((bar.right() - ZOOM_W).max(auto_key_area.right()), bar.top()), bar.right_bottom());
+    let bar = Rect::from_min_max(pos2(auto_key_area.right(), bar.top()), pos2(zoom_area.left(), bar.bottom()));
+    if auto_key_w > 0.0 {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(auto_key_area.shrink2(vec2(4.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        let auto_tip = a11y::with_key(tr!("Auto Keyframe"), app.keymap.primary("timeline.toggle_auto_keyframe"));
+        if icon_button(&mut child, &auto_tip, Some(app.s.auto_keyframe), Icon::AutoKeyframe)
+            .on_hover_text(tr!("Insert a keyframe automatically when editing artwork on a non-keyframe frame"))
+            .clicked()
+        {
+            app.invoke("timeline.toggle_auto_keyframe");
+        }
+    }
     let track = bar.shrink2(vec2(10.0, (FOOTER_H - 12.0) * 0.5));
     let content = (frames_total + 30).max(visible_cols) as f32;
     let frac = (visible_cols as f32 / content).clamp(0.05, 1.0);
