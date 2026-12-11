@@ -187,7 +187,8 @@ impl Frame {
 
     /// The whole transform (stage space) of a drag of `kind` from stage point `start` to
     /// `cur`. Scaling and skewing act along the box's own axes; a rotation turns about the
-    /// transformation point (Alt turns about the opposite corner), and Alt scales and skews about it.
+    /// transformation point (Alt turns about the opposite corner), scaling is about it (Alt holds the
+    /// opposite handle still), and Alt skews about it.
     pub fn total(&self, kind: XfKind, start: Pos2, cur: Pos2, shift: bool, alt: bool) -> Affine {
         match kind {
             XfKind::Pivot => Affine::IDENTITY,
@@ -319,8 +320,8 @@ mod tests {
     fn a_turned_boxs_handles_scale_along_its_own_axes() {
         let f = turned();
         // Dragging the box's right-middle handle (bottom of the standing box) 50 px down
-        // makes the box half as long again along its own x axis; the far end stays put.
-        let m = f.total(XfKind::Scale { hx: 1, hy: 0 }, pos2(150.0, 160.0), pos2(150.0, 210.0), false, false);
+        // with Alt makes the box half as long again along its own x axis; the far end stays put.
+        let m = f.total(XfKind::Scale { hx: 1, hy: 0 }, pos2(150.0, 160.0), pos2(150.0, 210.0), false, true);
         assert!(near(m.apply(f.handle(-1, 0)), f.handle(-1, 0)), "the opposite side stays");
         assert!(near(m.apply(f.handle(1, 0)), Vec2::new(150.0, 210.0)), "the handle follows the pointer");
         let d = m.mul(&f.m).decompose();
@@ -329,8 +330,8 @@ mod tests {
         // Dragged sideways (across the box's axis) the handle does nothing.
         let m = f.total(XfKind::Scale { hx: 1, hy: 0 }, pos2(150.0, 160.0), pos2(190.0, 160.0), false, false);
         assert!(m.m.iter().zip(Affine::IDENTITY.m).all(|(a, b)| (a - b).abs() < 1e-4), "{m:?}");
-        // Alt scales about the transformation point: here the centre, so both ends move.
-        let m = f.total(XfKind::Scale { hx: 1, hy: 0 }, pos2(150.0, 160.0), pos2(150.0, 210.0), false, true);
+        // Without Alt it scales about the transformation point: here the centre, so both ends move.
+        let m = f.total(XfKind::Scale { hx: 1, hy: 0 }, pos2(150.0, 160.0), pos2(150.0, 210.0), false, false);
         assert!(near(m.apply(f.handle(-1, 0)), Vec2::new(150.0, 10.0)) && near(m.apply(f.point), f.point));
         // A corner scales both of the box's axes; Shift keeps its proportions.
         let m = f.total(XfKind::Scale { hx: 1, hy: 1 }, pos2(140.0, 160.0), pos2(120.0, 260.0), true, false);

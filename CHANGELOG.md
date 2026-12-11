@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* **Fixed**: dragging a Free Transform scale handle scaled from the opposite handle instead of
+  the transformation point (issue #193). It now scales about the transformation point, as
+  rotating does; hold **Alt** to keep the opposite corner or edge still.
 * **Agents in the open window without the launcher.** Preferences › Agents › **Let AI agents
   use this window** (off until you turn it on) lets agents edit the AniCraft window you have open through
   plain `anicraft-cli mcp`, as the launcher's switch does with the suite's `AI-MCP` flag: the

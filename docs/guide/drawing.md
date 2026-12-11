@@ -549,8 +549,8 @@ undo step.
 ## Transforming artwork
 
 With the **Free Transform** tool (**Q**), drag a handle (a corner or the middle of an edge) to
-**scale** (the opposite handle stays where it is; **Shift** keeps the proportions, **Alt**
-scales about the transformation point instead),
+**scale** about the transformation point (**Shift** keeps the proportions, **Alt** holds the
+opposite handle still instead),
 the line between two handles to **skew** (the opposite edge stays where it is; **Alt** skews
 about the transformation point), just outside a corner to **rotate** (the pointer turns
 into a curved arrow there; **Shift** snaps to 15°, **Alt** rotates about the opposite corner),
@@ -568,7 +568,7 @@ is. The lock beside **Scale** keeps width and height in proportion.
 ### The transformation point
 
 The **white circle** in Free Transform's box is the transformation point: what the selection
-rotates about, and what **Alt** scales and skews about. It starts at the centre.
+rotates and scales about, and what **Alt** skews about. It starts at the centre.
 
 * **Drag the circle** to move it. It snaps to the box's corners, the middles of its sides and
   its centre (hold **Alt** to place it freely), and it can sit outside the box.
