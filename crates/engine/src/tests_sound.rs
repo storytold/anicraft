@@ -404,6 +404,65 @@ fn hostile_envelopes_are_refused_or_tamed_and_always_mix() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Builds a small mono 4-bit IMA ADPCM WAV (format tag 0x0011, `blocks` × 64-byte blocks =
+/// `blocks × 121` samples) with a gentle non-zero tone, for import tests.
+fn test_ima_adpcm_wav(rate: u32, blocks: usize) -> Vec<u8> {
+    const BLOCK_ALIGN: usize = 64;
+    const SAMPLES_PER_BLOCK: usize = (BLOCK_ALIGN - 4) * 2 + 1; // 121
+    let mut data = Vec::with_capacity(blocks * BLOCK_ALIGN);
+    for b in 0..blocks {
+        // Block header: initial 16-bit predictor, step index 16, reserved 0.
+        let init: i16 = if b.is_multiple_of(2) { 4000 } else { -4000 };
+        data.extend_from_slice(&init.to_le_bytes());
+        data.push(16);
+        data.push(0);
+        // Alternating small positive/negative nibbles (1 and 9) keep the waveform moving.
+        data.extend(std::iter::repeat_n(0x91u8, BLOCK_ALIGN - 4));
+    }
+    let total_samples = (blocks * SAMPLES_PER_BLOCK) as u32;
+    let avg_bytes = rate * BLOCK_ALIGN as u32 / SAMPLES_PER_BLOCK as u32;
+    let riff_size = (4 + (8 + 20) + (8 + 4) + (8 + data.len())) as u32;
+    let mut w = Vec::with_capacity(riff_size as usize + 8);
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&riff_size.to_le_bytes());
+    w.extend_from_slice(b"WAVE");
+    w.extend_from_slice(b"fmt ");
+    w.extend_from_slice(&20u32.to_le_bytes());
+    w.extend_from_slice(&0x0011u16.to_le_bytes()); // IMA ADPCM
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&avg_bytes.to_le_bytes());
+    w.extend_from_slice(&(BLOCK_ALIGN as u16).to_le_bytes());
+    w.extend_from_slice(&4u16.to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&(SAMPLES_PER_BLOCK as u16).to_le_bytes());
+    w.extend_from_slice(b"fact");
+    w.extend_from_slice(&4u32.to_le_bytes());
+    w.extend_from_slice(&total_samples.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    w.extend_from_slice(&data);
+    w
+}
+
+#[test]
+fn adpcm_wav_imports_to_library_with_duration() {
+    let dir = temp_dir("adpcm");
+    let wav = dir.join("voice.wav");
+    // 10 blocks × 121 samples at 8 kHz ≈ 0.15125 s.
+    std::fs::write(&wav, test_ima_adpcm_wav(8000, 10)).unwrap();
+    let mut s = Session::default();
+    let v = run(&mut s, "file.import_to_library", json!({"path": wav.display().to_string()}));
+    assert_eq!((v["name"].as_str(), v["format"].as_str(), v["rate"].as_u64(), v["channels"].as_u64()), (Some("voice.wav"), Some("WAV"), Some(8000), Some(1)));
+    let secs = v["seconds"].as_f64().unwrap();
+    assert!((0.14..0.16).contains(&secs), "expected ~0.15 s duration, got {secs}");
+    let id = SoundId(v["sound"].as_u64().unwrap());
+    let snd = s.doc.sound(id).unwrap();
+    assert_eq!(snd.frames, 1210);
+    assert!(snd.decoded().is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn in_and_out_points_are_what_every_export_plays() {
     let dir = temp_dir("trim");

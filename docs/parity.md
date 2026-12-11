@@ -354,8 +354,8 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 
 | Feature | Status | Notes | Headless |
 |---|---|---|---|
-| Import WAV, MP3, Ogg Vorbis | **done** | [ADR 0020](adr/0020-audio.md); [images and sound](guide/images-and-sound.md). |
-| Import AIFF, compressed WAV, FLAC, AAC | **missing** | P-037. |
+| Import WAV (PCM, IMA and MS ADPCM), MP3, Ogg Vorbis | **done** | [ADR 0020](adr/0020-audio.md); [images and sound](guide/images-and-sound.md). On HTML export, WAVs that are not mono or stereo PCM or float (ADPCM, or more than two channels) are re-encoded to 16-bit PCM WAV so browsers can play them. |
+| Import AIFF, other compressed WAV, FLAC, AAC | **missing** | P-037. |
 | Sound on a keyframe; waveform on the timeline | **done** | |
 | Sync: Event, Start, Stop, Stream | **done** | |
 | Repeat and loop | **done** | |
@@ -369,7 +369,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Convert audio to keyframes | **ours** | [ADR 0114](adr/0114-audio-to-keyframes-and-lip-sync.md). |
 | Sound in exports: video, HTML, audio file | **done** | Missing: audio in Lottie (the format has none worth using). |
 | Sound from scripts | **partial** | Timeline sounds play; sound and `stopAllSounds` from scripts are missing (P-031). |
-| Per-sound compression settings for publishing | **partial** | The HTML page embeds sounds as stored; there are no per-sound settings (P-036). |
+| Per-sound compression settings for publishing | **partial** | The HTML page embeds sounds as stored, except WAVs browsers cannot play (ADPCM, surround), which it re-encodes to 16-bit PCM; a surround WAV keeps only its front left and right channels there, so centre and rear audio is lost. The document keeps the imported bytes. There are no per-sound settings (P-036). |
 | Choosing the output device | **missing** | The system default is used (P-054). |
 
 ## Video
@@ -450,8 +450,8 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Image sequences as frames | **partial**? | Files dropped together are routed by type ([ADR 0059](adr/0059-files-from-the-desktop-recent-files-and-start-screen.md)); numbered files becoming successive keyframes was not verified (P-037). |
 | Illustrator files, with layers | **won't do** as such | A proprietary format. SVG and the vector clipboard (P-038) are the route. |
 | Photoshop files, with layers | **missing** | The layer format is documented publicly; a candidate through craft-libs (P-038). |
-| Sound: WAV, MP3, Ogg | **done** | |
-| Sound: AIFF, FLAC, ADPCM WAV | **missing** | P-037. |
+| Sound: WAV (PCM, IMA and MS ADPCM), MP3, Ogg | **done** | |
+| Sound: AIFF, FLAC | **missing** | P-037. |
 | Video | **done** | See Video. |
 | Vectors from the clipboard | **missing** | P-038 ([#62](https://github.com/storytold/anicraft/issues/62)). |
 | Colour palettes: `.gpl`, our JSON | **done** | |

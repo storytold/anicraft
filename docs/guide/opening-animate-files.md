@@ -84,7 +84,7 @@ After opening, the status bar sums up the import: "Imported everything in the fi
 each) and any fonts that are missing. Point at the status bar to read the whole report.
 
 Sounds and videos that don't come across are **named**, with the reason, for example
-"2 sounds in formats AniCraft can't decode (theme.aif: AIFF; voice.wav: WAV in IMA ADPCM)" or
+"2 sounds in formats AniCraft can't decode (theme.aif: AIFF; voice.wav: WAV in GSM 6.10)" or
 "1 videos AniCraft can't play (intro.flv: FLV, On2 VP6, 4.5 s)". The first few are shown, then
 how many more.
 
@@ -114,7 +114,7 @@ These come across, but look a little different from Animate, and the report coun
   (other pixel formats, uncompressed or JPEG-backed bitmaps, compressed or 8-bit sounds) are
   listed by name, with why, instead of guessed at. AniCraft opens up to 256 million pixels of
   images from one file, whatever their format; bitmaps beyond it are named in the report.
-* Sounds in formats AniCraft doesn't decode (AIFF, compressed WAV such as ADPCM, FLAC, AAC);
+* Sounds in formats AniCraft doesn't decode (AIFF, FLAC, AAC, or WAV codecs other than PCM and ADPCM);
   convert them to WAV, Ogg or MP3 and import them again (**File › Import › Import to
   Library**).
 * Sound effect names AniCraft doesn't know (played without an effect).

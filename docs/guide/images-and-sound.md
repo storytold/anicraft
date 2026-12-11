@@ -11,7 +11,7 @@ On a Mac, read **⌘** wherever this chapter says **Ctrl**, and **⌥** for **Al
 |---|---|---|
 | Images | PNG, JPEG, BMP, WebP, GIF | A bitmap in the Library, placed on the stage as a bitmap |
 | Drawings | SVG | Editable shapes, groups, gradients, masks and text |
-| Sounds | WAV, Ogg Vorbis, MP3 | A sound in the Library, played from a keyframe |
+| Sounds | WAV (PCM, IMA ADPCM, MS ADPCM), Ogg Vorbis, MP3 | A sound in the Library, played from a keyframe |
 | Video | MP4, MOV, WebM, MKV, AVI and whatever else your ffmpeg reads | Frames on a layer, or a reference layer to trace over |
 
 Anything else is turned away with one line in the status bar that says what AniCraft takes.
@@ -151,7 +151,7 @@ files opens them instead (see [Opening Animate files](opening-animate-files.md))
 
 ## Importing sounds
 
-AniCraft reads WAV, Ogg Vorbis and MP3 files.
+AniCraft reads WAV (PCM, IMA ADPCM and MS ADPCM), Ogg Vorbis and MP3 files.
 
 * **File › Import › Import to Stage…** (**Ctrl+R**) with a sound puts it on a new layer, named
   after the file, starting at the playhead. The layer's frames run as long as the sound, so you
@@ -461,7 +461,10 @@ first play.
 
 * **File › Export › Export Audio…** writes the soundtrack as a WAV file.
 * **Export Video…** includes the soundtrack.
-* The HTML canvas page plays the sounds, with their envelopes, volumes and in and out points.
+* The HTML canvas page plays the sounds, with their envelopes, volumes and in and out points. A WAV
+  in another format than plain PCM (ADPCM, or more than two channels) is turned into 16-bit stereo or
+  mono PCM for the page: ADPCM sounds come out about four times larger, and a surround sound keeps only
+  its front left and right channels. The document keeps the sound as you imported it.
 
 Lottie animations carry no sound. See [Exporting and Publish](exporting-and-publish.md).
 
