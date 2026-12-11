@@ -1716,3 +1716,67 @@ fn bitmaps_past_the_pixel_budget_are_left_out_by_their_header_and_named() {
     assert!(doc.bitmaps.is_empty());
     assert_eq!(report.names.get("bitmaps past the import's pixel budget (left out)").map(Vec::len), Some(1), "{:?}", report.names);
 }
+
+#[test]
+fn multi_scene_and_large_library_media_class_references_import() {
+    let utf16 = |s: &str| -> Vec<u8> { s.encode_utf16().flat_map(|c| c.to_le_bytes()).collect() };
+    let mut c = synthetic_contents();
+    // Second scene via MFC class reference (`01 80 17` + "Page 2" + label "Scene 2").
+    c.extend_from_slice(&[0x01, 0x80, 0x17, 0x06]);
+    c.extend_from_slice(&utf16("Page 2"));
+    c.extend_from_slice(&[0xFF, 0xFE, 0xFF, 0x07]);
+    c.extend_from_slice(&utf16("Scene 2"));
+    // A third scene the same way: the scan resumes just past the second's label, so each
+    // scene is found once, in order.
+    c.extend_from_slice(&[0x01, 0x80, 0x17, 0x06]);
+    c.extend_from_slice(&utf16("Page 3"));
+    c.extend_from_slice(&[0xFF, 0xFE, 0xFF, 0x07]);
+    c.extend_from_slice(&utf16("Scene 3"));
+    // A bitmap referenced via MFC class index >= 256 (0x8183) with Flash 8 flags (0x107) and pre-payload marker 0.
+    c.extend_from_slice(&[0x83, 0x81, 0x06, 0x07]);
+    c.extend_from_slice(&utf16("Media 2"));
+    c.extend(cstr("hero.png"));
+    c.extend(9u16.to_le_bytes());
+    c.extend(cstr("hero.png"));
+    c.extend(1_300_000_000u32.to_le_bytes());
+    c.extend(identity((0, 0), (0x5A00_0009, 0x91)));
+    c.extend(0u32.to_le_bytes());
+    c.extend(0x0107u32.to_le_bytes()); // Export for ActionScript flag
+    c.push(0);
+    for _ in 0..3 {
+        c.extend(cstr(""));
+    }
+    c.push(0);
+    c.extend(2u32.to_le_bytes());
+    for _ in 0..2 {
+        c.extend(cstr(""));
+    }
+    c.extend([0; 8]);
+    c.extend(1u32.to_le_bytes());
+    c.extend(0u32.to_le_bytes());
+    c.extend(u32::MAX.to_le_bytes());
+    c.push(0);
+    c.extend(cstr(""));
+    c.push(0);
+    c.extend(0u32.to_le_bytes()); // Flash 8 pre-payload marker = 0
+    c.extend([0x03, 0x01, 0x32, 0x01, 0, 0, 0, 0]);
+
+    // Verify `media_at` decoded the Flash 8 tail (flags 0x0107 + pre-payload marker 0) and set `kind`.
+    let (items, _) = super::library::media_items(&c, |_| true);
+    let media2 = items.iter().find(|i| i.stream == "Media 2").expect("Media 2 item found");
+    assert_eq!(media2.kind, Some(super::library::MediaKind::Bitmap), "tail must decode kind without falling back to payload sniffing");
+
+    let bitmap = bitmap_payload(2, 1, &[255, 255, 0, 0, 128, 128, 128, 128]);
+    let bytes = write(&[
+        ("Contents", c),
+        ("P 1 1", synthetic_page()),
+        ("Page 2", synthetic_page()),
+        ("Page 3", synthetic_page()),
+        ("Symbol 9", one_frame_stream(&rectangle_body())),
+        ("Media 2", bitmap),
+    ]);
+    let (doc, _) = super::doc::import(&bytes).expect("multi-scene + media ref imports");
+    assert_eq!(doc.scenes.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Scene 1", "Scene 2", "Scene 3"]);
+    assert_eq!(doc.bitmaps.len(), 1);
+    assert_eq!(doc.bitmaps[0].name, "hero.png");
+}
