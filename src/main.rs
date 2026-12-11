@@ -781,6 +781,8 @@ mod parenting_ui_tests;
 mod tilt_ui_tests;
 #[cfg(test)]
 mod long_stroke_tests;
+#[cfg(test)]
+mod export_video_tests;
 mod ink;
 #[cfg(test)]
 mod zoom_tests;
