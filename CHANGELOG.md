@@ -121,6 +121,11 @@
   the first time a click with the Selection tool takes one piece of merged drawing that has
   others joined to it, the status bar says that a double-click selects them all. It is said
   once; a preference remembers it.
+* **Fallback text keeps bold and italic** (#754, reported by henok-ts): when a character missing
+  from the chosen font is found by searching installed fonts, AniCraft now picks that family's
+  matching bold or italic face instead of always using its regular face (falling back to regular
+  only when the family has no matching face).
+
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:
