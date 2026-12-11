@@ -283,6 +283,40 @@ fn convert_to_bitmap_takes_a_selection_on_several_layers_onto_the_topmost() {
 }
 
 #[test]
+fn convert_to_bitmap_join_keeps_corner_capped_when_unselected_branch_blocks() {
+    // Two 20 px butt-capped miter lines forming a right-angle corner at (200, 100):
+    // when joined, the outer corner square [200, 210] × [90, 100] is inked (alpha ~ 1 at (205, 95));
+    // when capped, neither butt-ended leg reaches (205, 95) (alpha == 0).
+    let outer_alpha = |with_blocker: bool| {
+        let mut s = Session::new(Document::default());
+        run(&mut s, "draw.object_drawing", json!({"on": false}));
+        run(&mut s, "draw.line", json!({"x0": 100, "y0": 100, "x1": 200, "y1": 100, "stroke": "#000000", "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+        run(&mut s, "draw.line", json!({"x0": 200, "y0": 100, "x1": 200, "y1": 200, "stroke": "#000000", "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+        if with_blocker {
+            run(&mut s, "draw.line", json!({"x0": 200, "y0": 100, "x1": 280, "y1": 100, "stroke": "#ff0000", "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+        }
+        let black_ids: Vec<anicraft_doc::ElementId> = s
+            .visible_elements()
+            .into_iter()
+            .filter(|e| matches!(&e.kind, ElementKind::Shape(sh) if sh.stroke.as_ref().is_some_and(|st| st.color == anicraft_doc::Rgba::BLACK)))
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(black_ids.len(), 2);
+        s.select_only(black_ids);
+        let out = run(&mut s, "modify.convert_to_bitmap", json!({}));
+        let bid = BitmapId(out["bitmap"].as_u64().unwrap());
+        let eid = anicraft_doc::ElementId(out["element"].as_u64().unwrap());
+        let origin = s.visible_elements().into_iter().find(|e| e.id == eid).unwrap().transform.translation();
+        let px = s.doc.bitmap(bid).unwrap().pixels().unwrap();
+        let bx = (205.0 - origin.x) as i64;
+        let by = (95.0 - origin.y) as i64;
+        px.at(bx, by)[3]
+    };
+    assert!(outer_alpha(false) > 0.9, "plain selected corner keeps its miter tip in the bitmap");
+    assert_eq!(outer_alpha(true), 0.0, "corner capped by a third unselected branch stays capped in the bitmap");
+}
+
+#[test]
 fn convert_to_bitmap_then_trace_comes_back_to_the_drawing() {
     let mut s = Session::new(Document::default());
     run(&mut s, "draw.ellipse", json!({"x": 40, "y": 30, "w": 60, "h": 60, "fill": "#1a8f4a", "stroke": null, "object": true}));

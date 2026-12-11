@@ -710,9 +710,14 @@ impl<'a> Bake<'a> {
             // The camera is the view, not artwork (ADR 0027): it is baked into the layers.
             ElementKind::Camera => {}
             // A group's members, placed and coloured by it, as if they stood on its layer (ADR
-            // 0073). (A translucent group's members fade one by one here.)
+            // 0073), their raw strokes chained as the stage chains them. (A translucent group's
+            // members fade one by one here.) On a mask layer they stay apart, as the stage leaves
+            // mask artwork unjoined.
             ElementKind::Group { .. } => {
-                for m in anicraft_doc::expand_groups(std::slice::from_ref(&Arc::new(el.clone()))).iter() {
+                let group = Arc::new(el.clone());
+                let members = anicraft_doc::expand_groups(std::slice::from_ref(&group));
+                let joined = if layer.kind == LayerKind::Mask { std::borrow::Cow::Borrowed(&members[..]) } else { anicraft_doc::join_raw_stroke_elements(&members) };
+                for m in joined.iter() {
                     self.element(m, layer, f, start, out);
                 }
             }
@@ -890,7 +895,12 @@ impl<'a> Bake<'a> {
                 let mut any = false;
                 if let Some((start, els)) = evaluate_shown(layer, f, walk.as_ref(), self.doc.stage.fps) {
                     any = !els.is_empty();
-                    for el in els.iter() {
+                    let joined = if layer.kind == LayerKind::Mask {
+                        std::borrow::Cow::Borrowed(els.as_ref())
+                    } else {
+                        anicraft_doc::join_raw_stroke_elements(&els)
+                    };
+                    for el in joined.iter() {
                         self.element(el, layer, f, start, &mut items);
                     }
                 }
