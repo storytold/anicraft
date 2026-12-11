@@ -121,6 +121,10 @@
   the first time a click with the Selection tool takes one piece of merged drawing that has
   others joined to it, the status bar says that a double-click selects them all. It is said
   once; a preference remembers it.
+* **View Only the Active Layer stays on the layer you turned it on for** (#685): picking or
+  dragging other layers no longer changes which rows show. Clicking the button with another
+  layer or folder active moves the view there; clicking it with the shown layer active shows
+  every row again.
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:

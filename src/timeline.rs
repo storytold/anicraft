@@ -190,13 +190,10 @@ pub enum TlDrag {
     Span { layer: LayerId, start: u32, end: u32, to: u32 },
 }
 
-/// An in-progress drag of a layer by its name (#407), with the filter root that was in effect
-/// when the drag started so View Only the Active Layer keeps an active folder's rows available
-/// to drop on while a child is dragged (#653).
+/// An in-progress drag of a layer by its name (#407).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayerDrag {
     pub layer: LayerId,
-    pub filter_root: LayerId,
 }
 
 /// Where a layer dragged by its name lands (#407), as `layer.move` takes it.
@@ -588,26 +585,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // horizontal delta). Anywhere over the timeline, rows and cells included. Only visible
     // rows and columns are painted, so cost is independent of document size.
     // Rows are the layers not inside a closed folder (`rows[r]` is row r's layer index), or
-    // with View Only the Active Layer on, the active layer alone — or the active folder with
-    // the layers inside it, still respecting closed folders (#529, #653). While a layer drag is
-    // in progress, keep the filter root that was in effect when it started so dragging a child
-    // out of an active folder still has sibling rows to drop on.
-    let filter_root = app.tl_layer_drag.map_or(app.s.layer, |d| d.filter_root);
-    let rows: Vec<usize> = {
+    // with View Only the Active Layer on, the layer it was turned on for alone — or that folder
+    // with the layers inside it, still respecting closed folders (#529, #653). That root stays
+    // while other layers are selected or dragged (#685); in a timeline without it (another
+    // scene, a symbol being edited, the layer deleted) every row shows.
+    let (rows, only_here): (Vec<usize>, bool) = {
         let tl = app.s.timeline();
-        if app.tl_only_active {
-            match tl.layers.iter().enumerate().find(|(_, l)| l.id == filter_root).or_else(|| tl.layers.iter().enumerate().find(|(_, l)| l.id == app.s.layer)) {
-                Some((ai, layer)) if layer.kind == LayerKind::Folder => {
-                    let active = layer.id;
-                    (0..tl.layers.len())
-                        .filter(|&i| (i == ai || tl.is_inside(i, active)) && !app.tl_collapsed.iter().any(|f| tl.is_inside(i, *f) && !tl.is_inside(ai, *f)))
-                        .collect()
-                }
-                Some((ai, _)) => vec![ai],
-                None => Vec::new(),
+        match app.tl_only_root.and_then(|id| tl.layers.iter().enumerate().find(|(_, l)| l.id == id)) {
+            Some((ai, layer)) if layer.kind == LayerKind::Folder => {
+                let root = layer.id;
+                let rows = (0..tl.layers.len())
+                    .filter(|&i| (i == ai || tl.is_inside(i, root)) && !app.tl_collapsed.iter().any(|f| tl.is_inside(i, *f) && !tl.is_inside(ai, *f)))
+                    .collect();
+                (rows, true)
             }
-        } else {
-            (0..tl.layers.len()).filter(|&i| !app.tl_collapsed.iter().any(|f| tl.is_inside(i, *f))).collect()
+            Some((ai, _)) => (vec![ai], true),
+            None => ((0..tl.layers.len()).filter(|&i| !app.tl_collapsed.iter().any(|f| tl.is_inside(i, *f))).collect(), false),
         }
     };
     let n_layers = rows.len();
@@ -680,18 +673,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let toggle_left = if show_heading { heading.right() + 8.0 } else { body.left() + 6.0 };
     let parent_toggle = Rect::from_center_size(pos2(toggle_left + header_side * 0.5, ruler.center().y), vec2(header_side, header_side));
     crate::parenting::head_toggle(app, ui, &painter, parent_toggle);
-    // View Only the Active Layer (#529), after it: the other rows go until it is clicked again.
+    // View Only the Active Layer (#529), after it: a click shows the active layer's rows alone
+    // and keeps them while other layers are picked; a click with another layer active moves the
+    // view there, and a click with that same layer active shows every row again (#685).
     let only_toggle = parent_toggle.translate(vec2(header_side + 2.0, 0.0));
     {
-        let on = app.tl_only_active;
+        let on = only_here;
         let r = ui.interact(only_toggle, ui.scope_id().with("only_active_layer"), Sense::click());
         if r.hovered() || on {
             painter.rect_filled(only_toggle, T.rc(), if on { T.accent_dim } else { T.hover });
         }
         icons::paint(&painter, Rect::from_center_size(only_toggle.center(), vec2(15.0, 15.0)), Icon::ActiveLayer, if on { T.accent_text } else { T.text_dim });
         a11y::control(ui, &r, Role::CheckBox, tr!("View only the active layer"), Some(on));
-        if r.on_hover_text(tr!("View only the active layer: hide the other layers' rows here (they stay on the stage). Click again to show every layer")).clicked() {
-            app.tl_only_active = !on;
+        if r.on_hover_text(tr!("View only the active layer: hide the other layers' rows here (they stay on the stage) while you pick layers inside it. Click with another layer active to view that one; click with the same layer active to show every layer")).clicked() {
+            app.tl_only_root = if on && app.tl_only_root == Some(app.s.layer) { None } else { Some(app.s.layer) };
         }
     }
     // The eye, the padlock and the square above the columns they head show, lock or outline
@@ -939,7 +934,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // on top.
         let nr = ui.interact(name_rect, ui.scope_id().with(("lname", layer.id.0)), if layer.kind == LayerKind::Camera { Sense::click() } else { Sense::click_and_drag() });
         if nr.drag_started_by(egui::PointerButton::Primary) && layer.kind != LayerKind::Camera {
-            app.tl_layer_drag = Some(LayerDrag { layer: layer.id, filter_root });
+            app.tl_layer_drag = Some(LayerDrag { layer: layer.id });
             // A drag that starts on one of several selected layers takes them all.
             if !is_picked {
                 app.run("layer.select", json!({"layer": layer.id.0}));
@@ -2762,11 +2757,59 @@ mod tests {
         let at = Pos2::new(((toggle.x0 + toggle.x1) * 0.5) as f32, ((toggle.y0 + toggle.y1) * 0.5) as f32);
         click(&ctx, &mut app, at, Modifiers::NONE);
         let t = tree(&ctx, &mut app, Vec::new());
-        assert!(app.tl_only_active);
+        assert_eq!(app.tl_only_root, Some(first));
         assert_eq!(rows(&t), ["Ground"], "only the active layer's row");
         click(&ctx, &mut app, at, Modifiers::NONE);
         let t = tree(&ctx, &mut app, Vec::new());
         assert_eq!(rows(&t), ["Ground", "Hero", "Sky"], "every row back");
+    }
+
+    /// #685: View Only the Active Layer keeps the layer it was turned on for while other layers
+    /// are picked; clicked with a layer inside it active, the view moves there; clicked with that
+    /// same layer active, every row is back.
+    #[test]
+    fn view_only_active_layer_stays_on_its_root_until_clicked_again() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Timeline);
+        let outside = app.s.layer;
+        app.run("layer.rename", json!({"layer": outside.0, "name": "Outside"}));
+        let group = LayerId(app.run("layer.new_folder", json!({"name": "Group", "wrap": false})).expect("group")["layer"].as_u64().expect("id"));
+        let one = LayerId(app.run("layer.new", json!({"name": "One"})).expect("one")["layer"].as_u64().expect("id"));
+        let sub = LayerId(app.run("layer.new_folder", json!({"name": "Sub", "wrap": false})).expect("sub")["layer"].as_u64().expect("id"));
+        let two = LayerId(app.run("layer.new", json!({"name": "Two"})).expect("two")["layer"].as_u64().expect("id"));
+        app.run("layer.move", json!({"layer": one.0, "into": group.0}));
+        app.run("layer.move", json!({"layer": sub.0, "into": group.0}));
+        app.run("layer.move", json!({"layer": two.0, "into": sub.0}));
+        let tree = |ctx: &egui::Context, app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("the accessibility tree")
+        };
+        let rows = |t: &egui::accesskit::TreeUpdate| {
+            ["Group", "One", "Sub", "Two", "Outside"].into_iter().filter(|n| t.nodes.iter().any(|(_, x)| x.label().is_some_and(|l| l.starts_with(&format!("{n} · "))))).collect::<Vec<_>>()
+        };
+        tree(&ctx, &mut app);
+        let t = tree(&ctx, &mut app);
+        let toggle = t.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("View only the active layer")).and_then(|n| n.bounds()).expect("the toggle");
+        let at = Pos2::new(((toggle.x0 + toggle.x1) * 0.5) as f32, ((toggle.y0 + toggle.y1) * 0.5) as f32);
+        let press = |app: &mut App, layer: LayerId| {
+            app.run("layer.select", json!({"layer": layer.0}));
+            settle(&ctx, app);
+            click(&ctx, app, at, Modifiers::NONE);
+            rows(&tree(&ctx, app))
+        };
+        assert_eq!(press(&mut app, group), ["Group", "One", "Sub", "Two"], "on for the folder: it and what is inside it");
+        for picked in [one, sub, outside] {
+            app.run("layer.select", json!({"layer": picked.0}));
+            assert_eq!(rows(&tree(&ctx, &mut app)), ["Group", "One", "Sub", "Two"], "picking another layer leaves the view alone");
+        }
+        assert_eq!(press(&mut app, sub), ["Sub", "Two"], "clicked with the inner folder active, the view moves to it");
+        assert_eq!(press(&mut app, two), ["Two"], "and to a layer inside that");
+        assert_eq!(press(&mut app, two), ["Group", "One", "Sub", "Two", "Outside"], "clicked with the same layer active: every row");
+        assert_eq!(app.tl_only_root, None);
     }
 
     /// #653: with View Only the Active Layer on, an active folder keeps the layers inside it
@@ -2789,7 +2832,7 @@ mod tests {
         app.run("layer.move", json!({"layer": sub.0, "into": folder.0}));
         app.run("layer.move", json!({"layer": deep.0, "into": sub.0}));
         app.run("layer.select", json!({"layer": folder.0}));
-        app.tl_only_active = true;
+        app.tl_only_root = Some(folder);
         let tree = |ctx: &egui::Context, app: &mut App| {
             let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), ..Default::default() };
             let mut out = ctx.run_ui(input, |ui| app.frame(ui));
@@ -2813,7 +2856,7 @@ mod tests {
         assert_eq!(rows(&t), ["Props"], "closing the active folder hides its contents");
         app.run("layer.select", json!({"layer": outside.0}));
         let t = tree(&ctx, &mut app);
-        assert_eq!(rows(&t), ["Outside"], "a non-folder active layer shows only its own row");
+        assert_eq!(rows(&t), ["Props"], "picking another layer keeps the folder's view (#685)");
     }
 
     /// #653: with View Only the Active Layer on and a folder active, dragging an unselected child
@@ -2832,7 +2875,7 @@ mod tests {
         app.run("layer.move", json!({"layer": a.0, "into": folder.0}));
         app.run("layer.move", json!({"layer": b.0, "into": folder.0}));
         app.run("layer.select", json!({"layer": folder.0}));
-        app.tl_only_active = true;
+        app.tl_only_root = Some(folder);
         settle(&ctx, &mut app);
 
         let pos_of = |app: &App, id: LayerId| app.s.timeline().layers.iter().position(|l| l.id == id).expect("layer exists");
@@ -2869,7 +2912,8 @@ mod tests {
         assert!(pos_of(&app, bottom) < pos_of(&app, top), "dropped child moved below its sibling");
         assert_eq!(app.s.timeline().layer(top).and_then(|l| l.parent), Some(folder), "moved child stays inside the folder");
         assert_eq!(app.s.timeline().layer(bottom).and_then(|l| l.parent), Some(folder), "sibling stays inside the folder");
-        assert_eq!(shown_ids(&app), vec![top], "after the drag ends, the filter follows the now-active child");
+        let after = shown_ids(&app);
+        assert!(after.len() == 3 && after.contains(&folder) && after.contains(&top) && after.contains(&bottom), "after the drag the folder's view stays (#685): {after:?}");
     }
 
     /// #653: at any reachable layers-column width (down to the narrowest), the View Only the
