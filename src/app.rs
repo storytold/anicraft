@@ -684,6 +684,12 @@ pub struct App {
     #[cfg(not(target_arch = "wasm32"))]
     file_dialog: Option<(&'static str, &'static str, platform::FileAnswer)>,
     pub prefs: prefs::Prefs,
+    /// Remembered corner and size to validate on the first native frame (#862, disconnected monitors).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) main_window_launch_geometry: Option<([f32; 2], [f32; 2])>,
+    pub(crate) main_window_snap: Option<crate::window_state::Snapshot>,
+    /// `ctx.zoom_factor()` before the first `begin_pass` of this batch (#862).
+    pub(crate) main_window_batch_measurement_zoom: f32,
     pub show_prefs: bool,
     /// This copy as an AppImage, and its applications menu entry (ADR 0094); `None` elsewhere.
     pub desktop: Option<crate::desktop_ui::Desktop>,
@@ -875,6 +881,8 @@ impl App {
         session.aids = prefs.aids;
         // The editor draws as Animate does: merge drawing, until Object Drawing (J) is switched on.
         session.style.object_drawing = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        let main_window_launch_geometry = crate::window_state::launch_geometry_from_prefs(&prefs, shot_mode);
         let mut app = App {
             #[cfg(not(target_arch = "wasm32"))]
             updates: Default::default(),
@@ -1025,7 +1033,11 @@ impl App {
             file_request: None,
             #[cfg(not(target_arch = "wasm32"))]
             file_dialog: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            main_window_launch_geometry,
             prefs,
+            main_window_snap: None,
+            main_window_batch_measurement_zoom: 1.0,
             show_prefs: false,
             desktop: None,
             prefs_to_about: false,
@@ -5181,6 +5193,7 @@ impl eframe::App for App {
     /// Screenshots only: a click where `shot_click` says, pressed and released over two frames
     /// before they begin, as a person's would be, then a scroll to the end of what it opened.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::window_state::on_raw_input_batch(self, ctx);
         let Some(at) = self.shot_click.get() else { return };
         // Press, release, then scroll what opened to its end (a menu's last items).
         self.shot_step += 1;
@@ -5206,6 +5219,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // The Test Movie window's place, for next time (ADR 0062).
         crate::test_movie::remember_place(self);
+        crate::window_state::remember_cached(self);
         // And the floating panels' windows (ADR 0075).
         crate::dock_ui::remember(self);
         // Every open document (ADR 0112): unsaved work nobody decided about is kept for the
@@ -5231,6 +5245,19 @@ impl eframe::App for App {
         let _in_frame = crate::gpu_stage::in_frame(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         self.poll_file_dialog();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.main_window_launch_geometry.is_some()
+            && let Some((monitors, scale)) = crate::window_state::monitor_layouts(frame)
+        {
+            crate::window_state::apply_launch_position_fix(self, ui.ctx(), &monitors, scale);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let native = frame.winit_window().map(|w| crate::window_state::NativeChrome { maximized: w.is_maximized() });
+            crate::window_state::remember(self, ui.ctx(), native);
+        }
+        #[cfg(target_arch = "wasm32")]
+        crate::window_state::remember(self, ui.ctx());
         self.frame(ui);
         // A few frames drawn: the window started (#207).
         crate::startup::frame();

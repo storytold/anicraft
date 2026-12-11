@@ -9,6 +9,10 @@ Shortcuts are written the Windows and Linux way. On macOS, use ⌘ (Command) for
 
 ![The AniCraft window with the sample animation open](images/workspace.png)
 
+AniCraft remembers the main window's size, place and whether it was maximized or fullscreen
+between sessions (not during screenshot runs, and on Wayland it remembers size and state but
+not place, because the desktop positions windows).
+
 ## The window layout
 
 AniCraft opens with the **Essentials** workspace: the panels docked as below. You can move
