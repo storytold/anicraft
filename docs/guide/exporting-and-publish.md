@@ -77,6 +77,9 @@ AniCraft doesn't bundle a video encoder.
   environment variable to its location. If ffmpeg can't be found, AniCraft says how to get it.
 * Odd sizes are padded to even ones, which most video formats need.
 * Button sounds stay out of the soundtrack.
+* Video exports write to a temporary file beside the target and move it into place on success, so
+  a failed or cancelled export leaves an existing file in place; if AniCraft is killed mid-export,
+  a leftover `.anicraft-video-…` file can remain in that folder.
 
 ### Sprite sheet
 
