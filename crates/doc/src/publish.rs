@@ -169,6 +169,8 @@ format_settings!(
         scale: f32 = 1.0,
         #[serde(rename = "loop")]
         looping: bool = true,
+        /// The stage colour behind each frame; off: transparent, with hard edges (#536).
+        background: bool = true,
     }
 );
 format_settings!(

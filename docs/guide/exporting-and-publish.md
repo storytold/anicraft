@@ -58,7 +58,9 @@ exported frames of its kind.
 ### Animated images
 
 * **Animated GIF** has exact frame timing and loops by default. Like every GIF, it has only 256
-  colours and hard edges on transparency.
+  colours. It shows the stage colour behind the artwork; turn off **Stage colour as background**
+  in Publish Settings (or pass `background: false`) for a clear stage. A GIF pixel is either
+  clear or opaque, so soft edges are cut at half their strength.
 * **Animated PNG** and **Animated WebP** keep full colour and soft transparency. They are
   transparent by default; turn on **Stage colour as background** if you want the stage colour
   behind. Choose **Loop forever**, or a number of plays. Frames that repeat are stored once and
@@ -151,7 +153,7 @@ work. Your choices are saved in the document, and every change can be undone.
 | Format | Options |
 |---|---|
 | HTML canvas | Page title, Include sounds, Scale to the browser window |
-| Animated GIF | Frames, Scale, Loop |
+| Animated GIF | Frames, Scale, Loop, Stage colour as background |
 | Animated PNG, Animated WebP | Frames, Scale, Playback (Loop forever or a number of plays), Stage colour as background |
 | Video | Frames, Scale, Include sound |
 | Lottie | Frames, Stage colour as background |

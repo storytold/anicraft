@@ -526,3 +526,249 @@ fn png_frames_export_transparent_when_asked() {
     assert_eq!(alphas(&std::fs::read(&path).unwrap()).0, 255);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// One frame decoded from a GIF's image data, with its colour table, transparent index and disposal.
+struct GifFrame {
+    left: u16,
+    top: u16,
+    width: u16,
+    height: u16,
+    indices: Vec<u8>,
+    palette: Vec<[u8; 3]>,
+    transparent: Option<u8>,
+    disposal: u8,
+}
+
+impl GifFrame {
+    fn index_at(&self, x: u16, y: u16) -> Option<u8> {
+        let rx = x.checked_sub(self.left)?;
+        let ry = y.checked_sub(self.top)?;
+        (rx < self.width && ry < self.height).then(|| self.indices[usize::from(ry) * usize::from(self.width) + usize::from(rx)])
+    }
+}
+
+/// Decodes a GIF stream (header, logical screen, colour tables, GCE, image descriptors and LZW data).
+fn decode_gif(bytes: &[u8]) -> Vec<GifFrame> {
+    assert!(bytes.len() >= 13 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a"), "GIF header");
+    let (screen_w, screen_h) = (u16::from_le_bytes([bytes[6], bytes[7]]), u16::from_le_bytes([bytes[8], bytes[9]]));
+    let read_table = |pos: &mut usize, packed: u8| -> Vec<[u8; 3]> {
+        if packed & 0x80 == 0 {
+            return Vec::new();
+        }
+        let n = 1usize << ((packed & 0x07) + 1);
+        assert!(*pos + n * 3 <= bytes.len(), "truncated GIF colour table");
+        let t = bytes[*pos..*pos + n * 3].as_chunks::<3>().0.to_vec();
+        *pos += n * 3;
+        t
+    };
+    let read_sub_blocks = |pos: &mut usize, keep: bool| -> Vec<u8> {
+        let mut out = Vec::new();
+        while *pos < bytes.len() {
+            let n = usize::from(bytes[*pos]);
+            *pos += 1;
+            if n == 0 {
+                break;
+            }
+            assert!(*pos + n <= bytes.len(), "truncated GIF sub-block");
+            if keep {
+                out.extend_from_slice(&bytes[*pos..*pos + n]);
+            }
+            *pos += n;
+        }
+        out
+    };
+    let mut pos = 13usize;
+    let gct = read_table(&mut pos, bytes[10]);
+    let mut frames = Vec::new();
+    let (mut transparent, mut disposal) = (None, 0u8);
+    while pos < bytes.len() {
+        match bytes[pos] {
+            0x3B => break,
+            0x21 => {
+                assert!(pos + 2 <= bytes.len(), "truncated GIF extension");
+                let label = bytes[pos + 1];
+                pos += 2;
+                if label == 0xF9 {
+                    assert!(pos + 6 <= bytes.len() && bytes[pos] == 4, "truncated GIF GCE");
+                    let packed = bytes[pos + 1];
+                    disposal = (packed >> 2) & 0x07;
+                    transparent = (packed & 0x01 != 0).then_some(bytes[pos + 4]);
+                    pos += 5;
+                }
+                read_sub_blocks(&mut pos, false);
+            }
+            0x2C => {
+                assert!(pos + 10 <= bytes.len(), "truncated GIF image descriptor");
+                let left = u16::from_le_bytes([bytes[pos + 1], bytes[pos + 2]]);
+                let top = u16::from_le_bytes([bytes[pos + 3], bytes[pos + 4]]);
+                let width = u16::from_le_bytes([bytes[pos + 5], bytes[pos + 6]]);
+                let height = u16::from_le_bytes([bytes[pos + 7], bytes[pos + 8]]);
+                let packed = bytes[pos + 9];
+                pos += 10;
+                assert!(u32::from(left) + u32::from(width) <= u32::from(screen_w) && u32::from(top) + u32::from(height) <= u32::from(screen_h), "frame inside screen");
+                let lct = read_table(&mut pos, packed);
+                let palette = if lct.is_empty() { gct.clone() } else { lct };
+                assert!(pos < bytes.len(), "missing GIF LZW min code size");
+                let min_code_size = bytes[pos];
+                pos += 1;
+                let data = read_sub_blocks(&mut pos, true);
+                let expected = usize::from(width) * usize::from(height);
+                let mut indices = gif_lzw_decode(&data, min_code_size, expected);
+                assert_eq!(indices.len(), expected, "decoded GIF pixel count");
+                if packed & 0x40 != 0 {
+                    indices = gif_deinterlace(&indices, usize::from(width), usize::from(height));
+                }
+                frames.push(GifFrame { left, top, width, height, indices, palette, transparent, disposal });
+                (transparent, disposal) = (None, 0);
+            }
+            other => panic!("unexpected GIF block 0x{other:02x} at {pos}"),
+        }
+    }
+    frames
+}
+
+fn gif_lzw_decode(data: &[u8], min_code_size: u8, expected: usize) -> Vec<u8> {
+    assert!((2..=8).contains(&min_code_size), "GIF LZW min code size {min_code_size}");
+    let clear = 1u16 << min_code_size;
+    let eoi = clear + 1;
+    let (mut code_size, mut next_code) = (min_code_size + 1, eoi + 1);
+    let (mut prefix, mut suffix) = ([u16::MAX; 4096], [0u8; 4096]);
+    for i in 0..clear {
+        suffix[usize::from(i)] = i as u8;
+    }
+    let (mut out, mut stack) = (Vec::with_capacity(expected), Vec::with_capacity(4096));
+    let (mut bit_buf, mut bit_count, mut byte_pos, mut prev) = (0u32, 0u8, 0usize, None);
+    let max_codes = expected.saturating_mul(2).saturating_add(16);
+    for _ in 0..max_codes {
+        while bit_count < code_size && byte_pos < data.len() {
+            bit_buf |= u32::from(data[byte_pos]) << bit_count;
+            bit_count += 8;
+            byte_pos += 1;
+        }
+        if bit_count < code_size {
+            break;
+        }
+        let code = (bit_buf & ((1u32 << code_size) - 1)) as u16;
+        bit_buf >>= code_size;
+        bit_count -= code_size;
+        if code == clear {
+            (code_size, next_code, prev) = (min_code_size + 1, eoi + 1, None);
+            continue;
+        }
+        if code == eoi {
+            break;
+        }
+        let Some(p) = prev else {
+            assert!(code < clear, "first LZW code {code} >= clear {clear}");
+            if out.len() < expected {
+                out.push(code as u8);
+            }
+            prev = Some(code);
+            continue;
+        };
+        assert!(code <= next_code, "invalid LZW code {code} > {next_code}");
+        let kwkwk = code == next_code;
+        let mut cur = if kwkwk { p } else { code };
+        stack.clear();
+        while cur != u16::MAX && stack.len() < 4096 {
+            stack.push(suffix[usize::from(cur)]);
+            cur = prefix[usize::from(cur)];
+        }
+        let first = *stack.last().expect("non-empty LZW entry");
+        for &b in stack.iter().rev() {
+            if out.len() < expected {
+                out.push(b);
+            }
+        }
+        if kwkwk && out.len() < expected {
+            out.push(first);
+        }
+        if next_code < 4096 {
+            prefix[usize::from(next_code)] = p;
+            suffix[usize::from(next_code)] = first;
+            next_code += 1;
+            if next_code == (1u16 << code_size) && code_size < 12 {
+                code_size += 1;
+            }
+        }
+        prev = Some(code);
+    }
+    out
+}
+
+fn gif_deinterlace(src: &[u8], w: usize, h: usize) -> Vec<u8> {
+    let mut out = vec![0u8; src.len()];
+    let mut src_row = 0usize;
+    for (start, step) in [(0, 8), (4, 8), (2, 4), (1, 2)] {
+        let mut y = start;
+        while y < h {
+            out[y * w..(y + 1) * w].copy_from_slice(&src[src_row * w..(src_row + 1) * w]);
+            src_row += 1;
+            y += step;
+        }
+    }
+    out
+}
+
+/// #536: an animated GIF keeps the stage colour by default; with `background: false` every
+/// frame names a clear colour for the empty stage and is cleared before the next one is drawn,
+/// so the ball that jumped is not left behind where it was.
+#[test]
+fn animated_gif_exports_transparent_when_asked() {
+    let dir = tmp("gif-alpha");
+    let mut s = holds();
+    let rgb_of = |c: anicraft_doc::Rgba| -> [u8; 3] {
+        let c = c.sanitized();
+        [(c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8]
+    };
+    let close = |a: [u8; 3], b: [u8; 3]| (0..3).all(|i| a[i].abs_diff(b[i]) <= 16);
+    let (ball_rgb, stage_rgb) = (rgb_of(s.style.fill), rgb_of(s.doc.stage.background));
+    let (sw, sh) = (u16::try_from(s.doc.stage.width).unwrap(), u16::try_from(s.doc.stage.height).unwrap());
+
+    let path = dir.join("clear.gif");
+    run(&mut s, "file.export_gif", json!({"path": path.display().to_string(), "background": false}));
+    let clear = decode_gif(&std::fs::read(&path).unwrap());
+    assert_eq!(clear.len(), 16);
+    for (k, f) in clear.iter().enumerate() {
+        let clear_idx = f.transparent.unwrap_or_else(|| panic!("frame {k}: missing transparent index"));
+        assert_eq!(f.disposal, 2, "frame {k}: each frame goes back to the clear stage before the next");
+        // Stage corners well outside the ball decode to the transparent index.
+        assert_eq!(f.index_at(0, 0), Some(clear_idx), "frame {k}: top-left corner is transparent");
+        assert_eq!(f.index_at(sw - 1, sh - 1), Some(clear_idx), "frame {k}: bottom-right corner is transparent");
+        // The ball's centre ((70, 70) for frames 0..10, (270, 100) for 10..16) is opaque and the ball's colour.
+        let (cx, cy) = if k < 10 { (70, 70) } else { (270, 100) };
+        let idx = f.index_at(cx, cy).unwrap_or_else(|| panic!("frame {k}: ball centre outside frame"));
+        assert_ne!(idx, clear_idx, "frame {k}: ball centre is opaque");
+        let got = f.palette[usize::from(idx)];
+        assert!(close(got, ball_rgb), "frame {k}: ball centre colour {got:?} does not match {ball_rgb:?}");
+        // After the ball moved, its previous centre is transparent (no trail with restore-to-background disposal).
+        if k >= 10 {
+            assert_eq!(f.index_at(70, 70), Some(clear_idx), "frame {k}: previous ball centre is transparent");
+        }
+    }
+
+    // Left out, it is the stage colour, as before: nothing clear, each frame drawn over the last,
+    // and decoding the same corners yields the stage colour (proving the decoder too).
+    let path = dir.join("stage.gif");
+    run(&mut s, "file.export_gif", json!({"path": path.display().to_string()}));
+    let stage = decode_gif(&std::fs::read(&path).unwrap());
+    assert_eq!(stage.len(), 16);
+    for (k, f) in stage.iter().enumerate() {
+        assert_eq!((f.transparent, f.disposal), (None, 1), "frame {k}: opaque frame kept");
+        for (x, y) in [(0, 0), (sw - 1, sh - 1)] {
+            let idx = f.index_at(x, y).unwrap_or_else(|| panic!("frame {k}: corner ({x},{y}) outside frame"));
+            let got = f.palette[usize::from(idx)];
+            assert!(close(got, stage_rgb), "frame {k}: corner ({x},{y}) colour {got:?} does not match stage {stage_rgb:?}");
+        }
+        let (cx, cy) = if k < 10 { (70, 70) } else { (270, 100) };
+        let idx = f.index_at(cx, cy).unwrap_or_else(|| panic!("frame {k}: ball centre outside frame"));
+        let got = f.palette[usize::from(idx)];
+        assert!(close(got, ball_rgb), "frame {k}: ball centre colour {got:?} does not match {ball_rgb:?}");
+        if k >= 10 {
+            let idx = f.index_at(70, 70).unwrap_or_else(|| panic!("frame {k}: previous centre outside frame"));
+            let got = f.palette[usize::from(idx)];
+            assert!(close(got, stage_rgb), "frame {k}: previous ball centre {got:?} does not match stage {stage_rgb:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
