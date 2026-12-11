@@ -162,13 +162,16 @@ pub struct Tabs {
     reveal: bool,
     /// Where each tab was drawn last frame (tests and screenshots).
     pub rects: Vec<(u64, Rect)>,
+    /// True while reopening the last session's documents at launch, so intermediate opens do not
+    /// overwrite the remembered list before the loop finishes.
+    reopening: bool,
 }
 
 impl Tabs {
     /// One tab: the document the app starts with. `placeholder`: it is the sample or a blank
     /// page rather than a file the user opened.
     pub fn new(placeholder: bool) -> Tabs {
-        Tabs { slots: vec![Slot { id: 1, untitled: 1, placeholder, parked: None }], active: 0, next_id: 2, drag: None, closing: None, scroll: 0.0, reveal: false, rects: Vec::new() }
+        Tabs { slots: vec![Slot { id: 1, untitled: 1, placeholder, parked: None }], active: 0, next_id: 2, drag: None, closing: None, scroll: 0.0, reveal: false, rects: Vec::new(), reopening: false }
     }
 
     pub fn len(&self) -> usize {
@@ -358,8 +361,8 @@ fn arrived(app: &mut App) {
     app.decode_sounds();
 }
 
-/// Shows tab `to`. `false` when it can't be (a dialog of the shown document is open).
-pub fn activate(app: &mut App, to: usize) -> bool {
+/// Shows tab `to` without saving the remembered session (for compound tab operations).
+fn activate_inner(app: &mut App, to: usize) -> bool {
     let from = app.tabs.active;
     if to == from {
         return true;
@@ -390,6 +393,18 @@ pub fn activate(app: &mut App, to: usize) -> bool {
     }
     app.tabs.active = to;
     arrived(app);
+    true
+}
+
+/// Shows tab `to`. `false` when it can't be (a dialog of the shown document is open).
+pub fn activate(app: &mut App, to: usize) -> bool {
+    let from = app.tabs.active;
+    if !activate_inner(app, to) {
+        return false;
+    }
+    if to != from {
+        remember_session(app);
+    }
     true
 }
 
@@ -426,6 +441,19 @@ fn same_file(a: &Path, b: &Path) -> bool {
     matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(x), Ok(y)) if x == y)
 }
 
+/// The tab that already has `path` open (saved at it, or an unsaved import of the same Animate
+/// package).
+fn find_open_path(app: &App, path: &Path) -> Option<usize> {
+    let package = anicraft_engine::import_package(path);
+    (0..app.tabs.len()).find(|i| {
+        session(app, *i).is_some_and(|s| match (&s.path, &s.imported) {
+            (Some(p), _) => same_file(p, path),
+            (None, Some(import)) => !platform::WEB && same_file(&import.package, &package),
+            (None, None) => false,
+        })
+    })
+}
+
 /// The tab that already has the file `id` would open.
 fn already_open(app: &App, id: &str, params: &Value) -> Option<usize> {
     // A restored copy is new work, whatever file it came from.
@@ -448,14 +476,7 @@ fn already_open(app: &App, id: &str, params: &Value) -> Option<usize> {
     // An unsaved import of the same Animate document counts too, whether its XFL folder or the
     // .xfl in it was opened. Not in a browser: an upload is known only by its name there, and
     // two different files may share one.
-    let package = anicraft_engine::import_package(&path);
-    (0..app.tabs.len()).find(|i| {
-        session(app, *i).is_some_and(|s| match (&s.path, &s.imported) {
-            (Some(p), _) => same_file(p, &path),
-            (None, Some(import)) => !platform::WEB && same_file(&import.package, &package),
-            (None, None) => false,
-        })
-    })
+    find_open_path(app, &path)
 }
 
 /// The shown document is the one the app started with, untouched: what is opened takes its
@@ -485,6 +506,7 @@ pub fn open(app: &mut App, id: &str, params: Value) -> Option<Value> {
             slot.placeholder = false;
         }
         arrived(app);
+        remember_session(app);
         return Some(v);
     }
     if app.tabs.len() >= MAX_TABS {
@@ -503,17 +525,22 @@ pub fn open(app: &mut App, id: &str, params: Value) -> Option<Value> {
     let untitled = (1..=MAX_TABS as u32 + 1).find(|n| !taken.contains(n)).unwrap_or(1);
     let parked = Parked { s: Session::new(Document::default()), view: DocView::fresh(app), saver: app.recovery.for_new_document() };
     app.tabs.slots.push(Slot { id: id_new, untitled, placeholder: false, parked: Some(Box::new(parked)) });
-    if !activate(app, app.tabs.len() - 1) {
+    if !activate_inner(app, app.tabs.len() - 1) {
         app.tabs.slots.pop();
         return None;
     }
     match app.perform_here(id, params) {
-        Some(v) => Some(v),
+        Some(v) => {
+            remember_session(app);
+            Some(v)
+        }
         None => {
             // What went wrong stays in the status bar; the tab made for it goes.
             let status = app.status.take();
-            if let Some(from) = from {
-                activate_id(app, from);
+            if let Some(from) = from
+                && let Some(idx) = app.tabs.index_of(from)
+            {
+                activate_inner(app, idx);
             }
             remove_parked(app, id_new);
             app.status = status;
@@ -544,14 +571,16 @@ fn close_now(app: &mut App, id: u64) -> bool {
     let Some(i) = app.tabs.index_of(id) else { return true };
     if i != app.tabs.active {
         remove_parked(app, id);
+        remember_session(app);
         return true;
     }
     if app.tabs.len() > 1 {
         let to = if i + 1 < app.tabs.len() { i + 1 } else { i - 1 };
-        if !activate(app, to) {
+        if !activate_inner(app, to) {
             return false;
         }
         remove_parked(app, id);
+        remember_session(app);
         return true;
     }
     if let Some(why) = busy(app) {
@@ -570,6 +599,7 @@ fn close_now(app: &mut App, id: u64) -> bool {
         slot.placeholder = true;
     }
     arrived(app);
+    remember_session(app);
     if app.prefs.start_screen && app.shot.is_none() {
         crate::start::open(app);
     }
@@ -745,6 +775,130 @@ fn move_tab(app: &mut App, from: usize, to: usize) {
     if let Some(i) = shown.and_then(|id| app.tabs.index_of(id)) {
         app.tabs.active = i;
     }
+    remember_session(app);
+}
+
+/// The open documents that have a saved file path, in tab order, and which one is active
+/// (untitled and unsaved-import tabs are skipped).
+pub fn session_docs(app: &App) -> crate::prefs::SessionDocs {
+    let mut paths = Vec::new();
+    let mut active = None;
+    for i in 0..app.tabs.len() {
+        let Some(path) = session(app, i).and_then(|s| s.path.as_ref()) else { continue };
+        if i == app.tabs.active {
+            active = Some(paths.len());
+        }
+        // A relative path (a save from the built-in path prompt) would resolve against the next
+        // launch's working directory.
+        paths.push(std::path::absolute(path).unwrap_or_else(|_| path.clone()));
+    }
+    crate::prefs::SessionDocs { paths, active }.sanitized()
+}
+
+/// Keeps the open saved documents in the preferences while `reopen_last_session` is on, saving
+/// only when the list or active tab actually changed (never per frame, never in screenshot mode
+/// or a browser, and never mid-reopen). While the preference is off, nothing is recorded, and any
+/// paths still stored from earlier are cleared once. Returns `true` when `prefs.save()` was run.
+pub fn remember_session(app: &mut App) -> bool {
+    if platform::WEB || app.tabs.reopening {
+        return false;
+    }
+    let current = if app.prefs.reopen_last_session { session_docs(app) } else { crate::prefs::SessionDocs::default() };
+    if current == app.prefs.last_session {
+        return false;
+    }
+    let previous = std::mem::replace(&mut app.prefs.last_session, current);
+    if app.shot.is_none() {
+        if let Err(e) = app.prefs.save() {
+            // Not written: the next change (or quitting) tries again instead of seeing it as saved.
+            app.prefs.last_session = previous;
+            app.status_err(tr!("Could not save preferences: {e}", e = e));
+        }
+        return true;
+    }
+    false
+}
+
+/// What reopening the last session's documents at launch did (P-050).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReopenReport {
+    /// How many remembered documents are open now (newly reopened or already open).
+    pub opened: usize,
+    /// Remembered files that could not be opened: `(display_name, reason)`.
+    pub skipped: Vec<(String, String)>,
+}
+
+impl ReopenReport {
+    /// Reports the reopen outcome in the non-blocking status bar.
+    pub fn apply_status(&self, app: &mut App) {
+        if let [(name, reason)] = self.skipped.as_slice() {
+            app.status_err(tr!("Could not reopen {name}: {reason}", name = name, reason = reason));
+        } else if !self.skipped.is_empty() {
+            let names = self.skipped.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>().join(", ");
+            app.status_err(trn!(
+                "Could not reopen {n} document from the last session ({names}).",
+                "Could not reopen {n} documents from the last session ({names}).",
+                self.skipped.len(),
+                names = names
+            ));
+        } else if self.opened > 0 {
+            app.status_ok(trn!("Reopened {n} document from the last session.", "Reopened {n} documents from the last session.", self.opened));
+        }
+    }
+}
+
+/// Reopens the last session's saved documents at launch when the preference is on and this is an
+/// interactive desktop start without a file on the command line, screenshot run or live automation
+/// port. Missing or unreadable files are skipped with a non-blocking notice; paths already open
+/// are not opened twice.
+pub fn reopen_on_launch(app: &mut App, file_given: bool, automation: bool) -> ReopenReport {
+    if platform::WEB || file_given || automation || app.shot.is_some() || !app.prefs.reopen_last_session {
+        return ReopenReport::default();
+    }
+    let remembered = app.prefs.last_session.clone().sanitized();
+    if remembered.paths.is_empty() {
+        return ReopenReport::default();
+    }
+    let mut report = ReopenReport::default();
+    let mut target_id: Option<u64> = None;
+    let prev_reopening = app.tabs.reopening;
+    app.tabs.reopening = true;
+    for (i, path) in remembered.paths.iter().enumerate() {
+        if let Some(existing) = find_open_path(app, path) {
+            report.opened += 1;
+            if remembered.active == Some(i) {
+                target_id = app.tabs.slots.get(existing).map(|s| s.id);
+            }
+            continue;
+        }
+        if !gives_way(app) && app.tabs.len() >= MAX_TABS {
+            break;
+        }
+        if !anicraft_engine::cmds_recent::exists(path) {
+            report.skipped.push((crate::recent::display_name(path), tr!("it is no longer there (moved, renamed or deleted)").to_string()));
+            continue;
+        }
+        let status_before = app.status.take();
+        if open(app, "file.open", json!({"path": path.display().to_string()})).is_some() {
+            report.opened += 1;
+            if remembered.active == Some(i) {
+                target_id = Some(app.tabs.active_id());
+            }
+        } else {
+            let reason = app.status.as_ref().map(|s| s.text.clone()).unwrap_or_else(|| tr!("the file could not be opened").to_string());
+            report.skipped.push((crate::recent::display_name(path), reason));
+            app.status = status_before;
+        }
+    }
+    if let Some(id) = target_id
+        && let Some(idx) = app.tabs.index_of(id)
+    {
+        activate_inner(app, idx);
+    }
+    app.tabs.reopening = prev_reopening;
+    remember_session(app);
+    report.apply_status(app);
+    report
 }
 
 /// What the bar asks for this frame.
