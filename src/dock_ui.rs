@@ -770,7 +770,7 @@ pub(crate) fn tab_row(app: &mut App, ui: &mut egui::Ui, at: Where, tabs: &[Panel
         // Dragged, the tab moves its panel (a drag begins only once the pointer moves, so a
         // click still shows it).
         let r = ui.selectable_label(on, text(Type::Heading, crate::i18n::t(tab.label()))).interact(Sense::drag());
-        if r.drag_started() && app.dock_view.drag.is_none() {
+        if r.drag_started() && app.dock_view.drag.is_none() && !dock_focus_lost(ui.ctx()) {
             app.dock_view.drag = Some(Drag::Panel(*tab));
             let vp = ui.ctx().viewport_id();
             app.dock_view.from_window = (matches!(at, Where::Floating { .. }) && vp != egui::ViewportId::ROOT).then_some(vp);
@@ -1249,17 +1249,36 @@ pub(crate) fn drop_target(view: &DockView, layout: &Layout, what: Drag, at: Pos2
 }
 
 /// While a tab or a floating window is dragged: where it would go, shown over the editor;
-/// dropped, it goes there. Esc cancels.
+/// dropped, it goes there. Escape and loss of focus in the source window cancel it.
 fn drag_and_drop(app: &mut App, ctx: &egui::Context, acts: &mut Vec<Act>) {
-    if let Some(d) = ctx.data_mut(|d| d.remove_temp::<Option<Drag>>(Id::unique("dock_drag_start"))).flatten() {
+    let pending = ctx.data_mut(|d| d.remove_temp::<Option<Drag>>(Id::unique("dock_drag_start"))).flatten();
+    if dock_focus_lost(ctx) {
+        if app.dock_view.from_window.is_none() {
+            if let Some(Drag::Window(id)) = app.dock_view.drag {
+                // Restore the embedded window to its saved position after a title-bar drag.
+                app.dock_view.placed.remove(&id);
+            }
+            if pending.is_some() || app.dock_view.drag.is_some() {
+                ctx.stop_dragging();
+                end_drag(&mut app.dock_view);
+            }
+            return;
+        }
+    } else if let Some(d) = pending {
         app.dock_view.drag = Some(d);
         app.dock_view.from_window = None;
     }
-    let Some(what) = app.dock_view.drag else { return };
-    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+    if app.dock_view.drag.is_some() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         end_drag(&mut app.dock_view);
-        return;
     }
+    // Native drags are handled after the floating viewports have read their input.
+    if app.dock_view.from_window.is_none() {
+        finish_drag(app, ctx, acts);
+    }
+}
+
+pub(crate) fn finish_drag(app: &mut App, ctx: &egui::Context, acts: &mut Vec<Act>) {
+    let Some(what) = app.dock_view.drag else { return };
     let (pos, down) = if app.dock_view.from_window.is_some() {
         // The window it began in sees the pointer (it holds the mouse while the button is down).
         match app.dock_view.remote {
@@ -1307,6 +1326,10 @@ fn drag_and_drop(app: &mut App, ctx: &egui::Context, acts: &mut Vec<Act>) {
     painter.rect_filled(tag, T.rc(), T.accent);
     painter.galley(tag.min + vec2(8.0, 4.0), g, T.on_fill);
     ctx.request_repaint();
+}
+
+pub(crate) fn dock_focus_lost(ctx: &egui::Context) -> bool {
+    ctx.input(|i| !i.focused || i.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(false))))
 }
 
 pub(crate) fn end_drag(view: &mut DockView) {
@@ -1438,7 +1461,13 @@ mod tests {
     }
 
     pub(crate) fn frame(ctx: &egui::Context, app: &mut App, events: Vec<egui::Event>) {
-        ctx.run_ui(input(events), |ui| app.frame(ui)).textures_delta.clear();
+        run_frame(ctx, app, input(events));
+    }
+
+    fn run_frame(ctx: &egui::Context, app: &mut App, input: egui::RawInput) -> egui::FullOutput {
+        let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+        out.textures_delta.clear();
+        out
     }
 
     /// #456: every panel opens and closes from the keyboard, and F4 hides them all and brings
@@ -1506,13 +1535,17 @@ mod tests {
         settle(ctx, app);
     }
 
-    /// Drags from `from` to `to` in a few steps, as a hand would.
-    fn drag(ctx: &egui::Context, app: &mut App, from: egui::Pos2, to: egui::Pos2) {
+    /// Drags from `from` to `to` in a few steps, keeping the mouse button down.
+    fn start_drag(ctx: &egui::Context, app: &mut App, from: egui::Pos2, to: egui::Pos2) {
         frame(ctx, app, pointer(from, None));
         frame(ctx, app, pointer(from, Some(true)));
         for i in 1..=8 {
             frame(ctx, app, pointer(from + (to - from) * (i as f32 / 8.0), None));
         }
+    }
+
+    fn drag(ctx: &egui::Context, app: &mut App, from: egui::Pos2, to: egui::Pos2) {
+        start_drag(ctx, app, from, to);
         frame(ctx, app, pointer(to, Some(false)));
         settle(ctx, app);
     }
@@ -1722,6 +1755,58 @@ mod tests {
         drag(&ctx, &mut app, history, stage.center());
         assert!(app.dock.is_floating(Panel::History));
         assert_eq!(app.dock.floating.first().and_then(|f| f.at).map(|a| [a[0].round(), a[1].round()]), Some([stage.center().x.round(), stage.center().y.round()]));
+    }
+
+    #[test]
+    fn focus_loss_cancels_docking_before_a_drop() {
+        let preview = |output: egui::FullOutput| {
+            output.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Rect(r) if r.fill == theme::dock_drop())
+            })
+        };
+        for (floating, title_bar) in [(false, false), (true, false), (true, true)] {
+            for release_with_focus_loss in [false, true] {
+                let (mut app, ctx) = app();
+                if floating {
+                    app.dock.move_to(Panel::History, Target::Float(Some([420.0, 240.0])));
+                }
+                settle(&ctx, &mut app);
+                let before = app.dock.clone();
+                let (source, what) = if title_bar {
+                    let id = app.dock.floating[0].id;
+                    let area = ctx.memory(|m| m.area_rect(Id::unique(("dock_float", id)))).expect("embedded window");
+                    (area.left_top() + vec2(30.0, 12.0), Drag::Window(id))
+                } else {
+                    let header = app.dock_view.drawn.iter().find(|d| d.first == Panel::History).expect("History header").header;
+                    (header.left_center() + vec2(45.0, 0.0), Drag::Panel(Panel::History))
+                };
+                let target = app.dock_view.drawn.iter().find(|d| d.first == Panel::Library).expect("Library header").header.center();
+
+                start_drag(&ctx, &mut app, source, target);
+                assert_eq!(app.dock_view.drag, Some(what));
+                assert!(matches!(drop_target(&app.dock_view, &app.dock, what, target), (Some(Target::Stack(Panel::Library)), Some(_))));
+                assert!(preview(run_frame(&ctx, &mut app, input(Vec::new()))));
+
+                let mut events = pointer(target, release_with_focus_loss.then_some(false));
+                events.push(egui::Event::WindowFocused(false));
+                let mut lost = input(events);
+                lost.focused = false;
+                lost.viewports.get_mut(&egui::ViewportId::ROOT).expect("root viewport").focused = Some(false);
+                assert!(!preview(run_frame(&ctx, &mut app, lost)));
+                assert_eq!((app.dock_view.drag, app.dock_view.remote, app.dock_view.from_window), (None, None, None));
+                assert_eq!(app.dock, before, "focus loss wins over a drop");
+                if let Drag::Window(id) = what {
+                    let area = ctx.memory(|m| m.area_rect(Id::unique(("dock_float", id)))).expect("embedded window");
+                    assert_eq!(Some([area.left().round(), area.top().round()]), before.floating[0].at, "the window returns to its pre-drag position on focus loss");
+                }
+
+                frame(&ctx, &mut app, vec![egui::Event::WindowFocused(true)]);
+                assert!(app.dock_view.drag.is_none(), "refocusing does not resume the drag");
+                frame(&ctx, &mut app, pointer(target, Some(false)));
+                settle(&ctx, &mut app);
+                assert_eq!(app.dock, before, "releasing after refocusing does not dock");
+            }
+        }
     }
 
     #[test]

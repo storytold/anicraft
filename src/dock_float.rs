@@ -10,7 +10,7 @@
 use crate::a11y;
 use crate::app::App;
 use crate::dock::{Float, Layout, Panel};
-use crate::dock_ui::{Act, Drag, Drawn, MENU_W, Over, Where, apply, end_drag, menu_button, panel_body, region, tab_row};
+use crate::dock_ui::{Act, Drag, Drawn, MENU_W, Over, Where, apply, dock_focus_lost, end_drag, finish_drag, menu_button, panel_body, region, tab_row};
 use crate::theme::T;
 use egui::{Id, Rect, Sense, Role, pos2, vec2};
 
@@ -32,6 +32,9 @@ pub fn floating(app: &mut App, ctx: &egui::Context) {
             inside(app, ctx, f, &layout, &mut acts);
         }
     }
+    if app.dock_view.from_window.is_some() {
+        finish_drag(app, ctx, &mut acts);
+    }
     apply(app, acts);
 }
 
@@ -50,7 +53,7 @@ fn strip(app: &mut App, ui: &mut egui::Ui, f: &Float, layout: &Layout, anchor: b
                 ui.painter().circle_filled(g.center() + vec2(j, i as f32 * 4.5), 1.0, colour);
             }
         }
-        if app.dock_view.drag.is_none() && resp.drag_started() {
+        if app.dock_view.drag.is_none() && resp.drag_started() && !dock_focus_lost(ui.ctx()) {
             app.dock_view.drag = Some(Drag::Window(f.id));
             app.dock_view.from_window = own(ui);
         }
@@ -109,12 +112,25 @@ fn float_body(app: &mut App, ui: &mut egui::Ui, f: &Float, layout: &Layout, anch
 fn inside(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, acts: &mut Vec<Act>) {
     let Some(p) = f.shown() else { return };
     let id = Id::unique(("dock_float", f.id));
+    let title_drag = id.with("__title_click");
+    let lost_focus = dock_focus_lost(ctx);
+    if lost_focus && ctx.is_being_dragged(title_drag) {
+        ctx.stop_dragging();
+    }
     let title = crate::i18n::t(p.label());
     let mut open = true;
     let size = vec2(f.size[0], f.size[1]);
     let mut w = crate::windows::new(ctx, title).id(id).open(&mut open).collapsible(false).resizable(true).default_size(size).min_size([crate::dock::MIN_FLOAT, 120.0]);
     let at = f.at.map_or_else(|| ctx.content_rect().center() - size * 0.5, |a| pos2(a[0], a[1]));
-    w = if app.dock_view.placed.insert(f.id) { w.current_pos(at) } else { w.default_pos(at) };
+    let needs_placement = app.dock_view.placed.insert(f.id);
+    let restoring = needs_placement && lost_focus;
+    if restoring && let Some(mut state) = egui::AreaState::load(ctx, id) {
+        // The title-bar path reapplies the cached pivot after Area::begin reads current_pos.
+        state.set_left_top_pos(at);
+        let layer = egui::LayerId::new(egui::Order::Middle, id);
+        ctx.memory_mut(|mem| mem.areas_mut().set_state(layer, state));
+    }
+    w = if needs_placement { w.current_pos(at) } else { w.default_pos(at) };
     let shown = w.show(ctx, |ui| {
         float_body(app, ui, f, layout, true, acts)
     });
@@ -127,12 +143,12 @@ fn inside(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, acts: 
         }
         let (now_at, now_size) = ([r.left().round(), r.top().round()], [r.width().round(), r.height().round()]);
         let moved = f.at.is_none_or(|a| (a[0] - now_at[0]).abs() > 0.5 || (a[1] - now_at[1]).abs() > 0.5);
-        if (moved || (f.size[0] - now_size[0]).abs() > 1.0 || (f.size[1] - now_size[1]).abs() > 1.0) && !ctx.input(|i| i.pointer.any_down()) {
+        if !restoring && (moved || (f.size[0] - now_size[0]).abs() > 1.0 || (f.size[1] - now_size[1]).abs() > 1.0) && !ctx.input(|i| i.pointer.any_down()) {
             acts.push(Act::Placed(f.id, now_at, now_size));
         }
     }
     // Dragged by its title bar: the drop targets show, and a dock takes it where it is let go.
-    if app.dock_view.drag.is_none() && ctx.is_being_dragged(id.with("__title_click")) {
+    if app.dock_view.drag.is_none() && !lost_focus && ctx.is_being_dragged(title_drag) {
         app.dock_view.drag = Some(Drag::Window(f.id));
         app.dock_view.from_window = None;
     }
@@ -164,8 +180,13 @@ fn own_window(app: &mut App, ctx: &egui::Context, f: &Float, layout: &Layout, ac
         // so it tells the editor where the pointer is (the editor shows the drop targets).
         if app.dock_view.drag.is_some() && app.dock_view.from_window.is_some() && app.dock_view.from_window == own(ui) {
             let (pos, down, esc) = ui.input_mut(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)));
-            if esc {
+            let lost_focus = dock_focus_lost(ui.ctx());
+            if lost_focus || esc {
+                if lost_focus {
+                    ui.ctx().stop_dragging();
+                }
                 end_drag(&mut app.dock_view);
+                ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
             } else if let (Some(pos), Some(i)) = (pos, inner) {
                 let o = app.dock_view.origin();
                 app.dock_view.remote = Some((pos2(i.min.x + pos.x - o.x, i.min.y + pos.y - o.y), down));
