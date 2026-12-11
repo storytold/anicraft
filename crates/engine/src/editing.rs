@@ -334,8 +334,10 @@ impl Session {
         let layer = placed(&mut doc, open.clone(), at, self.frame, ColorEffect::default());
         let mut front = Front { layer: layer.id, timeline: open, frame: self.frame, at, parent: None };
         tl.layers.push(layer);
-        // Around it, dimmed: each timeline below, without the instance opened from it.
-        if view.in_place {
+        // Around it, dimmed: each timeline below, without the instance opened from it. Drawn
+        // whenever the symbol was opened from an instance on the stage, even one rotated or
+        // unevenly scaled, whose artwork opens upright (#810); from the Library it stands alone.
+        if self.editing.iter().all(|l| l.instance.is_some()) {
             for (i, l) in self.editing.iter().enumerate().rev() {
                 let parent = i.checked_sub(1).and_then(|j| self.editing.get(j));
                 let below = edited(&base, self.scene, self.editing.get(..i).unwrap_or_default()).clone();
