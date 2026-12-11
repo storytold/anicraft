@@ -33,6 +33,7 @@ pub fn tool_topic(t: Tool) -> &'static str {
         Tool::Camera => "masks-guides-camera-bones.md#moving-the-camera",
         Tool::Hand => "workspace.md#panning",
         Tool::Zoom => "workspace.md#zooming",
+        Tool::TimeScrub => "workspace.md#scrubbing-time",
     }
 }
 

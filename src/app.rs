@@ -42,6 +42,7 @@ pub enum Tool {
     Camera,
     Hand,
     Zoom,
+    TimeScrub,
 }
 
 /// Paint Bucket gap size: how wide an opening in an outline still counts as closed. In screen
@@ -81,7 +82,7 @@ impl Tool {
         matches!(self, Tool::Rect | Tool::Oval | Tool::RectPrimitive | Tool::OvalPrimitive)
     }
 
-    pub const ALL: [Tool; 27] = [Tool::Select, Tool::Subselect, Tool::Lasso, Tool::Transform, Tool::Warp, Tool::GradientTransform, Tool::Width, Tool::Bone, Tool::Bind, Tool::Pen, Tool::Text, Tool::Pencil, Tool::Brush, Tool::PaintBrush, Tool::Eraser, Tool::Rect, Tool::Oval, Tool::RectPrimitive, Tool::OvalPrimitive, Tool::Star, Tool::Line, Tool::PaintBucket, Tool::InkBottle, Tool::Eyedropper, Tool::Camera, Tool::Hand, Tool::Zoom];
+    pub const ALL: [Tool; 28] = [Tool::Select, Tool::Subselect, Tool::Lasso, Tool::Transform, Tool::Warp, Tool::GradientTransform, Tool::Width, Tool::Bone, Tool::Bind, Tool::Pen, Tool::Text, Tool::Pencil, Tool::Brush, Tool::PaintBrush, Tool::Eraser, Tool::Rect, Tool::Oval, Tool::RectPrimitive, Tool::OvalPrimitive, Tool::Star, Tool::Line, Tool::PaintBucket, Tool::InkBottle, Tool::Eyedropper, Tool::Camera, Tool::Hand, Tool::Zoom, Tool::TimeScrub];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -112,6 +113,7 @@ impl Tool {
             Tool::Camera => tr_noop!("Camera"),
             Tool::Hand => tr_noop!("Hand"),
             Tool::Zoom => tr_noop!("Zoom"),
+            Tool::TimeScrub => tr_noop!("Time Scrub"),
         }
     }
     /// Default shortcut in the command-registry notation; the live key is in `App::keymap`.
@@ -143,6 +145,7 @@ impl Tool {
             Tool::Camera => Some("C"),
             Tool::Hand => Some("H"),
             Tool::Zoom => Some("Z"),
+            Tool::TimeScrub => None,
         }
     }
     /// English (a key): translate where it is drawn with `crate::i18n::t`.
@@ -175,6 +178,7 @@ impl Tool {
             Tool::Camera => tr_noop!("Drag on the stage to pan the camera, drag the round handle to turn it, and use the wheel to zoom (each drag is one undo step). Picking the tool adds a camera if the scene has none."),
             Tool::Hand => tr_noop!("Drag to pan the stage. Space works with any tool."),
             Tool::Zoom => tr_noop!("Click to zoom in, Alt-click to zoom out. Ctrl+wheel zooms anywhere."),
+            Tool::TimeScrub => tr_noop!("Drag left or right on the stage to move the playhead."),
         }
     }
 }
@@ -336,6 +340,9 @@ pub enum Drag {
     /// ruler or off the stage, where letting go deletes it.
     Guide { index: usize, off: bool },
     Pan,
+    /// Time Scrub tool: dragging horizontally across the stage moves the playhead from
+    /// `start_frame`, measured in screen points from `start_x`.
+    TimeScrub { start_x: f32, start_frame: u32 },
 }
 
 /// What a free-transform drag does.
@@ -5355,6 +5362,9 @@ impl App {
             if self.drag == Drag::Lasso {
                 self.drag = Drag::None;
             }
+        }
+        if self.tool != Tool::TimeScrub && matches!(self.drag, Drag::TimeScrub { .. }) {
+            self.drag = Drag::None;
         }
         crate::lasso::upkeep(self);
         pathtools::upkeep(self);
