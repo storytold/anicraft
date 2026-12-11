@@ -30,9 +30,13 @@ use crate::stroke::stroke_outline;
 use anicraft_doc::actions::as3::Decls;
 use anicraft_doc::actions::{Action, FrameRef, Seg, Target};
 use anicraft_doc::player::TimelineRef;
-use anicraft_doc::{ColorTransform, Document, Element, ElementKind, FIELD_GUTTER, FrameScript, Join, Layer, LayerKind, MAX_FIELD_CHARS, MaskMode, Paint, Rgba, SoundFormat, SoundSync, SymbolId, SymbolKind, TextAlign, Timeline, base64_encode, evaluate_shown, guide_walk, instance_start};
+use anicraft_doc::{
+    ColorTransform, Document, Element, ElementKind, FIELD_GUTTER, FrameScript, Join, Layer, LayerKind, MAX_FIELD_CHARS, MaskMode, Paint, Rgba, RunOrigins,
+    SoundFormat, SoundSync, SymbolId, SymbolKind, TextAlign, Timeline, base64_encode, evaluate_shown, guide_walk,
+};
 use anicraft_geom::{Affine, FillRule, Path, PathCmd};
 use serde_json::{Map, Value, json};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 
@@ -680,7 +684,7 @@ impl<'a> Bake<'a> {
     }
 
     /// The items of one element on `layer` at frame `f` (its keyframe starts at `start`).
-    fn element(&mut self, el: &Element, layer: &Layer, f: u32, start: u32, out: &mut Vec<Value>) {
+    fn element(&mut self, el: &Element, layer: &Layer, f: u32, start: u32, run_origins: &RefCell<RunOrigins>, out: &mut Vec<Value>) {
         if !el.transform.is_finite() {
             return;
         }
@@ -713,7 +717,7 @@ impl<'a> Bake<'a> {
             // 0073). (A translucent group's members fade one by one here.)
             ElementKind::Group { .. } => {
                 for m in anicraft_doc::expand_groups(std::slice::from_ref(&Arc::new(el.clone()))).iter() {
-                    self.element(m, layer, f, start, out);
+                    self.element(m, layer, f, start, run_origins, out);
                 }
             }
             ElementKind::Text(t) => match &t.field {
@@ -771,7 +775,7 @@ impl<'a> Bake<'a> {
                     }
                     SymbolKind::MovieClip => {
                         // Where the clip is outside the player (inside a button's hit area).
-                        let af = f.saturating_sub(instance_start(layer, f, el.id, *symbol)) % len.max(1);
+                        let af = f.saturating_sub(run_origins.borrow_mut().instance_start_at(layer, f, el.id, *symbol)) % len.max(1);
                         if af > 0 {
                             o.insert("af".into(), json!(af));
                         }
@@ -827,6 +831,7 @@ impl<'a> Bake<'a> {
         let mut runs: Vec<(usize, u32)> = Vec::new();
         let mut scripts = Map::new();
         let mut sounds = Map::new();
+        let mut run_origin_cache: HashMap<*const Layer, RefCell<RunOrigins>> = HashMap::new();
         for f in 0..n {
             let camera = if scene { tl.camera_at(f, &stage) } else { None };
             // Each layer's space this frame (ADR 0113): layers that follow a parent layer.
@@ -888,10 +893,11 @@ impl<'a> Bake<'a> {
                 let walk = layer.parent.and_then(|p| tl.layer(p)).filter(|g| g.kind == LayerKind::Guide).and_then(|g| guide_walk(g, f));
                 let mut items = Vec::new();
                 let mut any = false;
+                let run_origins = run_origin_cache.entry(Arc::as_ptr(layer)).or_insert_with(|| RefCell::new(RunOrigins::new()));
                 if let Some((start, els)) = evaluate_shown(layer, f, walk.as_ref(), self.doc.stage.fps) {
                     any = !els.is_empty();
                     for el in els.iter() {
-                        self.element(el, layer, f, start, &mut items);
+                        self.element(el, layer, f, start, run_origins, &mut items);
                     }
                 }
                 // (A layer drawn as a group stays when it has elements, drawing or not: it is

@@ -1,5 +1,34 @@
 use super::*;
 use crate::{ColorEffect, Easing, Keyframe, Symbol, SymbolId, SymbolKind, Tween, TweenKind};
+use std::cell::Cell;
+
+thread_local! {
+    static RUN_ORIGIN_KEYFRAME_STEPS: Cell<u32> = const { Cell::new(0) };
+}
+
+pub(crate) fn note_run_origin_keyframe() {
+    RUN_ORIGIN_KEYFRAME_STEPS.with(|c| c.set(c.get().saturating_add(1)));
+}
+
+pub(crate) fn take_run_origin_keyframe_steps() -> u32 {
+    RUN_ORIGIN_KEYFRAME_STEPS.with(|c| {
+        let n = c.get();
+        c.set(0);
+        n
+    })
+}
+
+fn movie_clip_symbol(sym: SymbolId) -> ElementKind {
+    ElementKind::Symbol {
+        symbol: sym,
+        loop_mode: Default::default(),
+        first_frame: 0,
+        blend: Default::default(),
+        filters: Vec::new(),
+        events: Vec::new(),
+        pivot: None,
+    }
+}
 
 fn shape_el(id: u64, x: f32) -> Element {
     Element {
@@ -1164,4 +1193,347 @@ fn shapes_of_one_merged_drawing_join_the_one_before() {
     d.timeline_mut(0).layers.push(Arc::new(bottom));
     let joins: Vec<(u64, bool)> = evaluate(&d, 0).items.iter().map(|i| (i.element.0, i.joins)).collect();
     assert_eq!(joins, [(6, false), (7, true), (1, false), (2, true), (3, false), (4, false), (5, true)]);
+}
+
+fn movie_clip_instance_layer(keys: usize) -> Layer {
+    let sym = SymbolId(40);
+    let mut layer = Layer::new(LayerId(1), "clips");
+    layer.keyframes.clear();
+    for i in 0..keys {
+        let start = u32::try_from(i).unwrap();
+        let mut k = Keyframe::new(start, 1);
+        k.elements.push(Arc::new(Element {
+            id: ElementId(10),
+            name: String::new(),
+            transform: Affine::IDENTITY,
+            color: ColorEffect::default(),
+            kind: movie_clip_symbol(sym),
+        }));
+        layer.keyframes.push(Arc::new(k));
+    }
+    layer
+}
+
+#[test]
+fn run_origins_match_the_backward_walk() {
+    use std::cell::Cell;
+
+    let layer = movie_clip_instance_layer(40);
+    let origins = RunOrigins::build(&layer);
+    let sym = SymbolId(40);
+    for frame in [0u32, 7, 15, 39] {
+        let steps = Cell::new(0);
+        let walk = crate::eval::instance_start_oracle(&layer, frame, ElementId(10), sym, &steps);
+        let cached = origins.instance_start(&layer, frame, ElementId(10), sym);
+        assert_eq!(cached, walk, "frame {frame}");
+    }
+    let mut gap = movie_clip_instance_layer(5);
+    gap.keyframes.push(Arc::new({
+        let mut k = Keyframe::new(20, 3);
+        k.elements.push(gap.keyframes[0].elements[0].clone());
+        k
+    }));
+    gap.keyframes.push(Arc::new({
+        let mut k = Keyframe::new(30, 1);
+        k.elements.push(Arc::new(Element {
+            id: ElementId(11),
+            name: String::new(),
+            transform: Affine::IDENTITY,
+            color: ColorEffect::default(),
+            kind: movie_clip_symbol(sym),
+        }));
+        k
+    }));
+    let gap_origins = RunOrigins::build(&gap);
+    for (id, frame, want) in [(ElementId(10), 22u32, 20), (ElementId(10), 4, 0), (ElementId(11), 30, 30)] {
+        let steps = Cell::new(0);
+        assert_eq!(gap_origins.instance_start(&gap, frame, id, sym), crate::eval::instance_start_oracle(&gap, frame, id, sym, &steps));
+        assert_eq!(gap_origins.instance_start(&gap, frame, id, sym), want);
+    }
+    let group_fixtures: Vec<(Layer, u32, u32)> = vec![
+        (run_origin_span_group_layer(), 7, 0),
+        (grouped_movie_clip_layer(), 7, 7),
+        (run_origin_group_then_direct_layer(), 7, 7),
+    ];
+    for (layer, frame, want) in group_fixtures {
+        let built = RunOrigins::build(&layer);
+        let steps = Cell::new(0);
+        let walk = crate::eval::instance_start_oracle(&layer, frame, ElementId(10), sym, &steps);
+        assert_eq!(walk, want, "main oracle at frame {frame}");
+        assert_eq!(built.instance_start(&layer, frame, ElementId(10), sym), walk);
+        let mut lazy = RunOrigins::new();
+        assert_eq!(lazy.instance_start_at(&layer, frame, ElementId(10), sym), walk);
+    }
+}
+
+#[test]
+fn evaluate_without_movie_clips_never_builds_run_origins() {
+    take_run_origin_keyframe_steps();
+    let d = tween_doc(Easing::Linear);
+    let _ = evaluate(&d, 5);
+    assert_eq!(take_run_origin_keyframe_steps(), 0, "shape-only layers must not walk keyframes for run origins");
+}
+
+#[test]
+fn run_origins_build_scales_with_keys_not_lookups() {
+    let keys = 1_000;
+    let layer = movie_clip_instance_layer(keys);
+    let sym = SymbolId(40);
+    let frame = u32::try_from(keys - 1).unwrap();
+    let lookups = 200usize;
+    let mut oracle_steps = 0u32;
+    for _ in 0..lookups {
+        let steps = Cell::new(0);
+        let _ = crate::eval::instance_start_oracle(&layer, frame, ElementId(10), sym, &steps);
+        oracle_steps = oracle_steps.saturating_add(steps.get());
+    }
+    take_run_origin_keyframe_steps();
+    let cell = std::cell::RefCell::new(RunOrigins::new());
+    for _ in 0..lookups {
+        let _ = cell.borrow_mut().instance_start_at(&layer, frame, ElementId(10), sym);
+    }
+    let built = take_run_origin_keyframe_steps();
+    assert!(built <= keys as u32, "build should touch at most one step per keyframe through {frame}, got {built}");
+    assert!(oracle_steps > built.saturating_mul(lookups as u32) / 2, "oracle {oracle_steps} vs build {built} over {lookups} lookups");
+}
+
+fn instance_in_group(inst: &Element) -> Element {
+    let mut members = Timeline::default();
+    let mut gl = Layer::new(LayerId(2), "inner");
+    gl.keyframes.clear();
+    let mut gk = Keyframe::new(0, 10);
+    gk.elements.push(Arc::new(inst.clone()));
+    gl.keyframes.push(Arc::new(gk));
+    members.layers.push(Arc::new(gl));
+    Element {
+        id: ElementId(20),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::default(),
+        kind: ElementKind::Group { members },
+    }
+}
+
+fn run_origin_span_group_layer() -> Layer {
+    let sym = SymbolId(40);
+    let inst = Element {
+        id: ElementId(10),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::default(),
+        kind: movie_clip_symbol(sym),
+    };
+    let mut layer = movie_clip_instance_layer(5);
+    let mut k = Keyframe::new(5, 5);
+    k.elements.push(Arc::new(instance_in_group(&inst)));
+    layer.keyframes.push(Arc::new(k));
+    layer
+}
+
+fn run_origin_group_then_direct_layer() -> Layer {
+    let sym = SymbolId(40);
+    let inst = Element {
+        id: ElementId(10),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::default(),
+        kind: movie_clip_symbol(sym),
+    };
+    let group = instance_in_group(&inst);
+    let mut layer = Layer::new(LayerId(1), "clips");
+    layer.keyframes.clear();
+    for i in 0..6 {
+        let mut k = Keyframe::new(i, 1);
+        k.elements.push(Arc::new(inst.clone()));
+        layer.keyframes.push(Arc::new(k));
+    }
+    let mut k6 = Keyframe::new(6, 1);
+    k6.elements.push(Arc::new(group));
+    layer.keyframes.push(Arc::new(k6));
+    let mut k7 = Keyframe::new(7, 1);
+    k7.elements.push(Arc::new(inst));
+    layer.keyframes.push(Arc::new(k7));
+    layer
+}
+
+fn movie_clip_instance_on_layer(layer_id: LayerId, first: u32, last: u32) -> Layer {
+    let sym = SymbolId(40);
+    let mut layer = Layer::new(layer_id, "clips");
+    layer.keyframes.clear();
+    for i in first..=last {
+        let mut k = Keyframe::new(i, 1);
+        k.elements.push(Arc::new(Element {
+            id: ElementId(10),
+            name: String::new(),
+            transform: Affine::IDENTITY,
+            color: ColorEffect::default(),
+            kind: movie_clip_symbol(sym),
+        }));
+        layer.keyframes.push(Arc::new(k));
+    }
+    layer
+}
+
+fn grouped_movie_clip_layer() -> Layer {
+    let sym = SymbolId(40);
+    let inst = Element {
+        id: ElementId(10),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::default(),
+        kind: movie_clip_symbol(sym),
+    };
+    let mut layer = movie_clip_instance_layer(5);
+    let group = instance_in_group(&inst);
+    for i in 5..10 {
+        let mut k = Keyframe::new(i, 1);
+        k.elements.push(Arc::new(group.clone()));
+        layer.keyframes.push(Arc::new(k));
+    }
+    layer
+}
+
+fn shared_nested_group_scene_layer(keys: usize) -> Layer {
+    let sym = SymbolId(40);
+    let inst = Element {
+        id: ElementId(10),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::default(),
+        kind: movie_clip_symbol(sym),
+    };
+    let inner_group = Arc::new(instance_in_group(&inst));
+    let mut outer_members = Timeline::default();
+    let mut mid = Layer::new(LayerId(30), "mid");
+    mid.keyframes.clear();
+    let mut mid_kf = Keyframe::new(0, 1);
+    mid_kf.elements.push(inner_group);
+    mid.keyframes.push(Arc::new(mid_kf));
+    outer_members.layers.push(Arc::new(mid));
+    let outer_group = Arc::new(Element {
+        id: ElementId(40),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::default(),
+        kind: ElementKind::Group { members: outer_members },
+    });
+    let mut layer = Layer::new(LayerId(1), "scene");
+    layer.keyframes.clear();
+    for i in 0..keys {
+        let mut k = Keyframe::new(u32::try_from(i).unwrap(), 1);
+        k.elements.push(outer_group.clone());
+        layer.keyframes.push(Arc::new(k));
+    }
+    layer
+}
+
+fn nested_clip_layer_in_doc(doc: &Document) -> &Layer {
+    let scene = doc.timeline(0).layers[0].as_ref();
+    let ElementKind::Group { members: outer } = &scene.keyframes[0].elements[0].kind else { panic!("outer group") };
+    let mid = outer.layers[0].as_ref();
+    let ElementKind::Group { members: inner } = &mid.keyframes[0].elements[0].kind else { panic!("inner group") };
+    inner.layers[0].as_ref()
+}
+
+#[test]
+fn run_origin_layer_index_dedups_shared_group_timelines() {
+    take_run_origin_index_timeline_visits();
+    let mut doc = Document::default();
+    doc.timeline_mut(0).layers = vec![Arc::new(shared_nested_group_scene_layer(10_000))];
+    let clip = nested_clip_layer_in_doc(&doc);
+    let cache = RunOriginCache::new(&doc);
+    assert_eq!(cache.indexed_layer_count(), 3, "scene, mid, and nested clip layers");
+    let visits = take_run_origin_index_timeline_visits();
+    assert!(visits <= 5, "expected only distinct group timelines to be walked, got {visits}");
+    assert!(visits >= 3);
+    take_run_origin_keyframe_steps();
+    let _ = cache.instance_start_at(clip, 0, ElementId(10), SymbolId(40));
+    assert!(take_run_origin_keyframe_steps() > 0);
+    take_run_origin_keyframe_steps();
+    let _ = cache.instance_start_at(clip, 0, ElementId(10), SymbolId(40));
+    assert_eq!(take_run_origin_keyframe_steps(), 0);
+}
+
+#[test]
+fn run_origin_cache_hits_scene_and_symbol_timeline_layers() {
+    let clip_sym = SymbolId(40);
+    let mut doc = Document::default();
+    doc.timeline_mut(0).layers = vec![Arc::new(movie_clip_instance_layer(20))];
+    doc.library.push(Arc::new(Symbol {
+        id: SymbolId(99),
+        name: "inner".into(),
+        kind: SymbolKind::MovieClip,
+        linkage: None,
+        scale_grid: None,
+        scale_grid_kept: None,
+        timeline: Timeline { layers: vec![Arc::new(movie_clip_instance_layer(12))] },
+    }));
+    let sym_layer = doc.library[0].timeline.layers[0].as_ref();
+    let scene_layer = doc.timeline(0).layers[0].as_ref();
+    let cache = RunOriginCache::new(&doc);
+    let eid = ElementId(10);
+    take_run_origin_keyframe_steps();
+    let _ = cache.instance_start_at(scene_layer, 10, eid, clip_sym);
+    assert!(take_run_origin_keyframe_steps() > 0, "scene layer should build a table");
+    take_run_origin_keyframe_steps();
+    let _ = cache.instance_start_at(scene_layer, 10, eid, clip_sym);
+    assert_eq!(take_run_origin_keyframe_steps(), 0, "scene layer should reuse its table");
+    take_run_origin_keyframe_steps();
+    let _ = cache.instance_start_at(sym_layer, 5, eid, clip_sym);
+    assert!(take_run_origin_keyframe_steps() > 0, "symbol timeline layer should build a table");
+    take_run_origin_keyframe_steps();
+    let _ = cache.instance_start_at(sym_layer, 5, eid, clip_sym);
+    assert_eq!(take_run_origin_keyframe_steps(), 0, "symbol timeline layer should reuse its table");
+}
+
+#[test]
+fn run_origin_cache_stack_reuse_does_not_cross_layers() {
+    let sym = SymbolId(40);
+    let eid = ElementId(10);
+    let doc = Document::default();
+    let cache = RunOriginCache::new(&doc);
+    let layer_a = movie_clip_instance_on_layer(LayerId(1), 0, 9);
+    let layer_b = movie_clip_instance_on_layer(LayerId(2), 5, 9);
+    let mut layer = layer_a;
+    assert_eq!(cache.instance_start_at(&layer, 9, eid, sym), 0);
+    layer = layer_b;
+    assert_eq!(cache.instance_start_at(&layer, 7, eid, sym), 5);
+}
+
+#[test]
+fn run_origin_cache_distinguishes_same_layer_id_on_different_layer_values() {
+    let sym = SymbolId(40);
+    let eid = ElementId(10);
+    let lid = LayerId(99);
+    let layer_a = movie_clip_instance_on_layer(lid, 0, 9);
+    let layer_b = movie_clip_instance_on_layer(lid, 5, 9);
+    let doc = Document { scenes: vec![Arc::new(crate::Scene::new("only"))], ..Document::default() };
+    let cache = RunOriginCache::new(&doc);
+    let warm = cache.instance_start_at(&layer_a, 9, eid, sym);
+    assert_eq!(warm, 0);
+    let at_b = cache.instance_start_at(&layer_b, 7, eid, sym);
+    let steps = Cell::new(0);
+    let walk = crate::eval::instance_start_oracle(&layer_b, 7, eid, sym, &steps);
+    assert_eq!(at_b, walk);
+    assert_eq!(at_b, 5);
+}
+
+#[test]
+fn run_origin_cache_extends_across_frames_without_rebuilding_prefix() {
+    let keys = 200;
+    let sym = SymbolId(40);
+    take_run_origin_keyframe_steps();
+    let mut doc = Document::default();
+    doc.timeline_mut(0).layers = vec![Arc::new(movie_clip_instance_layer(keys))];
+    let layer = doc.timeline(0).layers[0].as_ref();
+    let cache = RunOriginCache::new(&doc);
+    let _ = cache.instance_start_at(layer, 50, ElementId(10), sym);
+    let first = take_run_origin_keyframe_steps();
+    let _ = cache.instance_start_at(layer, keys as u32 - 1, ElementId(10), sym);
+    let second = take_run_origin_keyframe_steps();
+    assert_eq!(first, 51);
+    assert_eq!(second, (keys as u32).saturating_sub(first), "second call should extend through frame {}, not rebuild", keys - 1);
+    take_run_origin_keyframe_steps();
+    let _ = cache.instance_start_at(layer, keys as u32 - 1, ElementId(10), sym);
+    assert_eq!(take_run_origin_keyframe_steps(), 0, "table already covered this frame");
 }
