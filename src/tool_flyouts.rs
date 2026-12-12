@@ -103,6 +103,7 @@ fn global_rect(response: &Response) -> Rect {
         .map_or(response.interact_rect, |transform| transform * response.interact_rect)
 }
 
+const GROUP_ANCHOR: &str = "tool-group-anchor";
 const HOLD: f64 = 0.4;
 const PRESS_SLOP: f32 = 8.0;
 
@@ -140,7 +141,13 @@ impl Interaction {
 
     pub fn reserved_shortcuts(&self, ctx: &Context) -> impl Fn(Modifiers, Key) -> bool + use<> {
         let open = self.is_open(ctx);
-        let anchor_focused = open && self.open.is_some_and(|menu| ctx.memory(|m| m.has_focus(menu.id)));
+        // Shortcut dispatch runs before drawing Tools. Look up the focused face from
+        // the last layout in this viewport, even if it has no popup.
+        let (viewport, frame) = (ctx.viewport_id(), ctx.cumulative_frame_nr());
+        let anchor_focused = ctx.memory(|m| m.focused()).is_some_and(|id| {
+            ctx.data(|d| d.get_temp::<(ViewportId, u64)>(id.with(GROUP_ANCHOR)))
+                .is_some_and(|(owner, seen)| owner == viewport && seen >= frame.saturating_sub(1))
+        });
         move |modifiers, key| match key {
             Key::ArrowDown | Key::ArrowUp => open && !modifiers.any(),
             Key::Menu => anchor_focused && !modifiers.any(),
@@ -264,6 +271,11 @@ pub(crate) fn button(app: &mut App, ui: &mut egui::Ui, slot: &Slot, area: Rect, 
     #[cfg(test)]
     ui.ctx().data_mut(|d| d.insert_temp(Id::unique(("test_tool_face", slot.id)), (id, rect)));
     let ctx = ui.ctx().clone();
+    let group_anchor = grouped && r.visible() && r.enabled() && r.interact_rect.is_positive();
+    if group_anchor {
+        let stamp = (ctx.viewport_id(), ctx.cumulative_frame_nr());
+        ctx.data_mut(|d| d.insert_temp(id.with(GROUP_ANCHOR), stamp));
+    }
     let expanded = |app: &App| app.tool_flyout.open.is_some_and(|m| m.id == id && m.viewport == ctx.viewport_id());
     let mark = Rect::from_min_max(rect.right_bottom() - vec2(13.0, 13.0), rect.right_bottom());
     let name = label(app, tool);
@@ -328,7 +340,7 @@ pub(crate) fn button(app: &mut App, ui: &mut egui::Ui, slot: &Slot, area: Rect, 
             }
         }
     }
-    (grouped && r.visible() && r.enabled() && r.interact_rect.is_positive()).then(|| global_rect(&r))
+    group_anchor.then(|| global_rect(&r))
 }
 
 fn group_input(app: &mut App, r: &Response, mark: Rect, open: bool) -> bool {
@@ -521,6 +533,7 @@ mod tests {
         time: f64,
         rect: Rect,
         flow: Option<crate::panels::ToolFlow>,
+        native_shortcuts: bool,
         shapes: Vec<egui::epaint::ClippedShape>,
     }
 
@@ -529,7 +542,7 @@ mod tests {
             let ctx = Context::default();
             ctx.enable_accesskit();
             let app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
-            Self { ctx, app, time: 0.0, rect: Rect::from_min_size(Pos2::ZERO, screen), flow: None, shapes: Vec::new() }
+            Self { ctx, app, time: 0.0, rect: Rect::from_min_size(Pos2::ZERO, screen), flow: None, native_shortcuts: false, shapes: Vec::new() }
         }
 
         fn frame(&mut self, delay: f64, events: Vec<Event>) -> egui::accesskit::TreeUpdate {
@@ -538,6 +551,10 @@ mod tests {
             let mut out = self.ctx.run_ui(raw, |ui| {
                 if let Some(flow) = self.flow {
                     self.app.tool_flyout.prepare(ui.ctx(), false);
+                    if self.native_shortcuts {
+                        let shortcuts = self.app.shortcuts.clone();
+                        crate::dock_float::tools_shortcut(&mut self.app, ui, &shortcuts);
+                    }
                     crate::panels::tools(&mut self.app, ui, flow);
                 } else {
                     self.app.frame(ui);
@@ -718,6 +735,50 @@ mod tests {
             let node = tree.nodes.iter().find(|(id, _)| id.0 == face.value()).unwrap();
             assert_eq!(node.1.label(), Some(label(&h.app, active).as_str()));
             assert_eq!(SLOTS.iter().find(|s| s.id == slot).unwrap().face(&h.app.prefs.tool_faces), remembered);
+        }
+    }
+
+    #[test]
+    fn closed_docked_group_reserves_menu_opening_chords() {
+        check_closed_group_shortcuts(false);
+    }
+
+    #[test]
+    fn closed_native_floating_group_reserves_menu_opening_chords() {
+        check_closed_group_shortcuts(true);
+    }
+
+    fn check_closed_group_shortcuts(native: bool) {
+        for (binding, key, modifiers) in [("Shift+F10", Key::F10, Modifiers::SHIFT), ("Menu", Key::Menu, Modifiers::NONE)] {
+            let mut h = Harness::new(vec2(1390.0, 960.0));
+            if native {
+                h.flow = Some(crate::panels::ToolFlow::Column);
+                h.native_shortcuts = true;
+            }
+            h.app.prefs.shortcuts.insert("tool.brush".into(), vec![binding.into()]);
+            h.app.apply_prefs(&h.ctx);
+            h.frame(0.025, vec![]);
+            let (group, _) = h.face("selection");
+            h.ctx.memory_mut(|m| m.request_focus(group));
+            assert!(!h.app.tool_flyout.is_open(&h.ctx));
+            h.key(key, modifiers);
+            assert_eq!(h.app.tool, Tool::Select, "{binding} should open the focused group");
+            assert!(h.app.tool_flyout.is_open(&h.ctx));
+            assert_eq!(h.ctx.memory(|m| m.focused()), Some(h.row(Tool::Select).0));
+
+            h.key(Key::Escape, Modifiers::NONE);
+            assert!(!h.app.tool_flyout.is_open(&h.ctx));
+            assert_eq!(h.ctx.memory(|m| m.focused()), Some(group));
+
+            h.key(key, modifiers | Modifiers::ALT);
+            assert!(!h.app.tool_flyout.is_open(&h.ctx), "extra modifiers do not open a flyout");
+
+            h.app.choose_tool(Tool::Select);
+            let (singleton, _) = h.face("lasso");
+            h.ctx.memory_mut(|m| m.request_focus(singleton));
+            h.key(key, modifiers);
+            assert_eq!(h.app.tool, Tool::Brush, "{binding} still runs outside grouped focus");
+            assert!(!h.app.tool_flyout.is_open(&h.ctx));
         }
     }
 

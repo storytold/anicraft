@@ -4745,8 +4745,11 @@ impl App {
             crate::tabs::step(self, forward);
         }
         // Moving between panels (Ctrl+F6) works from anywhere, a text field included.
+        let reserved = self.tool_flyout.reserved_shortcuts(ctx);
         let panel_step = ctx.input_mut(|i| {
-            self.shortcuts.iter().filter(|(_, _, id)| matches!(*id, "view.next_panel" | "view.prev_panel")).find_map(|(m, k, id)| i.consume_key(*m, *k).then_some(*id == "view.next_panel"))
+            self.shortcuts.iter()
+                .filter(|(_, _, id)| matches!(*id, "view.next_panel" | "view.prev_panel"))
+                .find_map(|(m, k, id)| crate::tool_flyouts::consume_shortcut(i, *m, *k, &reserved).then_some(*id == "view.next_panel"))
         });
         if let Some(forward) = panel_step {
             self.focus_panel(ctx, forward);
