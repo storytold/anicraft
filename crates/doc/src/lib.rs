@@ -29,6 +29,7 @@ pub mod library;
 pub mod motion;
 pub mod path_table;
 pub mod width;
+pub mod stroke_join;
 pub mod stroke_style;
 pub mod player;
 pub mod primitive;
@@ -51,6 +52,7 @@ pub use library::{FolderId, LibraryEntry, LibraryFolder, LibraryItem, LibraryTre
 pub use motion::{KeyRef, MotionTween, OnPath, PROPERTIES, Pin, PinError, Property, PropertyKey, Props, Track, filter_properties, motion_path, own_value};
 pub use sound::{EnvelopePoint, FrameSound, Sound, SoundEffect, SoundFormat, SoundId, SoundSync};
 pub use width::{MAX_WIDTH_FACTOR, MAX_WIDTH_POINTS, ProfilePreset, WidthPoint, WidthProfile};
+pub use stroke_join::{MAX_JOIN_EDGES, StrokeJoin, join_raw_stroke_elements, plan_element_joins, record_display_joins, record_display_joins_with_cap};
 pub use stroke_style::{Cap, Dash, DashKind, Join, StrokeStyle};
 pub use camera::{Camera, DepthKey};
 pub use data::{Binding, BoundProperty, DataColumn, DataId, DataSet, DataTable, Interp};

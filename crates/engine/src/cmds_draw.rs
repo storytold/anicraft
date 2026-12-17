@@ -1096,7 +1096,16 @@ pub(crate) fn convert_to_symbol(s: &mut Session, p: &Value) -> Result<Value> {
 fn selection_list(s: &Session) -> anicraft_doc::DisplayList {
     let sel: HashSet<(LayerId, ElementId)> = s.selection.iter().collect();
     let full = s.display_list();
-    let items: Vec<anicraft_doc::DisplayItem> = full.items.iter().filter(|i| sel.contains(&(i.layer, i.element))).cloned().collect();
+    let mut remap: Vec<Option<usize>> = vec![None; full.items.len()];
+    let mut items: Vec<anicraft_doc::DisplayItem> = Vec::new();
+    for (old, i) in full.items.iter().enumerate() {
+        if sel.contains(&(i.layer, i.element)) {
+            if let Some(slot) = remap.get_mut(old) {
+                *slot = Some(items.len());
+            }
+            items.push(i.clone());
+        }
+    }
     let kept: HashSet<u32> = items.iter().filter_map(|i| i.masks).collect();
     let parents = &full.clip_parents;
     let nearest = |mut c: Option<u32>| {
@@ -1118,7 +1127,21 @@ fn selection_list(s: &Session) -> anicraft_doc::DisplayList {
             i
         })
         .collect();
-    anicraft_doc::DisplayList { items, clip_parents, clip_modes: full.clip_modes.clone(), groups, links: Vec::new(), left_out: full.left_out }
+    // Reuse the scene's recorded stroke joins whose runs are all selected so unselected strokes
+    // that blocked a corner (or sat between two runs) in the scene still keep it capped here.
+    let stroke_joins = full
+        .stroke_joins
+        .iter()
+        .filter_map(|j| {
+            let at = remap.get(j.at).copied().flatten()?;
+            let replaces = j.replaces.iter().map(|&r| remap.get(r).copied().flatten()).collect::<Option<Vec<_>>>()?;
+            let mut remapped = j.clone();
+            remapped.at = at;
+            remapped.replaces = replaces;
+            Some(remapped)
+        })
+        .collect();
+    anicraft_doc::DisplayList { items, clip_parents, clip_modes: full.clip_modes.clone(), groups, links: Vec::new(), left_out: full.left_out, stroke_joins }
 }
 
 /// Convert to Bitmap (#463): the selection, drawn by the CPU renderer on whole pixels of the

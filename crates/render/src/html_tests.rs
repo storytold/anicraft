@@ -282,6 +282,7 @@ fn close(a: f64, b: f32, tol: f64) -> bool {
 /// the same order, with the same paths, placement, paints, colour effects, clips and groups.
 fn same_display_list(js: &mut Js, m: &Movie, doc: &Document, st: &PlayerState, when: &str) {
     let dl = evaluate_player(doc, st);
+    let dl = crate::stroke::with_joins(&dl);
     let ours = js.eval("P.evaluate()");
     let items: Vec<&anicraft_doc::DisplayItem> = dl.items.iter().filter(|i| !i.guide).collect();
     let theirs = ours["items"].as_array().unwrap();
@@ -1508,7 +1509,7 @@ fn filters_and_soft_masks_compose_in_the_page_as_in_the_renderer() {
                 // A mask over the symbol: its artwork drawn as it looks on its own, read as the
                 // page reads it (canvas.js `maskEnd`).
                 let reveal: Option<Vec<f32>> = (!inside).then(|| {
-                    let art = anicraft_doc::DisplayList { left_out: false, links: Vec::new(), items: dl.items.iter().filter(|i| i.masks.is_some()).map(|i| anicraft_doc::DisplayItem { masks: None, clip: None, group: None, ..i.clone() }).collect(), clip_parents: Vec::new(), clip_modes: Vec::new(), groups: Vec::new() };
+                    let art = anicraft_doc::DisplayList { stroke_joins: Vec::new(), left_out: false, links: Vec::new(), items: dl.items.iter().filter(|i| i.masks.is_some()).map(|i| anicraft_doc::DisplayItem { masks: None, clip: None, group: None, ..i.clone() }).collect(), clip_parents: Vec::new(), clip_modes: Vec::new(), groups: Vec::new() };
                     let (mp, _) = crate::render(&art, &crate::View { background: None, ..view }).unwrap();
                     mp.data.iter().map(|p| mode.reveal(*p)).collect()
                 });
@@ -1840,4 +1841,74 @@ fn layers_that_follow_a_parent_layer_come_across() {
     compare(&arm, &vec![(vec![], vec![]); 30]);
     let page = to_html(&arm, &HtmlOptions::default()).unwrap().html;
     assert!(page.contains("\"r\":["), "followers carry their space");
+}
+
+#[test]
+fn raw_two_line_corner_exports_as_one_joined_html_shape() {
+    use anicraft_doc::{Cap, Stroke, StrokeStyle};
+    let line = |id: u64, a: Vec2, b: Vec2, color: Rgba| {
+        let st = Stroke::new(color, 10.0).with_style(StrokeStyle { cap: Cap::Butt, join: Join::Miter, ..Default::default() });
+        Arc::new(Element {
+            id: ElementId(id),
+            name: String::new(),
+            transform: Affine::IDENTITY,
+            color: Default::default(),
+            kind: ElementKind::Shape(Shape { path: Arc::new(Path::line(a, b)), fill: None, stroke: Some(st), fill_rule: FillRule::NonZero, merge: true, warp: None, primitive: None }),
+        })
+    };
+    let mut doc = Document::default();
+    let kf = Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap();
+    kf.elements = vec![line(1, Vec2::new(20.0, 20.0), Vec2::new(100.0, 20.0), Rgba::BLACK), line(2, Vec2::new(100.0, 20.0), Vec2::new(100.0, 100.0), Rgba::BLACK)];
+    let m = movie(&doc, &HtmlOptions::default());
+    let items = m.json["contents"][0]["l"][0]["e"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "two opaque raw lines at a corner bake as one HTML shape: {}", m.json);
+    assert_eq!(items[0]["k"]["j"], json!("miter"));
+    let p_idx = items[0]["p"].as_u64().unwrap() as usize;
+    let path = &m.paths[p_idx];
+    let moves = path.cmds.iter().filter(|c| matches!(c, PathCmd::MoveTo(_))).count();
+    let segs = path.cmds.iter().filter(|c| matches!(c, PathCmd::LineTo(_) | PathCmd::QuadTo(_, _) | PathCmd::CubicTo(_, _, _))).count();
+    assert_eq!((moves, segs), (1, 2), "one continuous 2-segment path");
+    // The JS player produces the same joined display list as the Rust evaluator + with_joins.
+    compare(&doc, &[(vec![], vec![])]);
+
+    // Semi-transparent corner stays separate (2 HTML shapes).
+    let half = Rgba::new(0.0, 0.0, 0.0, 0.5);
+    let mut semi = Document::default();
+    let kf = Arc::make_mut(&mut semi.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap();
+    kf.elements = vec![line(1, Vec2::new(20.0, 20.0), Vec2::new(100.0, 20.0), half), line(2, Vec2::new(100.0, 20.0), Vec2::new(100.0, 100.0), half)];
+    let ms = movie(&semi, &HtmlOptions::default());
+    let semi_items = ms.json["contents"][0]["l"][0]["e"].as_array().unwrap();
+    assert_eq!(semi_items.len(), 2, "semi-transparent corner stays separate in HTML data");
+}
+
+#[test]
+fn a_group_of_raw_lines_on_a_mask_layer_exports_unjoined() {
+    use anicraft_doc::{Cap, LayerKind, Stroke, StrokeStyle};
+    let line = |id: u64, a: Vec2, b: Vec2| {
+        let st = Stroke::new(Rgba::BLACK, 10.0).with_style(StrokeStyle { cap: Cap::Butt, join: Join::Miter, ..Default::default() });
+        Arc::new(Element {
+            id: ElementId(id),
+            name: String::new(),
+            transform: Affine::IDENTITY,
+            color: Default::default(),
+            kind: ElementKind::Shape(Shape { path: Arc::new(Path::line(a, b)), fill: None, stroke: Some(st), fill_rule: FillRule::NonZero, merge: true, warp: None, primitive: None }),
+        })
+    };
+    let group = |kind: LayerKind| {
+        let mut doc = Document::default();
+        let layer = Arc::make_mut(&mut doc.timeline_mut(0).layers[0]);
+        layer.kind = kind;
+        let members = vec![line(1, Vec2::new(20.0, 20.0), Vec2::new(100.0, 20.0)), line(2, Vec2::new(100.0, 20.0), Vec2::new(100.0, 100.0))];
+        layer.keyframe_mut(0).unwrap().elements = vec![Arc::new(Element {
+            id: ElementId(3),
+            name: String::new(),
+            transform: Affine::IDENTITY,
+            color: Default::default(),
+            kind: ElementKind::group(anicraft_doc::LayerId(77), members),
+        })];
+        let m = movie(&doc, &HtmlOptions::default());
+        m.json["contents"][0]["l"][0]["e"].as_array().map_or(0, Vec::len)
+    };
+    assert_eq!(group(LayerKind::Normal), 1, "a group's corner joins on a normal layer");
+    assert_eq!(group(LayerKind::Mask), 2, "mask artwork stays unjoined, as on the stage");
 }

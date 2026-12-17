@@ -583,6 +583,7 @@ pub fn to_lottie_keyed(doc: &Document, name: &str, from: u32, to: u32, backgroun
     for f in from..=to {
         let t = f - from;
         let full = evaluate(doc, f);
+        let full = crate::stroke::with_joins(&full);
         // Variable-width strokes become filled outlines, as the renderer draws them.
         let dl = crate::stroke::outline_variable_strokes(&full);
         // Mask artwork per clip, in stage space.
@@ -1871,6 +1872,48 @@ mod tests {
         }));
         assert_eq!((st["lc"].clone(), st["lj"].clone()), (json!(2), json!(3)));
         assert_eq!((st["d"][0]["v"]["k"].as_f64(), st["d"][1]["v"]["k"].as_f64()), (Some(0.0), Some(10.0)));
+    }
+
+    #[test]
+    fn raw_two_line_corner_exports_as_one_joined_lottie_path() {
+        use anicraft_doc::{Cap, Document, Element, ElementId, ElementKind, Join, Shape, Stroke, StrokeStyle};
+        let line = |id: u64, a: Vec2, b: Vec2, color: Rgba| {
+            let st = Stroke::new(color, 10.0).with_style(StrokeStyle { cap: Cap::Butt, join: Join::Miter, ..Default::default() });
+            std::sync::Arc::new(Element {
+                id: ElementId(id),
+                name: String::new(),
+                transform: Affine::IDENTITY,
+                color: Default::default(),
+                kind: ElementKind::Shape(Shape { path: std::sync::Arc::new(Path::line(a, b)), fill: None, stroke: Some(st), fill_rule: FillRule::NonZero, merge: true, warp: None, primitive: None }),
+            })
+        };
+        let mut doc = Document::default();
+        let kf = std::sync::Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap();
+        kf.elements = vec![line(1, Vec2::new(20.0, 20.0), Vec2::new(100.0, 20.0), Rgba::BLACK), line(2, Vec2::new(100.0, 20.0), Vec2::new(100.0, 100.0), Rgba::BLACK)];
+        let v = parse(&to_lottie(&doc, "corner", 0, 0, false));
+        let layers = v["layers"].as_array().unwrap();
+        assert_eq!(layers.len(), 1, "two opaque raw lines at a corner export as one Lottie layer: {v}");
+        let items = layers[0]["shapes"][0]["it"].as_array().unwrap();
+        let sh = items.iter().find(|i| i["ty"] == "sh").unwrap();
+        let verts = sh["ks"]["k"]["v"].as_array().unwrap();
+        assert_eq!(verts.len(), 3, "joined L-corner has 3 vertices in one path: {sh}");
+        let st = items.iter().find(|i| i["ty"] == "st").unwrap();
+        assert_eq!(st["lj"], json!(1), "miter join carried across");
+
+        // Semi-transparent corner stays unjoined (2 layers).
+        let half = Rgba::new(0.0, 0.0, 0.0, 0.5);
+        let mut semi = Document::default();
+        let kf = std::sync::Arc::make_mut(&mut semi.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap();
+        kf.elements = vec![line(1, Vec2::new(20.0, 20.0), Vec2::new(100.0, 20.0), half), line(2, Vec2::new(100.0, 20.0), Vec2::new(100.0, 100.0), half)];
+        let vs = parse(&to_lottie(&semi, "semi", 0, 0, false));
+        assert_eq!(vs["layers"].as_array().unwrap().len(), 2, "semi-transparent corner stays separate");
+
+        // 3-way junction stays unjoined (3 layers).
+        let mut three = doc.clone();
+        let kf = std::sync::Arc::make_mut(&mut three.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap();
+        kf.elements.push(line(3, Vec2::new(100.0, 20.0), Vec2::new(180.0, 20.0), Rgba::BLACK));
+        let v3 = parse(&to_lottie(&three, "three", 0, 0, false));
+        assert_eq!(v3["layers"].as_array().unwrap().len(), 3, "3-way junction stays separate");
     }
 
     fn tiny_bitmap(id: u64) -> (anicraft_doc::Bitmap, Vec<u8>) {

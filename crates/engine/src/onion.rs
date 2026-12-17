@@ -284,7 +284,30 @@ pub fn multi_frames(tl: &Timeline, playhead: u32, first: u32, last: u32) -> Vec<
 /// Keeps only `layers`' items (and the mask artwork their clips need, which draws nothing).
 fn keep_layers(dl: &mut DisplayList, layers: &[LayerId]) {
     let set: HashSet<LayerId> = layers.iter().copied().collect();
-    dl.items.retain(|i| set.contains(&i.layer) || (i.masks.is_some() && i.group.is_none()));
+    let keep = |i: &anicraft_doc::DisplayItem| set.contains(&i.layer) || (i.masks.is_some() && i.group.is_none());
+    if dl.stroke_joins.is_empty() {
+        dl.items.retain(keep);
+    } else {
+        let mut remap: Vec<Option<usize>> = vec![None; dl.items.len()];
+        let mut kept = Vec::with_capacity(dl.items.len());
+        for (old, item) in std::mem::take(&mut dl.items).into_iter().enumerate() {
+            if keep(&item) {
+                if let Some(slot) = remap.get_mut(old) {
+                    *slot = Some(kept.len());
+                }
+                kept.push(item);
+            }
+        }
+        dl.items = kept;
+        dl.stroke_joins = std::mem::take(&mut dl.stroke_joins)
+            .into_iter()
+            .filter_map(|mut j| {
+                j.at = remap.get(j.at).copied().flatten()?;
+                j.replaces = j.replaces.into_iter().map(|r| remap.get(r).copied().flatten()).collect::<Option<Vec<_>>>()?;
+                Some(j)
+            })
+            .collect();
+    }
     dl.links.clear();
 }
 
@@ -301,8 +324,11 @@ fn interleave(tl: &Timeline, parts: Vec<DisplayList>) -> (DisplayList, Vec<usize
     // Back to front: the bottom layer (the highest index) first; an unknown layer before all.
     let bucket = |l: LayerId| rank.get(&l).map_or(0, |r| n - r);
     let total = parts.iter().map(|p| p.items.len()).sum();
+    let any_joins = parts.iter().any(|p| !p.stroke_joins.is_empty());
     let mut dl = DisplayList::default();
     let mut iters = Vec::with_capacity(parts.len());
+    let mut part_joins = Vec::with_capacity(parts.len());
+    let mut remaps: Vec<Vec<Option<usize>>> = Vec::with_capacity(parts.len());
     for part in parts {
         // Clips and groups renumbered as `DisplayList::append` does.
         let (base, gbase) = (dl.clip_parents.len() as u32, dl.groups.len() as u32);
@@ -313,14 +339,19 @@ fn interleave(tl: &Timeline, parts: Vec<DisplayList>) -> (DisplayList, Vec<usize
             dl.set_clip_mode(base + i as u32, m);
         }
         dl.groups.extend(part.groups.into_iter().map(|g| anicraft_doc::Group { parent: gshift(g.parent), clip: shift(g.clip), ..g }));
+        if any_joins {
+            remaps.push(vec![None; part.items.len()]);
+            part_joins.push(part.stroke_joins);
+        }
         iters.push(
             part.items
                 .into_iter()
-                .map(move |mut i| {
+                .enumerate()
+                .map(move |(old, mut i)| {
                     i.clip = shift(i.clip);
                     i.masks = shift(i.masks);
                     i.group = gshift(i.group);
-                    i
+                    (old, i)
                 })
                 .peekable(),
         );
@@ -330,7 +361,10 @@ fn interleave(tl: &Timeline, parts: Vec<DisplayList>) -> (DisplayList, Vec<usize
     let mut from = Vec::with_capacity(total);
     for b in 0..=n {
         for (k, it) in iters.iter_mut().enumerate() {
-            while let Some(x) = it.next_if(|x| bucket(x.layer) <= b) {
+            while let Some((old, x)) = it.next_if(|(_, x)| bucket(x.layer) <= b) {
+                if let Some(slot) = remaps.get_mut(k).and_then(|r| r.get_mut(old)) {
+                    *slot = Some(items.len());
+                }
                 items.push(x);
                 from.push(k);
             }
@@ -338,12 +372,26 @@ fn interleave(tl: &Timeline, parts: Vec<DisplayList>) -> (DisplayList, Vec<usize
     }
     // (Nothing is left unless a part was out of layer order; keep it rather than drop it.)
     for (k, it) in iters.into_iter().enumerate() {
-        for x in it {
+        for (old, x) in it {
+            if let Some(slot) = remaps.get_mut(k).and_then(|r| r.get_mut(old)) {
+                *slot = Some(items.len());
+            }
             items.push(x);
             from.push(k);
         }
     }
     dl.items = items;
+    if any_joins {
+        for (joins, remap) in part_joins.into_iter().zip(&remaps) {
+            for mut j in joins {
+                let Some(at) = remap.get(j.at).copied().flatten() else { continue };
+                let Some(replaces) = j.replaces.into_iter().map(|r| remap.get(r).copied().flatten()).collect::<Option<Vec<_>>>() else { continue };
+                j.at = at;
+                j.replaces = replaces;
+                dl.stroke_joins.push(j);
+            }
+        }
+    }
     (dl, from)
 }
 
@@ -372,6 +420,7 @@ pub fn compose_timeline(tl: &Timeline, local: u32, skin: Option<&OnionSkin>, eva
         if let Some(past) = e.past {
             let reach = if past { local.saturating_sub(first) } else { last.saturating_sub(local) };
             let (fx, outline) = skin.look(past, e.distance, reach);
+            part.stroke_joins.clear();
             for item in &mut part.items {
                 item.color = item.color.concat(&fx);
                 if outline.is_some() && item.masks.is_none() {
