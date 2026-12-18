@@ -7,9 +7,12 @@
 # Copy this block, replacing your-github-username (every field is optional):
 #
 #   [people.your-github-username]
-#   real_name = "Your Name"        # shown when the viewer picks "Real name"
-#   display_name = "Nickname"      # shown when the viewer picks "Display name"
+#   real_name = "Your Name"        # for the "Real name" choice
+#   display_name = "Nickname"      # for the "Display name" choice
 #   sync_github_name = true        # or: use the name on your public GitHub profile as display name
+#
+# The About window does not offer those choices yet: for now it shows only @username, so names
+# recorded here are not shown in the app.
 #
 # To remove your names, delete your entry (or set fields empty) in a PR. The next
 # contributors.py run, and the next build, drop them.
