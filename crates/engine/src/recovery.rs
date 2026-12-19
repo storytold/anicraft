@@ -10,8 +10,8 @@
 //!   the lock when the process dies, however it dies, so "locked" means "alive" and an
 //!   unlockable-free file means "left behind by a session that didn't close cleanly".
 //!
-//! Writes are atomic: each file goes to `<name>.tmp`, is flushed to disk and renamed over the
-//! old one, so a crash mid-write leaves the previous autosave intact. Recovery files only ever
+//! Writes are atomic: each file goes to a new `<name>.<random>.tmp`, is flushed to disk and renamed
+//! over the old one, so a crash mid-write leaves the previous autosave intact. Recovery files only ever
 //! live in the recovery folder under a validated session id, and [`write`] refuses a target
 //! that is the user's own document, so autosave never writes over the user's file.
 //!
@@ -138,13 +138,14 @@ pub fn document_path(dir: &Path, id: &str) -> PathBuf {
 
 /// Writes `bytes` to `path` atomically: a temp file beside it, flushed to disk, renamed over it.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    // Unguessable and created exclusively, so a planted file or symlink can't redirect the write.
     let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
+    tmp.push(format!(".{}.tmp", crate::vfs::random_suffix()));
     let tmp = PathBuf::from(tmp);
     let result = (|| -> std::io::Result<()> {
         {
             // Closed before the rename (Windows can't rename an open file).
-            let mut f = File::create(&tmp)?;
+            let mut f = OpenOptions::new().write(true).create_new(true).open(&tmp)?;
             f.write_all(bytes)?;
             f.sync_all()?;
         }
@@ -202,9 +203,20 @@ pub fn write(dir: &Path, id: &str, doc: &Document, meta: &RecoveryMeta) -> Resul
 pub fn clear(dir: &Path, id: &str) -> Result<usize> {
     check_id(id)?;
     let mut n = 0;
-    for ext in ["anicraft", "json", "anicraft.tmp", "json.tmp"] {
+    for ext in ["anicraft", "json"] {
         if std::fs::remove_file(file(dir, id, ext)).is_ok() {
             n += 1;
+        }
+    }
+    // Leftover temp files of a write that never finished: `<id>.<ext>[.<random>].tmp`.
+    let prefix = format!("{id}.");
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(&prefix) && name.ends_with(".tmp") && std::fs::remove_file(e.path()).is_ok() {
+                n += 1;
+            }
         }
     }
     Ok(n)
@@ -538,6 +550,26 @@ mod tests {
         d2.stage.width = 77;
         write(&dir, "s1", &d2, &meta).unwrap();
         assert_eq!(load(&dir, "s1").unwrap().0.stage.width, 77);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_atomic_ignores_a_planted_temp_file() {
+        let dir = tmp("planted");
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"precious").unwrap();
+        let planted = dir.join("s1.anicraft.tmp");
+        std::fs::write(&planted, b"planted").unwrap();
+        write_atomic(&dir.join("s1.anicraft"), b"new").unwrap();
+        assert_eq!(std::fs::read(dir.join("s1.anicraft")).unwrap(), b"new");
+        assert_eq!(std::fs::read(&planted).unwrap(), b"planted");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+        // Clearing the session also removes a randomly named temp file a crash left behind.
+        let left = dir.join("s1.anicraft.0123456789abcdef.tmp");
+        std::fs::write(&left, b"half").unwrap();
+        clear(&dir, "s1").unwrap();
+        assert!(!left.exists() && !planted.exists() && victim.exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
