@@ -480,6 +480,7 @@ fn options(app: &mut App, ui: &mut egui::Ui, f: PublishFormat) {
             range_row(app, ui, f, p.gif.range);
             scale_row(app, ui, f, p.gif.scale);
             check(app, ui, f, "loop", p.gif.looping, tr!("Loop"), tr!("Off: it plays once and stops on the last frame"));
+            check(app, ui, f, "background", p.gif.background, tr!("Stage colour as background"), tr!("Off: transparent, with hard edges"));
         }
         PublishFormat::Apng | PublishFormat::Webp => {
             let (range, scale, plays, background) = if f == PublishFormat::Apng { (p.apng.range, p.apng.scale, p.apng.plays, p.apng.background) } else { (p.webp.range, p.webp.scale, p.webp.plays, p.webp.background) };
