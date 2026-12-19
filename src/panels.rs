@@ -3213,7 +3213,9 @@ fn frame_props(app: &mut App, ui: &mut egui::Ui, layer: &anicraft_engine::doc::L
                         row_prose(ui, tr!("Ease"), |ui| {
                             match crate::ease_editor::picker(app, ui, "prop_ease", &t.easing, 150.0, tr!("Easing")) {
                                 Some(crate::ease_editor::Picked::Ease(e)) => {
-                                    app.run("timeline.set_easing", json!({"easing": e}));
+                                    let mut p = crate::timeline::range_params(app).unwrap_or_else(|| json!({}));
+                                    p["easing"] = e;
+                                    app.run("timeline.set_easing", p);
                                 }
                                 Some(crate::ease_editor::Picked::Edit) => crate::ease_editor::open_here(app),
                                 None => {}
@@ -3227,7 +3229,9 @@ fn frame_props(app: &mut App, ui: &mut egui::Ui, layer: &anicraft_engine::doc::L
                             let mut v = s;
                             row(ui, tr!("Strength"), |ui| {
                                 if ui.add(egui::Slider::new(&mut v, -100.0..=100.0).step_by(1.0)).named(tr!("Classic ease strength")).changed() {
-                                    live(app, tr_noop!("Ease"), "timeline.set_easing", json!({"easing": {"classic": v}}));
+                                    let mut p = crate::timeline::range_params(app).unwrap_or_else(|| json!({}));
+                                    p["easing"] = json!({"classic": v});
+                                    live(app, tr_noop!("Ease"), "timeline.set_easing", p);
                                 }
                             });
                         }

@@ -2231,7 +2231,9 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
         Some(tw) => {
             match crate::ease_editor::picker(app, ui, "tl_ease", &tw.easing, 112.0, tr!("Easing")) {
                 Some(crate::ease_editor::Picked::Ease(e)) => {
-                    app.run("timeline.set_easing", json!({"easing": e}));
+                    let mut p = range_params(app).unwrap_or_else(|| json!({}));
+                    p["easing"] = e;
+                    app.run("timeline.set_easing", p);
                 }
                 Some(crate::ease_editor::Picked::Edit) => crate::ease_editor::open_here(app),
                 None => {}
