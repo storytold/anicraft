@@ -31,7 +31,7 @@ without a name. Dynamic and input text fields take an instance name too (see
 
 ## The Actions panel
 
-Open it with **Window › Actions** (**F9**). It floats beside your work and edits live: every
+Open it with **Window › Actions** (**F9**). It floats in a window of its own beside your work (it never docks) and edits live: every
 change is one undo step. Keyframes with actions or a script show a small "a" on the timeline.
 
 It has two tabs: **Frame**, for what a keyframe does, and the instance tab, for what the
