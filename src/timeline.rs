@@ -44,6 +44,12 @@ fn playhead_target(frame: u32, frames: u32) -> u32 {
 }
 
 const FOOTER_H: f32 = 38.0;
+/// The bottom bar's Undo and Redo buttons at its left end: two `TARGET` buttons, their 2 pt gap
+/// and the 6 pt margin on each side.
+const UNDO_W: f32 = 2.0 * TARGET + 2.0 + 12.0;
+/// The narrowest scroll track the bottom bar keeps beside Undo and Redo: the track's 10 pt insets
+/// and room for the `TARGET`-wide thumb to travel its own width.
+const MIN_TRACK_W: f32 = 2.0 * TARGET + 20.0;
 /// The bottom bar's frame zoom and Frame View at its right end: the 56 pt slider, its field, the
 /// menu button and spacing.
 const ZOOM_W: f32 = 168.0;
@@ -1800,22 +1806,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // Icon buttons only (as the timeline header since #256), so they fit the layer column
         // at any size and in any language: New Layer and Delete on the left as in Animate, New
         // Folder, Up and Down on the right. Each is named by its tooltip for screen readers.
-        let footer_button = |ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool| -> bool {
-            let (r, resp) = ui.allocate_exact_size(vec2(TARGET, TARGET), if enabled { Sense::click() } else { Sense::hover() });
-            if enabled && resp.hovered() {
-                ui.painter().rect_filled(r, T.rc(), T.hover);
-            }
-            let colour = if !enabled {
-                T.text_faint
-            } else if resp.hovered() {
-                T.icon_hot
-            } else {
-                T.icon
-            };
-            icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 16.0)), icon, colour);
-            a11y::control(ui, &resp, Role::Button, tip, None);
-            resp.on_hover_text(tip).clicked()
-        };
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(footer.shrink2(vec2(6.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         child.spacing_mut().item_spacing.x = 2.0;
         if footer_button(&mut child, Icon::Plus, tr!("New layer"), true) {
@@ -1842,10 +1832,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let bar = Rect::from_min_max(pos2(grid.left(), body.bottom() - FOOTER_H), body.right_bottom());
     painter.rect_filled(bar, 0.0, T.panel_alt);
     painter.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, T.border));
-    // Frame zoom and Frame View at the bar's right end, as Animate has them; the scroll track
-    // takes the rest.
+    // Undo and Redo at the bar's left end (when the frames column is wide enough for them beside
+    // Frame zoom), Frame zoom and Frame View at its right end; the scroll track takes the rest.
     let zoom_area = Rect::from_min_max(pos2((bar.right() - ZOOM_W).max(bar.left()), bar.top()), bar.right_bottom());
-    let bar = Rect::from_min_max(bar.left_top(), pos2(zoom_area.left(), bar.bottom()));
+    let show_undo = zoom_area.left() - bar.left() >= UNDO_W + MIN_TRACK_W;
+    let bar = if show_undo {
+        let undo_area = Rect::from_min_max(bar.left_top(), pos2(bar.left() + UNDO_W, bar.bottom()));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(undo_area.shrink2(vec2(6.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        child.spacing_mut().item_spacing.x = 2.0;
+        for (id, icon, enabled) in [("edit.undo", Icon::Undo, menus::enabled(app, "edit.undo")), ("edit.redo", Icon::Redo, menus::enabled(app, "edit.redo"))] {
+            let tip = a11y::with_key(&menus::cmd_label(app, id), app.keymap.primary(id));
+            if footer_button(&mut child, icon, &tip, enabled) {
+                app.invoke(id);
+            }
+        }
+        Rect::from_min_max(pos2(undo_area.right(), bar.top()), pos2(zoom_area.left(), bar.bottom()))
+    } else {
+        Rect::from_min_max(bar.left_top(), pos2(zoom_area.left(), bar.bottom()))
+    };
     let track = bar.shrink2(vec2(10.0, (FOOTER_H - 12.0) * 0.5));
     let content = (frames_total + 30).max(visible_cols) as f32;
     let frac = (visible_cols as f32 / content).clamp(0.05, 1.0);
@@ -1877,6 +1881,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if r.on_hover_text(tr!("Frame zoom: frame width (Ctrl+wheel over the frames)")).changed() {
         app.tl_cell_w = (pct / 100.0 * CELL_DEFAULT).clamp(*CELL_RANGE.start(), *CELL_RANGE.end());
     }
+}
+
+/// An icon button in the timeline's bottom bar (layers or frames): `TARGET`-sized, hover fill,
+/// faint when disabled, named by its tooltip for screen readers.
+fn footer_button(ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(TARGET, TARGET), if enabled { Sense::click() } else { Sense::hover() });
+    if enabled && resp.hovered() {
+        ui.painter().rect_filled(r, T.rc(), T.hover);
+    }
+    let colour = if !enabled {
+        T.text_faint
+    } else if resp.hovered() {
+        T.icon_hot
+    } else {
+        T.icon
+    };
+    icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 16.0)), icon, colour);
+    a11y::control(ui, &resp, Role::Button, tip, None);
+    resp.on_hover_text(tip).clicked()
 }
 
 /// The layer colour popup (a click on a layer's colour chip, ADR 0061): the layer colours as
@@ -2933,5 +2956,81 @@ mod tests {
         assert_eq!(app.s.frame, 3);
         click(&ctx, &mut app, pos2(x(12), y), Modifiers::NONE);
         assert_eq!(app.s.frame, 7);
+    }
+
+    /// #369 (P-050): Undo and Redo buttons sit at the left of the timeline's frame footer, named
+    /// for the step they will undo or redo (with their shortcut), disabled on an empty history,
+    /// and a click undoes and redoes the last edit.
+    #[test]
+    fn undo_and_redo_buttons_in_the_timeline_footer_undo_and_redo() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Timeline);
+        let tree = |ctx: &egui::Context, app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("the accessibility tree")
+        };
+        let find_button = |t: &egui::accesskit::TreeUpdate, prefix: &str| {
+            t.nodes
+                .iter()
+                .map(|(_, n)| n)
+                .find(|n| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with(prefix)))
+                .unwrap_or_else(|| panic!("no button starting with {prefix:?}"))
+                .clone()
+        };
+        let centre = |n: &egui::accesskit::Node| {
+            let b = n.bounds().expect("button bounds");
+            Pos2::new(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32)
+        };
+
+        tree(&ctx, &mut app);
+        let t = tree(&ctx, &mut app);
+        let undo_btn = find_button(&t, "Undo");
+        let redo_btn = find_button(&t, "Redo");
+        let undo_key = crate::platform::shortcut_label(app.keymap.primary("edit.undo").expect("undo key"));
+        let redo_key = crate::platform::shortcut_label(app.keymap.primary("edit.redo").expect("redo key"));
+        assert!(undo_btn.label().is_some_and(|l| l.contains(&undo_key)), "undo label: {:?}", undo_btn.label());
+        assert!(redo_btn.label().is_some_and(|l| l.contains(&redo_key)), "redo label: {:?}", redo_btn.label());
+        let (ub, rb) = (undo_btn.bounds().expect("undo bounds"), redo_btn.bounds().expect("redo bounds"));
+        assert!((ub.y0 - rb.y0).abs() < 1.0 && ub.x1 <= rb.x0 + 0.5, "Undo sits left of Redo on one row: {ub:?} {rb:?}");
+        let scroll = t.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("Scroll the timeline")).and_then(|n| n.bounds()).expect("scrollbar");
+        assert!(rb.x1 <= scroll.x0 + 0.5, "Undo and Redo sit left of the frame scrollbar: {rb:?} {scroll:?}");
+
+        // Empty history: both buttons are disabled and clicking them changes nothing.
+        assert!(undo_btn.is_disabled() && redo_btn.is_disabled());
+        let before = app.s.timeline().layers.len();
+        let rev = app.s.revision;
+        click(&ctx, &mut app, centre(&undo_btn), Modifiers::NONE);
+        click(&ctx, &mut app, centre(&redo_btn), Modifiers::NONE);
+        assert_eq!((app.s.timeline().layers.len(), app.s.revision), (before, rev));
+
+        // After an edit: Undo enables with the step's name and clicking it undoes the edit.
+        app.run("layer.new", json!({}));
+        assert!(app.s.timeline().layers.len() > before);
+        let step = app.s.undo_label().expect("undo step label").to_string();
+        let t = tree(&ctx, &mut app);
+        let undo_btn = find_button(&t, "Undo");
+        let redo_btn = find_button(&t, "Redo");
+        assert!(!undo_btn.is_disabled() && redo_btn.is_disabled());
+        assert!(undo_btn.label().is_some_and(|l| l.contains(&step)), "undo names the step: {:?}", undo_btn.label());
+        click(&ctx, &mut app, centre(&undo_btn), Modifiers::NONE);
+        assert_eq!(app.s.timeline().layers.len(), before, "clicking Undo undid the new layer");
+        assert!(!app.s.can_undo() && app.s.can_redo());
+        assert!(app.status.as_ref().is_some_and(|s| !s.error && s.text.starts_with("Undid ")), "status: {:?}", app.status.as_ref().map(|s| &s.text));
+
+        // Redo enables with the step's name and clicking it redoes the edit.
+        let redo_step = app.s.history().redo_label().expect("redo step label").to_string();
+        let t = tree(&ctx, &mut app);
+        let undo_btn = find_button(&t, "Undo");
+        let redo_btn = find_button(&t, "Redo");
+        assert!(undo_btn.is_disabled() && !redo_btn.is_disabled());
+        assert!(redo_btn.label().is_some_and(|l| l.contains(&redo_step)), "redo names the step: {:?}", redo_btn.label());
+        click(&ctx, &mut app, centre(&redo_btn), Modifiers::NONE);
+        assert!(app.s.timeline().layers.len() > before, "clicking Redo restored the new layer");
+        assert!(app.s.can_undo() && !app.s.can_redo());
+        assert!(app.status.as_ref().is_some_and(|s| !s.error && s.text.starts_with("Redid ")), "status: {:?}", app.status.as_ref().map(|s| &s.text));
     }
 }
