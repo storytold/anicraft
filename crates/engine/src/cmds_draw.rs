@@ -813,8 +813,9 @@ fn set_loop(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Create Keyframe (P-026): the change starts at the playhead, and the frames before it
     // keep what they showed. (A command that fails is undone, the new keyframe with it.)
+    let keyframe = opt_bool(p, "keyframe")?.unwrap_or(false);
     let mut made = false;
-    if opt_bool(p, "keyframe")?.unwrap_or(false) {
+    if keyframe {
         let frame = s.frame;
         let layer = s.layer_mut(None)?;
         if layer.keyframe_at(frame).is_some_and(|k| k.start != frame && k.motion.is_none()) {
@@ -822,8 +823,9 @@ fn set_loop(s: &mut Session, p: &Value) -> Result<Value> {
             made = true;
         }
     }
-    let mut n = 0;
-    for e in s.selected_elements_mut()? {
+    let mut seen: HashSet<ElementId> = HashSet::new();
+    let els = if keyframe { s.selected_props_here_mut()? } else { s.selected_props_mut()? };
+    for e in els {
         if let ElementKind::Symbol { loop_mode, first_frame, .. } = &mut e.kind {
             if let Some(m) = mode {
                 *loop_mode = m;
@@ -831,13 +833,13 @@ fn set_loop(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(f) = first {
                 *first_frame = f.min(crate::MAX_FRAME);
             }
-            n += 1;
+            seen.insert(e.id);
         }
     }
-    if n == 0 {
+    if seen.is_empty() {
         return Err(EngineError::State("select a symbol instance first".into()));
     }
-    Ok(json!({"instances": n, "keyframe": made}))
+    Ok(json!({"instances": seen.len(), "keyframe": made}))
 }
 
 /// A symbol's kind, for every instance of it: a graphic keeps step with the timeline it is

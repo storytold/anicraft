@@ -1367,18 +1367,33 @@ impl Session {
 
     /// Selected elements in the editable keyframe (copy-on-write: only these are cloned).
     pub(crate) fn selected_elements_mut(&mut self) -> Result<Vec<&mut Element>> {
+        self.selected_elements_in_mut(KeyEdit::Artwork)
+    }
+
+    /// Selected elements in the editable keyframe for `what` (copy-on-write: only these are
+    /// cloned).
+    pub(crate) fn selected_elements_in_mut(&mut self, what: KeyEdit) -> Result<Vec<&mut Element>> {
         let sel: std::collections::HashSet<ElementId> = self.selection.on(self.layer).into_iter().collect();
         if sel.is_empty() {
             return Err(EngineError::State("nothing is selected".into()));
         }
-        let kf = self.editable_keyframe()?;
+        let kf = self.editable_keyframe_in(what)?;
         Ok(kf.elements_mut_where(|id| sel.contains(&id)))
     }
 
+    /// [`Session::selected_elements_mut`] at the playhead for instance properties (`element.set_loop`
+    /// with `keyframe: true`): unlike [`Session::selected_props_mut`], on an armature layer this
+    /// edits only the current pose keyframe so earlier frames keep what they showed.
+    pub(crate) fn selected_props_here_mut(&mut self) -> Result<Vec<&mut Element>> {
+        let on_armature = self.timeline().layer(self.layer).is_some_and(|l| l.kind == LayerKind::Armature);
+        self.selected_elements_in_mut(if on_armature { KeyEdit::Pose } else { KeyEdit::Artwork })
+    }
+
     /// [`Session::selected_elements_mut`] for the properties an instance keeps however it is
-    /// placed (colour effect, blending, filters). On an armature layer (ADR 0084) the selected
-    /// members are edited in place on every pose of the armature, so the property holds as the
-    /// armature moves and the bones and poses are untouched; elsewhere, as any edit.
+    /// placed (colour effect, blending, filters, looping, swapped symbol). On an armature layer
+    /// (ADR 0084) the selected members are edited in place on every pose of the armature, so the
+    /// property holds as the armature moves and the bones and poses are untouched; elsewhere, as
+    /// any edit.
     pub(crate) fn selected_props_mut(&mut self) -> Result<Vec<&mut Element>> {
         let on_armature = self.timeline().layer(self.layer).is_some_and(|l| l.kind == LayerKind::Armature);
         if !on_armature {

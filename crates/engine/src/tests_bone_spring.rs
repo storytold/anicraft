@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::tests_bone::{ARM, HAND, ROOT, rigged};
-use anicraft_doc::{BoneId, SymbolKind, evaluate};
-use anicraft_geom::Affine;
+use anicraft_doc::{BoneId, LoopMode, Paint, Rgba, Shape, SymbolId, SymbolKind, evaluate};
+use anicraft_geom::{Affine, Path};
 use serde_json::json;
 
 fn run(s: &mut Session, id: &str, p: Value) -> Value {
@@ -187,6 +187,177 @@ fn a_members_colour_effect_filters_and_blend_edit_in_place_on_every_pose() {
     run(&mut s, "element.select", json!({"ids": [ROOT], "layer": lid.0}));
     run(&mut s, "layer.toggle_lock", json!({"layer": lid.0}));
     assert!(s.execute("element.set_alpha", &json!({"alpha": 0.5})).is_err());
+}
+
+#[test]
+fn a_members_looping_and_swapped_symbol_edit_in_place_on_every_pose() {
+    let (mut s, b1, b2) = rigged();
+    run(&mut s, "bone.pose", json!({"bone": b1, "angle": 40, "frame": 10}));
+    let orig = s.doc.library[0].id;
+    let alt = SymbolId(run(&mut s, "library.new_symbol", json!({"name": "HandAlt", "kind": "graphic", "edit": false}))["symbol"].as_u64().unwrap());
+    let lid = s.doc.timeline(0).layers[0].id;
+    let poses_before: Vec<_> = s.doc.timeline(0).layers[0].keyframes.iter().map(|k| k.pose.clone()).collect();
+    let arm_before = s.doc.timeline(0).layers[0].armature.clone();
+    run(&mut s, "element.select", json!({"ids": [ARM], "layer": lid.0}));
+    let steps = s.history_len();
+    let v_loop = run(&mut s, "element.set_loop", json!({"loop": "single_frame", "first_frame": 2}));
+    assert_eq!(v_loop["instances"], 1);
+    let v_swap = run(&mut s, "element.swap_symbol", json!({"symbol": alt.0}));
+    assert_eq!((v_swap["swapped"].clone(), v_swap["symbol"].clone()), (json!(1), json!(alt.0)));
+    assert_eq!(s.history_len(), steps + 2, "one undo step each");
+    let l = s.doc.timeline(0).layers[0].clone();
+    assert_eq!(l.keyframes.len(), 2, "no frame keyed: the member changed on every pose");
+    for k in &l.keyframes {
+        let ElementKind::Symbol { symbol, loop_mode, first_frame, .. } = &k.elements.iter().find(|e| e.id.0 == ARM).unwrap().kind else { panic!() };
+        assert_eq!((*symbol, *loop_mode, *first_frame), (alt, LoopMode::SingleFrame, 2));
+        // Other members stay untouched.
+        let ElementKind::Symbol { symbol: hs, loop_mode: hl, first_frame: hf, .. } = &k.elements.iter().find(|e| e.id.0 == HAND).unwrap().kind else { panic!() };
+        assert_eq!((*hs, *hl, *hf), (orig, LoopMode::Loop, 0));
+    }
+    assert_eq!(l.keyframes.iter().map(|k| k.pose.clone()).collect::<Vec<_>>(), poses_before, "poses stay intact");
+    assert_eq!(l.armature, arm_before, "bone bindings stay intact");
+    // The swapped member still carries the bones through it when posed.
+    let tip = Vec2::new(100.0, 0.0);
+    let before_hand = drawn(&s, 10, HAND).apply(tip);
+    run(&mut s, "bone.pose", json!({"bone": b2, "angle": 30, "frame": 10}));
+    assert!(drawn(&s, 10, HAND).apply(tip).distance(before_hand) > 1.0, "bones through the swapped member still pose");
+    // Undo restores the pose, then the swapped symbol, then the looping on every pose.
+    s.undo().unwrap();
+    s.undo().unwrap();
+    s.undo().unwrap();
+    for k in &s.doc.timeline(0).layers[0].keyframes {
+        let ElementKind::Symbol { symbol, loop_mode, first_frame, .. } = &k.elements.iter().find(|e| e.id.0 == ARM).unwrap().kind else { panic!() };
+        assert_eq!((*symbol, *loop_mode, *first_frame), (orig, LoopMode::Loop, 0));
+    }
+    // A locked armature layer refuses both commands.
+    run(&mut s, "element.select", json!({"ids": [ARM], "layer": lid.0}));
+    run(&mut s, "layer.toggle_lock", json!({"layer": lid.0}));
+    assert!(s.execute("element.set_loop", &json!({"loop": "single_frame", "first_frame": 1})).is_err());
+    assert!(s.execute("element.swap_symbol", &json!({"symbol": alt.0})).is_err());
+}
+
+/// Gives the shared graphic symbol in `rigged()` 6 distinct frames (frame `i` has width `20 + 10*i`).
+fn six_frame_graphic(s: &mut Session) {
+    let sym = s.doc.library[0].id;
+    let mut layer = anicraft_doc::Layer::new(LayerId(500), "frames");
+    layer.keyframes = (0..6u32)
+        .map(|i| {
+            let mut k = anicraft_doc::Keyframe::new(i, 1);
+            k.elements.push(Arc::new(anicraft_doc::Element {
+                id: ElementId(510 + u64::from(i)),
+                name: String::new(),
+                transform: Affine::IDENTITY,
+                color: anicraft_doc::ColorEffect::default(),
+                kind: ElementKind::Shape(Shape::filled(Path::rect(0.0, -5.0, 20.0 + i as f32 * 10.0, 10.0), Paint::Solid(Rgba::BLACK))),
+            }));
+            Arc::new(k)
+        })
+        .collect();
+    Arc::make_mut(s.doc.library.iter_mut().find(|x| x.id == sym).unwrap()).timeline = anicraft_doc::Timeline { layers: vec![Arc::new(layer)] };
+}
+
+fn hand_sym_frame(s: &Session, f: u32) -> u32 {
+    let item = evaluate(&s.doc, f).items.into_iter().find(|i| i.element.0 == HAND).unwrap();
+    ((item.path.bounds().width() - 20.0) / 10.0).round() as u32
+}
+
+#[test]
+fn a_graphic_armature_member_evaluates_its_loop_mode_across_poses_and_tweens() {
+    let (mut s, b1, _) = rigged();
+    six_frame_graphic(&mut s);
+    run(&mut s, "bone.pose", json!({"bone": b1, "angle": 40, "frame": 10}));
+    let lid = s.doc.timeline(0).layers[0].id;
+    run(&mut s, "element.select", json!({"ids": [HAND], "layer": lid.0}));
+    let rest_hand = drawn(&s, 0, HAND).translation();
+
+    // Single frame: always shows the chosen frame on pose keyframes and on tweened frames.
+    run(&mut s, "element.set_loop", json!({"loop": "single_frame", "first_frame": 3}));
+    for f in [0, 1, 5, 9, 10, 11, 15] {
+        assert_eq!(hand_sym_frame(&s, f), 3, "single_frame at frame {f}");
+    }
+    assert!(drawn(&s, 5, HAND).translation().distance(rest_hand) > 1.0, "still posed on tweened frame");
+    assert!(drawn(&s, 10, HAND).translation().distance(rest_hand) > 1.0, "still posed on pose keyframe");
+
+    // Play once: advances from first_frame, then holds the last frame across later pose keyframes.
+    run(&mut s, "element.set_loop", json!({"loop": "play_once", "first_frame": 1}));
+    assert_eq!(hand_sym_frame(&s, 0), 1);
+    assert_eq!(hand_sym_frame(&s, 2), 3);
+    assert_eq!(hand_sym_frame(&s, 4), 5);
+    assert_eq!(hand_sym_frame(&s, 5), 5, "holds last frame on tween");
+    assert_eq!(hand_sym_frame(&s, 10), 5, "holds last frame on later pose keyframe without resetting");
+    assert_eq!(hand_sym_frame(&s, 12), 5);
+
+    // Loop: runs continuously across pose keyframes instead of resetting at each pose keyframe.
+    run(&mut s, "element.set_loop", json!({"loop": "loop", "first_frame": 2}));
+    assert_eq!(hand_sym_frame(&s, 0), 2);
+    assert_eq!(hand_sym_frame(&s, 5), 1);
+    assert_eq!(hand_sym_frame(&s, 9), 5);
+    assert_eq!(hand_sym_frame(&s, 10), 0, "continues seamlessly across the pose keyframe");
+    assert_eq!(hand_sym_frame(&s, 11), 1);
+}
+
+#[test]
+fn set_loop_with_keyframe_on_an_armature_keeps_earlier_frames_intact() {
+    let (mut s, b1, _) = rigged();
+    six_frame_graphic(&mut s);
+    let lid = s.doc.timeline(0).layers[0].id;
+    // Member spans frames 0..=5 (and beyond) with default Loop from frame 0.
+    for f in 0..=5u32 {
+        assert_eq!(hand_sym_frame(&s, f), f, "initial frame {f}");
+    }
+
+    // Frame Picker Create Keyframe at frame 3: sets first_frame without changing loop_mode.
+    run(&mut s, "timeline.goto", json!({"frame": 3}));
+    run(&mut s, "element.select", json!({"ids": [HAND], "layer": lid.0}));
+    let r = run(&mut s, "element.set_loop", json!({"first_frame": 4, "keyframe": true}));
+    assert_eq!((r["instances"].clone(), r["keyframe"].clone()), (json!(1), json!(true)));
+    for f in 0..=2u32 {
+        assert_eq!(hand_sym_frame(&s, f), f, "frames before the playhead keep what they showed (frame {f})");
+    }
+    assert_eq!(hand_sym_frame(&s, 3), 4, "frame 3 starts at the new first_frame");
+    assert_eq!(hand_sym_frame(&s, 4), 5, "frame 4 advances from the new keyframe");
+    assert_eq!(hand_sym_frame(&s, 5), 0, "frame 5 loops from the new keyframe");
+
+    // Re-picking at frame 3 (already a keyframe start) with keyframe:true still keeps frames 0-2 intact.
+    let r2 = run(&mut s, "element.set_loop", json!({"loop": "single_frame", "first_frame": 5, "keyframe": true}));
+    assert_eq!((r2["instances"].clone(), r2["keyframe"].clone()), (json!(1), json!(false)));
+    for f in 0..=2u32 {
+        assert_eq!(hand_sym_frame(&s, f), f, "re-edit at keyframe start still preserves frame {f}");
+    }
+    for f in 3..=5u32 {
+        assert_eq!(hand_sym_frame(&s, f), 5, "single_frame holds from frame 3 on (frame {f})");
+    }
+
+    // A later pose keyframe keeps its own looping when an earlier span is keyed with keyframe:true.
+    let (mut s2, b1_2, _) = rigged();
+    six_frame_graphic(&mut s2);
+    let lid2 = s2.doc.timeline(0).layers[0].id;
+    run(&mut s2, "bone.pose", json!({"bone": b1_2, "angle": 40, "frame": 6}));
+    run(&mut s2, "timeline.goto", json!({"frame": 3}));
+    run(&mut s2, "element.select", json!({"ids": [HAND], "layer": lid2.0}));
+    let r3 = run(&mut s2, "element.set_loop", json!({"loop": "single_frame", "first_frame": 4, "keyframe": true}));
+    assert_eq!(r3["keyframe"], true);
+    for f in 0..=2u32 {
+        assert_eq!(hand_sym_frame(&s2, f), f, "before playhead keeps initial looping (frame {f})");
+    }
+    for f in 3..=5u32 {
+        assert_eq!(hand_sym_frame(&s2, f), 4, "keyed span shows new single_frame (frame {f})");
+    }
+    let later = s2.doc.timeline(0).layers[0].keyframes.iter().find(|k| k.start == 6).unwrap();
+    let ElementKind::Symbol { loop_mode, first_frame, .. } = &later.elements.iter().find(|e| e.id.0 == HAND).unwrap().kind else { panic!() };
+    assert_eq!((*loop_mode, *first_frame), (LoopMode::Loop, 0), "later pose keyframe keeps its own looping");
+
+    // A later pose added after the keyed frame inherits the keyed looping and continues seamlessly.
+    run(&mut s, "bone.pose", json!({"bone": b1, "angle": 35, "frame": 6}));
+    assert_eq!(hand_sym_frame(&s, 6), 5, "new pose after frame 3 inherits single_frame 5");
+
+    // A locked armature layer refuses keyframe:true and leaves no keyframe behind.
+    let keys_before = s.doc.timeline(0).layers[0].keyframes.len();
+    run(&mut s, "timeline.goto", json!({"frame": 4}));
+    run(&mut s, "element.select", json!({"ids": [HAND], "layer": lid.0}));
+    run(&mut s, "layer.toggle_lock", json!({"layer": lid.0}));
+    assert!(s.execute("element.set_loop", &json!({"first_frame": 1, "keyframe": true})).is_err());
+    assert_eq!(s.doc.timeline(0).layers[0].keyframes.len(), keys_before, "failed keyframe:true leaves no keyframe");
 }
 
 #[test]

@@ -608,7 +608,10 @@ impl<'a> Layout<'a> {
             // The parent holds a frame: the instance holds the one it shows there.
             let p = st.l0;
             let lf = match sym.kind {
-                SymbolKind::Graphic => u64::from(loop_mode.local_frame(frame32(p.saturating_sub(start)), *first_frame, frame32(len))),
+                SymbolKind::Graphic => {
+                    let s0 = u64::from(crate::graphic_start(layer, frame32(p), k.start, el.id, *symbol));
+                    u64::from(loop_mode.local_frame(frame32(p.saturating_sub(s0)), *first_frame, frame32(len)))
+                }
                 SymbolKind::MovieClip => p.saturating_sub(u64::from(instance_start(layer, frame32(p), el.id, *symbol))) % len,
                 SymbolKind::Button => return,
             };
@@ -621,14 +624,20 @@ impl<'a> Layout<'a> {
         }
         let (g, n) = (st.g0 + (pa - st.l0), pb - pa);
         let enters = pa > st.l0 || st.enters;
+        let g_start = u64::from(crate::graphic_start(layer, frame32(pa), k.start, el.id, *symbol)).min(pa);
+        let g_enters = if layer.kind == LayerKind::Armature { pa == g_start || (pa == st.l0 && st.enters) } else { enters };
         match (sym.kind, loop_mode) {
-            (SymbolKind::Graphic, LoopMode::Loop) => self.looped(tl, g, (first + (pa - start)) % len, n, len, enters, gain, depth),
+            // Advancing on, a looping or still-playing graphic reaches a new frame at a pose keyframe,
+            // so that frame is entered; only a held frame (single frame, a finished play once) is not.
+            (SymbolKind::Graphic, LoopMode::Loop) => self.looped(tl, g, (first + (pa - g_start)) % len, n, len, enters || g_enters, gain, depth),
             (SymbolKind::Graphic, LoopMode::PlayOnce) => {
                 // Plays to its last frame, then holds it.
-                let pos = first.min(len - 1).saturating_add(pa - start);
+                // An armature member carries on across pose keyframes (ADR 0084), so it counts from
+                // where the graphic started; past its end it only holds the last frame, which already played.
+                let pos = first.min(len - 1).saturating_add(pa - g_start);
                 if pos < len {
                     let run = (len - pos).min(n);
-                    self.timeline(tl, child(pos, run, true, enters, g), depth + 1);
+                    self.timeline(tl, child(pos, run, true, enters || g_enters, g), depth + 1);
                     if n > run {
                         self.timeline(tl, child(len - 1, n - run, false, false, g + run), depth + 1);
                     }
@@ -636,7 +645,7 @@ impl<'a> Layout<'a> {
                     self.timeline(tl, child(len - 1, n, false, false, g), depth + 1);
                 }
             }
-            (SymbolKind::Graphic, LoopMode::SingleFrame) => self.timeline(tl, child(first.min(len - 1), n, false, pa == start && enters, g), depth + 1),
+            (SymbolKind::Graphic, LoopMode::SingleFrame) => self.timeline(tl, child(first.min(len - 1), n, false, pa == g_start && (enters || g_enters), g), depth + 1),
             (SymbolKind::MovieClip, _) => {
                 // Carried on across keyframes that hold the same instance: it plays on from where
                 // it appeared, and each frame it reaches is entered (unless this stretch joins

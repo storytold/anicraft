@@ -614,7 +614,10 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // A graphic opens at the frame the instance shows; movie clips and buttons at their first.
     let len = sym.timeline.frame_count();
-    let start = s.timeline().layer(layer).and_then(|l| l.keyframe_at(s.frame)).map_or(s.frame, |k| k.start);
+    let start = s.timeline().layer(layer).map_or(s.frame, |l| {
+        let kf_start = l.keyframe_at(s.frame).map_or(s.frame, |k| k.start);
+        anicraft_doc::graphic_start(l, s.frame, kf_start, id, symbol)
+    });
     let frame = if sym.kind == SymbolKind::Graphic { loop_mode.local_frame(s.frame.saturating_sub(start), first_frame, len) } else { 0 };
     s.enter_level(Opened::Symbol(symbol), Some((layer, id)), below.mul(&el.transform), frame);
     Ok(editing_json(s))
