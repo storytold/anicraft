@@ -324,6 +324,7 @@ fn note_left_out(app: &mut App) {
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    if app.stagger.is_some() { ui.disable(); }
     let array_active = app.s.array_preview_active();
     #[cfg(test)]
     { app.stage_cache.filtered_array.presented = None; }
@@ -902,7 +903,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.drag = Drag::None;
     }
     // A polygon in progress: Enter closes it, Backspace takes a corner back, Esc cancels.
-    crate::lasso::keys(app, ui, shift, multi);
+    if app.stagger.is_none() {
+        crate::lasso::keys(app, ui, shift, multi);
+    }
 
     if resp.drag_stopped() {
         match app.drag {
