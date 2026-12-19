@@ -237,3 +237,152 @@ fn keyframe_stepping_follows_the_active_layer_or_every_layer_and_stops_at_the_en
     assert!(s.execute("timeline.next_keyframe", &json!({"layer": folder})).is_err());
     assert_eq!(go(&mut s, "timeline.next_keyframe", json!({"all_layers": true})), 5);
 }
+
+/// #766: Auto Keyframe toggle for regular layers: moving or editing on a non-keyframe frame inserts
+/// a keyframe first (copying what shows there, like F6), leaves earlier frames unchanged, and undoes
+/// in one step; off by default; playhead moves and selection-only commands never insert keyframes.
+#[test]
+fn auto_keyframe_inserts_keyframe_on_held_frame_and_undoes_in_one_step() {
+    let mut s = Session::default();
+    let layer = layer_with(&mut s, &[(0, 20)]);
+    s.layer = layer;
+    run(&mut s, "draw.rect", json!({"x": 10, "y": 10, "w": 40, "h": 40}));
+    let elem_x = |s: &Session, frame: u32| -> f32 {
+        s.timeline().layer(layer).unwrap().keyframe_at(frame).unwrap().elements[0].transform.translation().x
+    };
+    let x0 = elem_x(&s, 0);
+    assert!(!s.auto_keyframe, "off by default");
+
+    // Toggle off: editing on frame 10 edits frame 0's keyframe in place.
+    run(&mut s, "timeline.goto", json!({"frame": 10}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "element.translate", json!({"dx": 30, "dy": 0}));
+    assert_eq!(spans(&s, layer), vec![(0, 20)], "no keyframe inserted when off");
+    assert!(elem_x(&s, 0) > x0, "frame 0 was edited in place");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(elem_x(&s, 0), x0);
+
+    // Toggle on: editor state (no undo step).
+    let undo_before = s.history_len();
+    assert_eq!(run(&mut s, "timeline.toggle_auto_keyframe", json!({}))["auto_keyframe"], json!(true));
+    assert!(s.auto_keyframe);
+    assert_eq!(s.history_len(), undo_before, "toggling does not add an undo step");
+
+    // Playhead move and selection-only commands create no keyframes.
+    run(&mut s, "timeline.goto", json!({"frame": 5}));
+    run(&mut s, "timeline.goto", json!({"frame": 10}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "edit.deselect", json!({}));
+    run(&mut s, "raw.select_rect", json!({"x0": 0, "y0": 0, "x1": 30, "y1": 30}));
+    assert_eq!(spans(&s, layer), vec![(0, 20)], "navigation and selection never insert keyframes");
+
+    // Move the element at frame 10: frame 10 becomes a keyframe holding the moved element; frame 0
+    // is untouched; one undo restores both.
+    let before = s.doc.clone();
+    run(&mut s, "element.translate", json!({"dx": 50, "dy": 15}));
+    assert_eq!(spans(&s, layer), vec![(0, 10), (10, 10)]);
+    assert_eq!(elem_x(&s, 0), x0, "earlier keyframe stays unchanged");
+    assert!(elem_x(&s, 10) > elem_x(&s, 0), "new keyframe holds the moved element");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc, before, "one undo restores both the keyframe insertion and the edit");
+    assert_eq!(spans(&s, layer), vec![(0, 20)]);
+
+    // Already on a keyframe (frame 0): edits happen in place without creating another keyframe.
+    run(&mut s, "timeline.goto", json!({"frame": 0}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "element.translate", json!({"dx": 10, "dy": 0}));
+    assert_eq!(spans(&s, layer), vec![(0, 20)]);
+    assert!(elem_x(&s, 0) > x0);
+
+    // Explicit `on: false` turns it back off.
+    assert_eq!(run(&mut s, "timeline.toggle_auto_keyframe", json!({"on": false}))["auto_keyframe"], json!(false));
+    assert!(!s.auto_keyframe);
+}
+
+/// #766 edge cases: empty frames past the layer's end follow F6; locked and hidden layers do not
+/// auto-key; motion and classic tweens keep their own auto-keying; erase_all keys a held frame.
+#[test]
+fn auto_keyframe_edge_cases_past_end_locked_hidden_and_tweens() {
+    let mut s = Session::default();
+    run(&mut s, "timeline.toggle_auto_keyframe", json!({"on": true}));
+
+    // Past the layer's last keyframe: follows F6 (extends previous key and copies its artwork).
+    let a = layer_with(&mut s, &[(0, 5)]);
+    s.layer = a;
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 20, "h": 20, "object": true}));
+    run(&mut s, "timeline.goto", json!({"frame": 10}));
+    run(&mut s, "draw.rect", json!({"x": 40, "y": 0, "w": 20, "h": 20, "object": true}));
+    assert_eq!(spans(&s, a), vec![(0, 10), (10, 1)]);
+    assert_eq!(s.timeline().layer(a).unwrap().keyframe_at(0).unwrap().elements.len(), 1);
+    assert_eq!(s.timeline().layer(a).unwrap().keyframe_at(10).unwrap().elements.len(), 2);
+
+    // Locked layer: edit refused, no keyframe inserted.
+    let locked = layer_with(&mut s, &[(0, 15)]);
+    s.layer = locked;
+    run(&mut s, "timeline.goto", json!({"frame": 0}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 20, "h": 20, "object": true}));
+    run(&mut s, "layer.toggle_lock", json!({"layer": locked.0, "on": true}));
+    run(&mut s, "timeline.goto", json!({"frame": 7}));
+    assert!(s.execute("draw.rect", &json!({"x": 10, "y": 10, "w": 10, "h": 10})).is_err());
+    assert_eq!(spans(&s, locked), vec![(0, 15)]);
+
+    // Hidden layer: does not auto-key a held frame.
+    let hidden = layer_with(&mut s, &[(0, 15)]);
+    s.layer = hidden;
+    run(&mut s, "timeline.goto", json!({"frame": 0}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 20, "h": 20, "object": true}));
+    run(&mut s, "layer.toggle_visible", json!({"layer": hidden.0, "on": false}));
+    run(&mut s, "timeline.goto", json!({"frame": 7}));
+    run(&mut s, "draw.rect", json!({"x": 10, "y": 10, "w": 10, "h": 10, "object": true}));
+    assert_eq!(spans(&s, hidden), vec![(0, 15)], "hidden layer is not auto-keyed");
+
+    // Motion tween: keeps property auto-keying without splitting the span.
+    let mt = layer_with(&mut s, &[(0, 10)]);
+    s.layer = mt;
+    run(&mut s, "timeline.goto", json!({"frame": 0}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 20, "h": 20, "object": true}));
+    run(&mut s, "timeline.create_motion_tween", json!({"layer": mt.0, "frame": 0}));
+    let mt_spans_before = spans(&s, mt);
+    run(&mut s, "timeline.goto", json!({"frame": 5}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "element.translate", json!({"dx": 25, "dy": 0}));
+    assert_eq!(spans(&s, mt), mt_spans_before, "motion tween stays one span");
+    assert!(s.timeline().layer(mt).unwrap().keyframe_at(5).unwrap().motion.is_some());
+
+    // erase_all on a held frame keys that frame and leaves frame 0 intact.
+    let er = layer_with(&mut s, &[(0, 12)]);
+    s.layer = er;
+    run(&mut s, "timeline.goto", json!({"frame": 0}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 20, "h": 20, "object": true}));
+    run(&mut s, "timeline.goto", json!({"frame": 6}));
+    run(&mut s, "draw.erase_all", json!({}));
+    assert_eq!(spans(&s, er), vec![(0, 6), (6, 6)]);
+    assert_eq!(s.timeline().layer(er).unwrap().keyframe_at(0).unwrap().elements.len(), 1);
+    assert!(s.timeline().layer(er).unwrap().keyframe_at(6).unwrap().elements.is_empty());
+}
+
+/// erase_all inside a classic tween clears only the playhead frame, with Auto Keyframe off too,
+/// never the tween's starting keyframe.
+#[test]
+fn erase_all_inside_a_classic_tween_keeps_the_tweens_start() {
+    for auto in [false, true] {
+        let mut s = Session::default();
+        run(&mut s, "timeline.toggle_auto_keyframe", json!({"on": auto}));
+        let l = layer_with(&mut s, &[(0, 12)]);
+        s.layer = l;
+        run(&mut s, "timeline.goto", json!({"frame": 0}));
+        run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 20, "h": 20, "object": true}));
+        run(&mut s, "timeline.goto", json!({"frame": 10}));
+        run(&mut s, "timeline.insert_keyframe", json!({}));
+        run(&mut s, "timeline.goto", json!({"frame": 0}));
+        run(&mut s, "timeline.create_tween", json!({"easing": "Linear"}));
+        assert!(s.timeline().layer(l).unwrap().keyframe_at(5).unwrap().tween.is_some());
+        run(&mut s, "timeline.goto", json!({"frame": 5}));
+        run(&mut s, "draw.erase_all", json!({}));
+        let layer = s.timeline().layer(l).unwrap();
+        assert_eq!(layer.keyframe_at(0).unwrap().elements.len(), 1, "auto {auto}: the tween's start keeps its artwork");
+        assert_eq!(layer.keyframe_at(5).unwrap().start, 5, "auto {auto}: the playhead frame was keyed");
+        assert!(layer.keyframe_at(5).unwrap().elements.is_empty());
+        assert_eq!(layer.keyframe_at(10).unwrap().elements.len(), 1);
+    }
+}

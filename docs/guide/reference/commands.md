@@ -135,6 +135,8 @@ This page is generated from the command registry, so it always matches the versi
   Parameters: `{layer? | layers?: [..], frame?, count? (every frame of the range becomes a blank keyframe; keyframes already there are kept), advance?: true (on a keyframe the blank key goes on the next frame instead of clearing it, and the playhead moves onto it)}`
 - **Clear Keyframe** `timeline.clear_keyframe` · Insert › Timeline · **Shift+F6** (macOS **⇧F6**) · changes the document
   Parameters: `{layer? | layers?: [..] | all_layers?: true (every layer with a keyframe there, as Shift+F6 with no frame selection), frame?, count?}`
+- **Auto Keyframe** `timeline.toggle_auto_keyframe` · Insert › Timeline
+  Parameters: `{on?: bool} (default: toggle) when on, editing artwork on a non-keyframe frame of a regular layer first inserts a keyframe there (like F6), leaving earlier frames unchanged → {auto_keyframe}`
 - **Create Motion Tween** `timeline.create_motion_tween` · changes the document
   Parameters: `{layer?, frame?, kind?: graphic|movie_clip|button (default: graphic)} (raw artwork or bitmaps or groups or several objects on the key become one symbol and report it; a one-frame span grows to a second)`
 - **Create Classic Tween** `timeline.create_tween` · changes the document

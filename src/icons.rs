@@ -88,6 +88,7 @@ pub enum Icon {
     InsertFrame,
     InsertKeyframe,
     InsertBlankKeyframe,
+    AutoKeyframe,
     ClipStage,
     ArrayHandles,
     Spiral,
@@ -108,7 +109,8 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 90] = [
+    pub const ALL: [Icon; 91] = [
+        Icon::AutoKeyframe,
         Icon::PanelFramePicker,
         Icon::Lasso,
         Icon::PolygonLasso,
@@ -204,7 +206,7 @@ impl Icon {
     /// Drawn filled as well as outlined: the Selection arrow is solid, the Subselection arrow
     /// hollow, the way animators tell the two apart at a glance.
     fn solid(self) -> bool {
-        matches!(self, Icon::Select | Icon::InsertKeyframe | Icon::Ellipsis)
+        matches!(self, Icon::Select | Icon::InsertKeyframe | Icon::AutoKeyframe | Icon::Ellipsis)
     }
 
     /// Lucide icon file and whether it is drawn mirrored.
@@ -316,6 +318,9 @@ impl Icon {
             Icon::InsertFrame => ("anicraft-insert-frame", false),
             Icon::InsertKeyframe => ("anicraft-insert-keyframe", false),
             Icon::InsertBlankKeyframe => ("anicraft-insert-blank-keyframe", false),
+            // Auto Keyframe: a filled keyframe dot inside an automatic circular arrow (AniCraft
+            // original, on Lucide's grid).
+            Icon::AutoKeyframe => ("anicraft-auto-keyframe", false),
             // The stage with crop marks at its corners (AniCraft original, on Lucide's grid):
             // Clip Content Outside the Stage.
             Icon::ClipStage => ("anicraft-clip-stage", false),
@@ -410,6 +415,7 @@ static FILES: &[(&str, &str)] = &[
     ("anicraft-insert-frame", include_str!("../assets/icons/anicraft-insert-frame.svg")),
     ("anicraft-insert-keyframe", include_str!("../assets/icons/anicraft-insert-keyframe.svg")),
     ("anicraft-insert-blank-keyframe", include_str!("../assets/icons/anicraft-insert-blank-keyframe.svg")),
+    ("anicraft-auto-keyframe", include_str!("../assets/icons/anicraft-auto-keyframe.svg")),
     ("anicraft-clip-stage", include_str!("../assets/icons/anicraft-clip-stage.svg")),
     ("anicraft-camera", include_str!("../assets/icons/anicraft-camera.svg")),
     ("anicraft-bone", include_str!("../assets/icons/anicraft-bone.svg")),
