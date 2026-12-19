@@ -676,7 +676,8 @@ pub fn shortfalls(t: &Tokens, standard: Standard) -> Vec<Shortfall> {
     need("on_fill on accent".into(), t.on_fill, t.accent, 4.5, 4.5, true);
     need("on_fill on danger".into(), t.on_fill, t.danger, 4.5, 4.5, true);
     // Marks on timeline blocks and the playhead's number; the blocks against the grid.
-    for (b, bg) in [("span", t.span), ("tween", t.tween), ("tween_shape", t.tween_shape), ("tween_motion", t.tween_motion), ("playhead", t.playhead)] {
+    for (b, bg) in [("span", t.span), ("tween", t.tween), ("tween_shape", t.tween_shape), ("tween_motion", t.tween_motion), ("playhead", t.playhead)]
+    {
         need(format!("ink on {b}"), t.ink, bg, 4.5, 4.5, true);
         need(format!("{b} on panel"), bg, t.panel, 3.0, 3.0, false);
     }
@@ -970,7 +971,9 @@ pub fn install_fonts(ctx: &egui::Context, ui_font: Option<&UserFont>, data_font:
     use egui::{FontData, FontDefinitions, FontFamily};
     use std::sync::Arc;
     let mut defs = FontDefinitions::default();
-    for (bytes, name, family) in [(craft_fonts::UI_FONT, "craft-inter", FontFamily::Proportional), (craft_fonts::MONO_FONT, "craft-jetbrains-mono", FontFamily::Monospace)] {
+    for (bytes, name, family) in
+        [(craft_fonts::UI_FONT, "craft-inter", FontFamily::Proportional), (craft_fonts::MONO_FONT, "craft-jetbrains-mono", FontFamily::Monospace)]
+    {
         if let Some(b) = bytes {
             defs.font_data.insert(name.to_owned(), Arc::new(FontData::from_static(b)));
             defs.families.entry(family).or_default().insert(0, name.to_owned());
@@ -1067,6 +1070,19 @@ pub fn color(t: Type) -> Color32 {
     }
 }
 
+/// Horizontal row layout matching the active language direction.
+pub fn row_layout() -> egui::Layout {
+    if crate::i18n::is_rtl() { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) }
+}
+
+/// Single-row horizontal layout matching the active language direction.
+/// Mirrors [`egui::Ui::horizontal`] by constraining the row's initial height to
+/// `interact_size.y` so `Align::Center` does not stretch across a panel or scroll area.
+pub fn horizontal_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let initial_size = egui::vec2(ui.available_size_before_wrap().x, ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(initial_size, row_layout(), add)
+}
+
 /// A menu title with its access key underlined (ADR 0064), as Windows and Linux show it while
 /// Alt is held or the menu bar has the keyboard. `at`: the character (not byte) to underline.
 pub fn access_key_label(s: &str, at: Option<usize>) -> egui::text::LayoutJob {
@@ -1086,13 +1102,267 @@ pub fn access_key_label(s: &str, at: Option<usize>) -> egui::text::LayoutJob {
     job
 }
 
-/// Text in a role: font, size, colour (and weight for titles and headings).
-pub fn text(t: Type, s: impl Into<String>) -> egui::RichText {
+/// Inline text style modifiers preserved across [`Text`], [`StyledText`], and [`form_note`].
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub struct TextStyle {
+    pub color: Option<Color32>,
+    pub strong: bool,
+    pub italics: bool,
+    pub underline: bool,
+}
+
+/// Styled text in a role that preserves its logical reading-order string alongside its
+/// `RichText` and style modifiers so accessibility labels and multi-line notes never drop
+/// formatting or reading order.
+#[derive(Clone)]
+pub struct Text {
+    rich: egui::RichText,
+    logical: String,
+    role: Type,
+    style: TextStyle,
+}
+
+impl Text {
+    /// Override the role colour while preserving the logical string for wrapping and accessibility.
+    pub fn color(mut self, c: Color32) -> Self {
+        self.rich = self.rich.color(c);
+        self.style.color = Some(c);
+        self
+    }
+
+    /// Render the text in bold while preserving the logical string.
+    pub fn strong(mut self) -> Self {
+        self.rich = self.rich.strong();
+        self.style.strong = true;
+        self
+    }
+
+    /// Render the text in italics while preserving the logical string.
+    pub fn italics(mut self) -> Self {
+        self.rich = self.rich.italics();
+        self.style.italics = true;
+        self
+    }
+
+    /// Render the text underlined while preserving the logical string.
+    pub fn underline(mut self) -> Self {
+        self.rich = self.rich.underline();
+        self.style.underline = true;
+        self
+    }
+
+    /// Original logical reading-order text before visual RTL reordering.
+    pub fn logical(&self) -> &str {
+        &self.logical
+    }
+}
+
+impl From<Text> for egui::WidgetText {
+    fn from(t: Text) -> Self {
+        egui::WidgetText::RichText(std::sync::Arc::new(t.rich))
+    }
+}
+
+/// Inputs accepted by [`checkbox`], [`radio_value`], [`label`], and [`form_note`], carrying an
+/// optional `(role, style, logical_text)` so controls keep logical accessibility names and
+/// multi-line notes preserve styling and reading order.
+pub trait StyledText {
+    fn into_styled(self) -> (egui::WidgetText, Option<(Type, TextStyle, String)>);
+}
+
+impl StyledText for Text {
+    fn into_styled(self) -> (egui::WidgetText, Option<(Type, TextStyle, String)>) {
+        let meta = (self.role, self.style, self.logical);
+        (egui::WidgetText::RichText(std::sync::Arc::new(self.rich)), Some(meta))
+    }
+}
+
+impl StyledText for &str {
+    fn into_styled(self) -> (egui::WidgetText, Option<(Type, TextStyle, String)>) {
+        (egui::WidgetText::Text(self.to_owned()), Some((Type::Body, TextStyle::default(), self.to_owned())))
+    }
+}
+
+impl StyledText for String {
+    fn into_styled(self) -> (egui::WidgetText, Option<(Type, TextStyle, String)>) {
+        (egui::WidgetText::Text(self.clone()), Some((Type::Body, TextStyle::default(), self)))
+    }
+}
+
+impl StyledText for std::borrow::Cow<'_, str> {
+    fn into_styled(self) -> (egui::WidgetText, Option<(Type, TextStyle, String)>) {
+        let logical = self.into_owned();
+        (egui::WidgetText::Text(logical.clone()), Some((Type::Body, TextStyle::default(), logical)))
+    }
+}
+
+impl StyledText for egui::RichText {
+    fn into_styled(self) -> (egui::WidgetText, Option<(Type, TextStyle, String)>) {
+        (egui::WidgetText::RichText(std::sync::Arc::new(self)), None)
+    }
+}
+
+impl StyledText for egui::WidgetText {
+    fn into_styled(self) -> (egui::WidgetText, Option<(Type, TextStyle, String)>) {
+        (self, None)
+    }
+}
+
+impl StyledText for egui::text::LayoutJob {
+    fn into_styled(self) -> (egui::WidgetText, Option<(Type, TextStyle, String)>) {
+        (egui::WidgetText::LayoutJob(std::sync::Arc::new(self)), None)
+    }
+}
+
+/// Text in a role using logical character order without RTL reordering (internal helper for
+/// pre-wrapped rows and raw glyphs).
+pub fn text_logical(t: Type, s: impl Into<String>) -> egui::RichText {
     let rt = egui::RichText::new(s).font(font(t)).color(color(t));
     match t {
         Type::Title | Type::Heading => rt.strong(),
         _ => rt,
     }
+}
+
+fn styled_rich_text(role: Type, style: TextStyle, s: impl Into<String>) -> egui::RichText {
+    let mut rt = text_logical(role, s);
+    if let Some(c) = style.color {
+        rt = rt.color(c);
+    }
+    if style.strong {
+        rt = rt.strong();
+    }
+    if style.italics {
+        rt = rt.italics();
+    }
+    if style.underline {
+        rt = rt.underline();
+    }
+    rt
+}
+
+/// Text in a role: font, size, colour (and weight for titles and headings). Keeps logical reading
+/// order (the egui fork handles UAX #9 BiDi in epaint) while carrying the logical string and role
+/// metadata for wrappers.
+pub fn text(t: Type, s: impl Into<String>) -> Text {
+    let logical = s.into();
+    Text { rich: text_logical(t, logical.clone()), logical, role: t, style: TextStyle::default() }
+}
+
+/// Single-line label that displays visual RTL text while keeping the logical string for AccessKit.
+pub fn label(ui: &mut egui::Ui, text: impl StyledText) -> egui::Response {
+    use crate::a11y::Named;
+    let (wt, meta) = text.into_styled();
+    let resp = ui.label(wt);
+    if let Some((_, _, logical)) = meta.filter(|(_, _, s)| !s.is_empty() && crate::i18n::is_rtl()) {
+        resp.set_name(&logical);
+    }
+    resp
+}
+
+fn wrapped_label_styled(ui: &mut egui::Ui, role: Type, style: TextStyle, sense: egui::Sense, logical: &str) -> egui::Response {
+    if !crate::i18n::is_rtl() {
+        return ui.add(egui::Label::new(styled_rich_text(role, style, logical)).sense(sense).wrap());
+    }
+    let font_id = font(role);
+    let col = style.color.unwrap_or_else(|| color(role));
+    let max_width = ui.available_width().max(1.0);
+    let lines = wrap_logical_lines(ui, &font_id, logical, max_width);
+    let line_height = ui.fonts_mut(|f| f.row_height(&font_id));
+    let galleys: Vec<std::sync::Arc<egui::Galley>> = lines
+        .into_iter()
+        .map(|line| {
+            egui::WidgetText::from(styled_rich_text(role, style, line)).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                font_id.clone(),
+            )
+        })
+        .collect();
+    let max_w = galleys.iter().map(|g| g.rect.width()).fold(0.0f32, f32::max).min(max_width);
+    let total_h = galleys.iter().map(|g| g.rect.height().max(line_height)).sum::<f32>().max(line_height);
+    let alloc_w = max_w.max(1.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(alloc_w, total_h), sense);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), logical));
+    let mut y = rect.top();
+    for g in galleys {
+        let h = g.rect.height().max(line_height);
+        let x = (rect.right() - g.rect.width()).max(rect.left());
+        ui.painter().galley(egui::pos2(x, y), g, col);
+        y += h;
+    }
+    resp
+}
+
+/// Wraps `logical` in logical reading order at the available width, reorders each visual row when
+/// RTL is active, and keeps `logical` on the AccessKit label.
+pub fn wrapped_label_with_sense(ui: &mut egui::Ui, role: Type, col: Color32, sense: egui::Sense, logical: &str) -> egui::Response {
+    wrapped_label_styled(ui, role, TextStyle { color: Some(col), ..Default::default() }, sense, logical)
+}
+
+pub fn wrapped_label(ui: &mut egui::Ui, role: Type, logical: &str) -> egui::Response {
+    wrapped_label_with_sense(ui, role, color(role), egui::Sense::hover(), logical)
+}
+
+fn wrap_logical_lines(ui: &egui::Ui, font_id: &egui::FontId, logical: &str, max_width: f32) -> Vec<String> {
+    let measure = |s: &str| ui.fonts_mut(|f| f.layout_no_wrap(s.to_owned(), font_id.clone(), Color32::WHITE).rect.width());
+    let space_w = measure(" ");
+    let mut lines = Vec::new();
+    for para in logical.split('\n') {
+        if para.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        let mut cur_w = 0.0f32;
+        for word in para.split_whitespace() {
+            let word_w = measure(word);
+            if !current.is_empty() && cur_w + space_w + word_w <= max_width {
+                current.push(' ');
+                current.push_str(word);
+                cur_w += space_w + word_w;
+                continue;
+            }
+            if !current.is_empty() {
+                lines.push(std::mem::take(&mut current));
+                cur_w = 0.0;
+            }
+            if word_w <= max_width {
+                current.push_str(word);
+                cur_w = word_w;
+            } else {
+                // Split oversized words/filenames at character boundaries, always consuming >= 1 char.
+                let mut rest = word;
+                while !rest.is_empty() {
+                    let ends: Vec<usize> = rest.char_indices().map(|(idx, ch)| idx + ch.len_utf8()).collect();
+                    let mut lo = 1usize;
+                    let mut hi = ends.len();
+                    while lo < hi {
+                        let mid = (lo + hi).div_ceil(2);
+                        if measure(&rest[..ends[mid - 1]]) <= max_width {
+                            lo = mid;
+                        } else {
+                            hi = mid - 1;
+                        }
+                    }
+                    let (chunk, tail) = rest.split_at(ends[lo - 1]);
+                    rest = tail;
+                    if rest.is_empty() {
+                        cur_w = measure(chunk);
+                        current.push_str(chunk);
+                    } else {
+                        lines.push(chunk.to_owned());
+                    }
+                }
+            }
+        }
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
 }
 
 /// Buttons have no resting border, but a checkbox or radio button without one would vanish
@@ -1107,12 +1377,24 @@ fn with_control_edges<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R
     .inner
 }
 
-pub fn checkbox(ui: &mut egui::Ui, on: &mut bool, label: impl Into<egui::WidgetText>) -> egui::Response {
-    with_control_edges(ui, |ui| ui.checkbox(on, label))
+pub fn checkbox(ui: &mut egui::Ui, on: &mut bool, label: impl StyledText) -> egui::Response {
+    use crate::a11y::Named;
+    let (wt, meta) = label.into_styled();
+    let resp = with_control_edges(ui, |ui| ui.checkbox(on, wt));
+    if let Some((_, _, name)) = meta.filter(|(_, _, s)| !s.is_empty() && crate::i18n::is_rtl()) {
+        resp.set_name(&name);
+    }
+    resp
 }
 
-pub fn radio_value<V: PartialEq>(ui: &mut egui::Ui, current: &mut V, value: V, label: impl Into<egui::WidgetText>) -> egui::Response {
-    with_control_edges(ui, |ui| ui.radio_value(current, value, label))
+pub fn radio_value<V: PartialEq>(ui: &mut egui::Ui, current: &mut V, value: V, label: impl StyledText) -> egui::Response {
+    use crate::a11y::Named;
+    let (wt, meta) = label.into_styled();
+    let resp = with_control_edges(ui, |ui| ui.radio_value(current, value, wt));
+    if let Some((_, _, name)) = meta.filter(|(_, _, s)| !s.is_empty() && crate::i18n::is_rtl()) {
+        resp.set_name(&name);
+    }
+    resp
 }
 
 /// The narrowest a field or list shrinks to in a narrow panel (ADR 0087).
@@ -1142,21 +1424,22 @@ pub fn form_row<R>(ui: &mut egui::Ui, label_w: f32, label: &str, add: impl FnOnc
     let gap = ui.spacing().item_spacing.x;
     let need: Option<f32> = ui.data(|d| d.get_temp(id));
     if need.is_some_and(|n| label_w + gap + n > avail + 0.5) {
-        ui.add(egui::Label::new(text(Type::Label, label)).wrap());
+        wrapped_label(ui, Type::Label, label);
         return ui.horizontal_wrapped(add).inner;
     }
-    let (r, used) = ui
-        .horizontal(|ui| {
-            ui.allocate_ui_with_layout(egui::vec2(label_w, TARGET), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                ui.set_min_size(egui::vec2(label_w, TARGET));
-                ui.set_max_width(label_w);
-                ui.add(egui::Label::new(text(Type::Label, label)).wrap());
-            });
-            let start = ui.cursor().left();
-            let r = add(ui);
-            (r, ui.min_rect().right() - start)
-        })
-        .inner;
+    let rtl = crate::i18n::is_rtl();
+    let (r, used) = horizontal_row(ui, |ui| {
+        ui.allocate_ui_with_layout(egui::vec2(label_w, TARGET), row_layout(), |ui| {
+            ui.set_min_size(egui::vec2(label_w, TARGET));
+            ui.set_max_width(label_w);
+            wrapped_label(ui, Type::Label, label);
+        });
+        let start = if rtl { ui.cursor().right() } else { ui.cursor().left() };
+        let r = add(ui);
+        let span = if rtl { start - ui.min_rect().left() } else { ui.min_rect().right() - start };
+        (r, span)
+    })
+    .inner;
     if need.is_none_or(|n| (n - used).abs() > 0.5) {
         ui.data_mut(|d| d.insert_temp(id, used));
         if label_w + gap + used > avail + 0.5 {
@@ -1168,11 +1451,25 @@ pub fn form_row<R>(ui: &mut egui::Ui, label_w: f32, label: &str, add: impl FnOnc
 
 /// A note that belongs to the controls above it (an explanation, a preview): aligned with the
 /// control column, wrapping within it, never back at the label column.
-pub fn form_note(ui: &mut egui::Ui, label_w: f32, note: impl Into<egui::WidgetText>) {
-    ui.horizontal(|ui| {
+pub fn form_note(ui: &mut egui::Ui, label_w: f32, note: impl StyledText) {
+    let (wt, meta) = note.into_styled();
+    horizontal_row(ui, |ui| {
         // A row puts one item spacing between its label column and the controls.
         ui.add_space(label_w + ui.spacing().item_spacing.x);
-        ui.add(egui::Label::new(note).wrap());
+        match meta {
+            Some((role, style, logical)) => {
+                let effective_role = if matches!(wt, egui::WidgetText::Text(_)) { Type::Caption } else { role };
+                if effective_role == Type::Path {
+                    // Paths keep literal spacing and logical order even when RTL prose wrapping is active.
+                    ui.add(egui::Label::new(styled_rich_text(effective_role, style, logical)).wrap());
+                } else {
+                    wrapped_label_styled(ui, effective_role, style, egui::Sense::hover(), &logical);
+                }
+            }
+            None => {
+                ui.add(egui::Label::new(wt).wrap());
+            }
+        }
     });
 }
 
@@ -1227,6 +1524,7 @@ fn section_content<R>(ui: &mut egui::Ui, style: Section, title: &str, detail: Op
     let open = *open;
     let enabled = ui.is_enabled();
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::DisclosureTriangle, enabled, open, title));
+    let rtl = crate::i18n::is_rtl();
     let p = ui.painter();
     let hot = resp.hovered() || resp.has_focus();
     match style {
@@ -1234,7 +1532,8 @@ fn section_content<R>(ui: &mut egui::Ui, style: Section, title: &str, detail: Op
             p.rect_filled(rect, SQUARE, if hot { T.header } else { T.panel_alt });
             p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.0, T.border));
             p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.0, T.border));
-            accent_bar(p, egui::Rect::from_min_size(rect.left_top() + vec2(0.0, 1.0), vec2(3.0, rect.height() - 1.0)));
+            let bar_x = if rtl { rect.right() - 3.0 } else { rect.left() };
+            accent_bar(p, egui::Rect::from_min_size(pos2(bar_x, rect.top() + 1.0), vec2(3.0, rect.height() - 1.0)));
         }
         Section::Rule => {
             if hot {
@@ -1245,29 +1544,49 @@ fn section_content<R>(ui: &mut egui::Ui, style: Section, title: &str, detail: Op
     if resp.has_focus() {
         p.rect_stroke(rect.shrink(1.0), T.rc(), Stroke::new(2.0, T.accent), StrokeKind::Inside);
     }
-    // Chevron: right when closed, down when open.
-    let left = if style == Section::Band { 10.0 } else { 2.0 };
-    let chevron = egui::Rect::from_center_size(pos2(rect.left() + left + 7.0, rect.center().y), vec2(14.0, 14.0));
+    // Chevron: right/left when closed, down when open.
+    let pad = if style == Section::Band { 10.0 } else { 2.0 };
+    let chevron_cx = if rtl { rect.right() - pad - 7.0 } else { rect.left() + pad + 7.0 };
+    let chevron = egui::Rect::from_center_size(pos2(chevron_cx, rect.center().y), vec2(14.0, 14.0));
     let icon = if open { crate::icons::Icon::ChevronDown } else { crate::icons::Icon::ChevronRight };
     crate::icons::paint(p, chevron, icon, if hot { T.text } else { T.text_dim });
-    let mut x = rect.left() + left + 20.0;
-    // A title longer than the row (a narrow dock, a long translation) ends in "…" at its edge;
-    // the full title is the header's accessible name.
-    let mut job = egui::text::LayoutJob::simple_singleline(title.to_string(), font(Type::Heading), color(Type::Heading));
-    job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - x - 4.0).max(0.0));
-    let title_g = p.layout_job(job);
-    let w = title_g.rect.width();
-    p.galley(pos2(x, rect.center().y - title_g.rect.height() * 0.5), title_g, color(Type::Heading));
-    x += w;
-    if let Some(d) = detail {
-        let g = p.layout_no_wrap(d.to_string(), font(Type::Data), T.text_dim);
-        x += 8.0;
-        let dw = g.rect.width();
-        p.galley(pos2(x, rect.center().y - g.rect.height() * 0.5), g, T.text_dim);
-        x += dw;
-    }
-    if style == Section::Rule && x + 12.0 < rect.right() {
-        p.hline((x + 12.0)..=rect.right(), rect.center().y, Stroke::new(1.0, T.border));
+    let mut job = egui::text::LayoutJob::simple_singleline(title.to_owned(), font(Type::Heading), color(Type::Heading));
+    if rtl {
+        let mut x = rect.right() - pad - 20.0;
+        job.wrap = egui::text::TextWrapping::truncate_at_width((x - rect.left() - 4.0).max(0.0));
+        let title_g = p.layout_job(job);
+        let w = title_g.rect.width();
+        p.galley(pos2(x - w, rect.center().y - title_g.rect.height() * 0.5), title_g, color(Type::Heading));
+        x -= w;
+        if let Some(d) = detail {
+            let g = p.layout_no_wrap(d.to_string(), font(Type::Data), T.text_dim);
+            x -= 8.0;
+            let dw = g.rect.width();
+            p.galley(pos2(x - dw, rect.center().y - g.rect.height() * 0.5), g, T.text_dim);
+            x -= dw;
+        }
+        if style == Section::Rule && x - 12.0 > rect.left() {
+            p.hline(rect.left()..=(x - 12.0), rect.center().y, Stroke::new(1.0, T.border));
+        }
+    } else {
+        let mut x = rect.left() + pad + 20.0;
+        // A title longer than the row (a narrow dock, a long translation) ends in "…" at its edge;
+        // the full title is the header's accessible name.
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.right() - x - 4.0).max(0.0));
+        let title_g = p.layout_job(job);
+        let w = title_g.rect.width();
+        p.galley(pos2(x, rect.center().y - title_g.rect.height() * 0.5), title_g, color(Type::Heading));
+        x += w;
+        if let Some(d) = detail {
+            let g = p.layout_no_wrap(d.to_string(), font(Type::Data), T.text_dim);
+            x += 8.0;
+            let dw = g.rect.width();
+            p.galley(pos2(x, rect.center().y - g.rect.height() * 0.5), g, T.text_dim);
+            x += dw;
+        }
+        if style == Section::Rule && x + 12.0 < rect.right() {
+            p.hline((x + 12.0)..=rect.right(), rect.center().y, Stroke::new(1.0, T.border));
+        }
     }
     if !open {
         if style == Section::Rule {
@@ -1300,7 +1619,13 @@ pub fn to_rgba(c: Color32) -> anicraft_engine::doc::Rgba {
 
 /// The heat map of a bone's weights (ADR 0090), the same in every palette because it is drawn
 /// over artwork: blue (none) through cyan, green and yellow to red (all of the point).
-pub const HEAT: [Color32; 5] = [Color32::from_rgb(0x2b, 0x4c, 0xd9), Color32::from_rgb(0x1f, 0xb5, 0xd6), Color32::from_rgb(0x2f, 0xc2, 0x5a), Color32::from_rgb(0xf2, 0xd0, 0x2a), Color32::from_rgb(0xe8, 0x3a, 0x2a)];
+pub const HEAT: [Color32; 5] = [
+    Color32::from_rgb(0x2b, 0x4c, 0xd9),
+    Color32::from_rgb(0x1f, 0xb5, 0xd6),
+    Color32::from_rgb(0x2f, 0xc2, 0x5a),
+    Color32::from_rgb(0xf2, 0xd0, 0x2a),
+    Color32::from_rgb(0xe8, 0x3a, 0x2a),
+];
 
 /// The colour of weight `w` (0…1) on [`HEAT`], blended between its stops.
 pub fn heat(w: f32) -> Color32 {
@@ -1333,7 +1658,12 @@ pub(crate) fn artwork_rgb(r: u8, g: u8, b: u8) -> Color32 {
 
 pub fn to_color32(c: anicraft_engine::doc::Rgba) -> Color32 {
     let c = c.sanitized();
-    Color32::from_rgba_unmultiplied((c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8, (c.a * 255.0).round() as u8)
+    Color32::from_rgba_unmultiplied(
+        (c.r * 255.0).round() as u8,
+        (c.g * 255.0).round() as u8,
+        (c.b * 255.0).round() as u8,
+        (c.a * 255.0).round() as u8,
+    )
 }
 
 /// Where a dragged panel tab would dock (ADR 0075): the accent, light enough to see the
@@ -1349,4 +1679,103 @@ pub const HIT_AREA_ALPHA: f32 = 0.35;
 /// The tint and opacity a button's hit area is drawn in (ADR 0057).
 pub fn hit_area() -> (anicraft_engine::doc::Rgba, f32) {
     (to_rgba(T.hit_area), HIT_AREA_ALPHA)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn styled_text_preserves_logical_label_and_role_for_wrappers() {
+        let styled = text(Type::Caption, "שלום עולם").color(T.error).strong().italics().underline();
+        assert_eq!(styled.logical(), "שלום עולם");
+        let (_, meta) = styled.into_styled();
+        assert_eq!(
+            meta,
+            Some((Type::Caption, TextStyle { color: Some(T.error), strong: true, italics: true, underline: true }, "שלום עולם".to_owned(),))
+        );
+    }
+
+    #[test]
+    fn form_note_preserves_strong_italics_and_underline_in_ltr_and_rtl() {
+        let prev = crate::i18n::code();
+        for lang in ["en", "he"] {
+            crate::i18n::set_language(lang);
+            let ctx = egui::Context::default();
+            let mut direct_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let direct: egui::WidgetText = text(Type::Caption, "styled note").strong().italics().underline().into();
+                form_note(ui, FORM_LABEL_DIALOG, direct);
+            });
+            direct_out.textures_delta.clear();
+            let mut styled_out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                form_note(ui, FORM_LABEL_DIALOG, text(Type::Caption, "styled note").strong().italics().underline());
+            });
+            styled_out.textures_delta.clear();
+
+            let first_format = |out: &egui::FullOutput| {
+                out.shapes
+                    .iter()
+                    .find_map(|cs| match &cs.shape {
+                        egui::epaint::Shape::Text(ts) if ts.galley.text().contains("styled note") => {
+                            ts.galley.job.sections.first().map(|s| s.format.clone())
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default()
+            };
+            let direct_fmt = first_format(&direct_out);
+            let styled_fmt = first_format(&styled_out);
+            assert!(styled_fmt.italics, "{lang}: form_note dropped italics");
+            assert_ne!(styled_fmt.underline, egui::Stroke::NONE, "{lang}: form_note dropped underline");
+            assert_eq!(styled_fmt, direct_fmt, "{lang}: form_note styling diverged from WidgetText pass-through");
+        }
+        crate::i18n::set_language(prev);
+    }
+
+    #[test]
+    fn wrap_logical_lines_splits_oversized_words_without_overflow() {
+        let ctx = egui::Context::default();
+        let font_id = font(Type::Path);
+        let word = "very_long_filename_without_spaces_1234567890.anicraft";
+        let mut lines_normal = Vec::new();
+        let mut lines_tiny = Vec::new();
+        let mut max_line_w = 0.0f32;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let max_w = 80.0;
+            lines_normal = wrap_logical_lines(ui, &font_id, word, max_w);
+            max_line_w = lines_normal
+                .iter()
+                .map(|l| ui.fonts_mut(|f| f.layout_no_wrap(l.clone(), font_id.clone(), Color32::WHITE).rect.width()))
+                .fold(0.0f32, f32::max);
+            lines_tiny = wrap_logical_lines(ui, &font_id, "אבג", 0.5);
+        })
+        .textures_delta
+        .clear();
+        assert!(lines_normal.len() > 1, "oversized word must split: {lines_normal:?}");
+        assert_eq!(lines_normal.concat(), word);
+        assert!(max_line_w <= 80.0 + 0.01, "line width {max_line_w} exceeded 80.0");
+        assert_eq!(lines_tiny, vec!["א", "ב", "ג"], "must consume >= 1 char even when max_width < glyph width");
+    }
+
+    #[test]
+    fn form_note_preserves_repeated_spaces_for_path() {
+        let prev = crate::i18n::code();
+        crate::i18n::set_language("he");
+        let ctx = egui::Context::default();
+        let path = "/home/A  B/anicraft.log";
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            form_note(ui, FORM_LABEL_DIALOG, text(Type::Path, path));
+        });
+        out.textures_delta.clear();
+        crate::i18n::set_language(prev);
+        let rendered_texts: Vec<&str> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(ts) => Some(ts.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(rendered_texts.iter().any(|t| t.contains("A  B")), "Type::Path in form_note must preserve repeated spaces: {rendered_texts:?}");
+    }
 }
