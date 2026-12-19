@@ -405,6 +405,66 @@ fn hostile_envelopes_are_refused_or_tamed_and_always_mix() {
 }
 
 #[test]
+fn editing_a_symbol_scopes_playback_sounds_and_frame_to_that_symbol() {
+    let dir = temp_dir("scope");
+    let (mut s, scene_snd) = session_with_sound(&dir);
+    let sym_wav = dir.join("sym.wav");
+    let sym_pcm: Vec<f32> = vec![0.5; 2000];
+    std::fs::write(&sym_wav, crate::cmds_sound::test_wav(8000, &sym_pcm)).unwrap();
+    let sym_snd = run(&mut s, "file.import_to_library", json!({"path": sym_wav.display().to_string()}))["sound"].as_u64().unwrap();
+
+    // Scene 1: stream sound spanning frames 0..3.
+    run(&mut s, "sound.place", json!({"sound": scene_snd, "frame": 0, "sync": "stream", "extend": true}));
+    // Scene 2 starts at a non-zero movie frame offset (3).
+    run(&mut s, "scene.new", json!({}));
+    run(&mut s, "timeline.insert_frame", json!({"frame": 8}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 40, "h": 40}));
+    let silent_sym = run(&mut s, "modify.convert_to_symbol", json!({"name": "Silent", "kind": "graphic"}))["symbol"].as_u64().unwrap();
+    let silent_inst = s.selection.ids().next().unwrap();
+
+    // A second symbol placed later on Scene 2, with its own stream sound at its own frame 2.
+    run(&mut s, "timeline.goto", json!({"frame": 4}));
+    run(&mut s, "draw.rect", json!({"x": 60, "y": 0, "w": 40, "h": 40}));
+    let own_sym = run(&mut s, "modify.convert_to_symbol", json!({"name": "Own", "kind": "graphic"}))["symbol"].as_u64().unwrap();
+    run(&mut s, "symbol.edit", json!({"symbol": own_sym}));
+    run(&mut s, "sound.place", json!({"sound": sym_snd, "frame": 2, "sync": "stream", "extend": true}));
+    run(&mut s, "symbol.exit", json!({}));
+
+    // On Scene 2: movie scope, origin is Scene 2's start (> 0), voices include scene & placed symbol.
+    assert!(s.sound_origin() > 0);
+    assert!(s.has_sounds_in_scope() && s.has_streams_in_scope());
+    assert!(s.sound_voices(8000).len() >= 2, "movie mix has both Scene 1 and placed Own symbol");
+
+    // Edit Silent in place (from its instance): silent, origin is 0, frame is its own.
+    run(&mut s, "timeline.goto", json!({"frame": 0}));
+    run(&mut s, "symbol.edit", json!({"id": silent_inst.0}));
+    assert!(!s.has_sounds_in_scope() && !s.has_streams_in_scope(), "scene sound does not bleed in place");
+    assert!(s.sound_voices(8000).is_empty());
+    assert_eq!((s.sound_origin(), s.sound_frame()), (0, 0));
+    run(&mut s, "symbol.exit", json!({}));
+
+    // Edit Silent from the Library (isolation): also silent.
+    run(&mut s, "symbol.edit", json!({"symbol": silent_sym}));
+    assert!(!s.has_sounds_in_scope() && !s.has_streams_in_scope(), "scene sound does not bleed in isolation");
+    assert!(s.sound_voices(8000).is_empty());
+    run(&mut s, "symbol.exit", json!({}));
+
+    // Edit Own: hears only Own's stream at Own's frame 2 (not Scene 1's stream, not shifted by Scene 2).
+    run(&mut s, "symbol.edit", json!({"symbol": own_sym}));
+    run(&mut s, "timeline.goto", json!({"frame": 2}));
+    assert!(s.has_sounds_in_scope() && s.has_streams_in_scope());
+    assert_eq!((s.sound_origin(), s.sound_frame()), (0, 2));
+    let v = s.sound_voices(8000);
+    assert_eq!(v.len(), 1, "only Own's stream voice");
+    assert_eq!(v[0].at, anicraft_doc::sound::frame_start(2, 8.0, 8000));
+    run(&mut s, "symbol.exit", json!({}));
+
+    // Back on Scene 2: restored to movie scope.
+    assert!(s.sound_origin() > 0);
+    assert!(s.sound_voices(8000).len() >= 2);
+}
+
+#[test]
 fn in_and_out_points_are_what_every_export_plays() {
     let dir = temp_dir("trim");
     let (mut s, id) = session_with_sound(&dir);
