@@ -38,7 +38,13 @@
 //!           for A, R, G, B · u8 colour style (0 none, 1 brightness, 2 tint, 3 advanced,
 //!           4 alpha) · u8 · i16 percent · RGBA tint · instance name · u16 library item id ·
 //!           3 bytes · persistent data (u8 flag; u32 1, u32 n, n × (u8 5, name, value)) · u8 ·
-//!           u8 filter count · u8 blend (SWF numbering) · u16; movie clips (`CPicSprite`) and
+//!           u8 has_filters (when 1: u32 n, n filter records) · u8 blend (SWF numbering) · u16;
+//!           movie clips (`CPicSprite`) and buttons (`CPicButton`) carry more after it:
+//! filter    u8 kind (0 drop shadow, 1 blur, 2 glow, 3 bevel, 6 adjust color); 1/2/3 begin
+//!           with u8 3 and share drop shadow's base (u8 4 · u8 1 · u32 enabled · RGBA ·
+//!           f32 distance, blur x, blur y, angle in radians · u32 inner, knockout, quality,
+//!           strength %, hide object); bevel adds RGBA highlight · u32 side; adjust color is
+//!           u8 1 · u8 1 · u32 enabled · f32 brightness, contrast, saturation, hue
 //!           buttons (`CPicButton`) carry more after it:
 //! button    0B · actions (16 bytes, then the handler script string) · u8 (track as menu, a
 //!           hypothesis: 0 throughout the corpus) · instance name · u32 0
@@ -80,6 +86,8 @@ const WORK_FLOOR: usize = 1 << 16;
 const MAX_TRIALS: usize = 1 << 16;
 /// Most envelope points, persistent-data entries, guides or ease anchors in one list.
 const MAX_LIST: usize = 1 << 16;
+/// Most filters on one instance (bounded against hostile input).
+const MAX_FILTERS: usize = 256;
 /// Most references in a row looked past to find where a parent continues.
 const MAX_REF_RUN: usize = 64;
 /// The base point of a page, layer or frame: none.
@@ -183,6 +191,62 @@ pub enum InstanceClass {
     Button,
 }
 
+/// One decoded Flash 8–CS4 instance filter record.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilterKindRec {
+    DropShadow {
+        color: [u8; 4],
+        distance: f32,
+        blur_x: f32,
+        blur_y: f32,
+        angle: f32,
+        inner: bool,
+        knockout: bool,
+        quality: u32,
+        strength: u32,
+        hide_object: bool,
+    },
+    Blur {
+        blur_x: f32,
+        blur_y: f32,
+        quality: u32,
+    },
+    Glow {
+        color: [u8; 4],
+        blur_x: f32,
+        blur_y: f32,
+        inner: bool,
+        knockout: bool,
+        quality: u32,
+        strength: u32,
+    },
+    Bevel {
+        shadow_color: [u8; 4],
+        highlight_color: [u8; 4],
+        distance: f32,
+        blur_x: f32,
+        blur_y: f32,
+        angle: f32,
+        knockout: bool,
+        quality: u32,
+        strength: u32,
+        side: u32,
+    },
+    AdjustColor {
+        brightness: f32,
+        contrast: f32,
+        saturation: f32,
+        hue: f32,
+    },
+}
+
+/// An instance filter as stored: whether it is enabled, and its kind and parameters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilterRec {
+    pub enabled: bool,
+    pub kind: FilterKindRec,
+}
+
 /// A symbol instance record.
 #[derive(Clone, Debug, Default)]
 pub struct InstanceRec {
@@ -198,12 +262,16 @@ pub struct InstanceRec {
     /// The library item id (`Contents`).
     pub item: u16,
     pub blend: u8,
-    pub filters: u8,
+    /// Decoded instance filters, in order.
+    pub filters: Vec<FilterRec>,
+    /// The instance had a filter list whose layout wasn't decoded (unknown kind or version), so
+    /// the filters, the blend after them, and any settings were skipped.
+    pub filters_skipped: bool,
     /// A button's handler or a movie clip's clip-event script, as written (empty: none).
     pub script: String,
     /// A button's track-as-menu byte (a hypothesis: 0 throughout the corpus).
     pub track_as_menu: bool,
-    /// The record's tail (a movie clip's component settings, filters) was skipped.
+    /// The record's tail (a movie clip's component settings, undecoded filters) was skipped.
     pub extras_skipped: bool,
 }
 
@@ -982,7 +1050,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.skip(1)?;
-        let filters = self.u8()?;
+        let has_filters = self.u8()?;
         let mut rec = InstanceRec {
             class,
             locked: base.flag & 0x04 != 0,
@@ -994,16 +1062,27 @@ impl<'a> Parser<'a> {
             name,
             item,
             blend: 1,
-            filters,
+            filters: Vec::new(),
+            filters_skipped: false,
             script: String::new(),
             track_as_menu: false,
             extras_skipped: false,
         };
-        if filters != 0 {
-            // A filter list (layout not decoded), the blend after it, and any settings.
-            self.resync(parent)?;
-            rec.extras_skipped = true;
-            return Ok(Node::Instance(Box::new(rec)));
+        if has_filters != 0 {
+            let snap = self.snap();
+            let decoded = if has_filters == 1 { self.filters() } else { Err(Bad) };
+            match decoded {
+                Ok(list) => rec.filters = list,
+                Err(Bad) => {
+                    // An unknown filter kind, unsupported version, or truncated list: skip the
+                    // filter list, the blend after it, and any settings.
+                    self.restore(snap);
+                    self.resync(parent)?;
+                    rec.filters_skipped = true;
+                    rec.extras_skipped = true;
+                    return Ok(Node::Instance(Box::new(rec)));
+                }
+            }
         }
         rec.blend = self.u8()?;
         self.skip(2)?;
@@ -1088,4 +1167,187 @@ impl<'a> Parser<'a> {
         self.skip(strokes * 10)?;
         Ok(Node::Morph)
     }
+
+    /// A Flash 8–CS4 instance filter list: `u32` count followed by `count` filter records.
+    fn filters(&mut self) -> R<Vec<FilterRec>> {
+        let (decoded, read) = decode_filters(self.d, self.at);
+        self.charge(read)?;
+        let (list, end) = decoded.map_err(|_| Bad)?;
+        self.at = end;
+        Ok(list)
+    }
+}
+
+/// Why a Flash 8–CS4 filter list didn't decode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FilterError {
+    Truncated,
+    TooLarge,
+    Unknown,
+}
+
+/// Decodes a Flash 8–CS4 filter list (`u32` count followed by `count` filter records) at `at`,
+/// shared by symbol instances and `CPicText` records. Returns the decoded list and end offset,
+/// together with how many bytes were read (for work-budget charging).
+pub(crate) fn decode_filters(data: &[u8], at: usize) -> (Result<(Vec<FilterRec>, usize), FilterError>, usize) {
+    let mut r = FilterReader { d: data, at };
+    let res = r.filters().map(|list| (list, r.at));
+    (res, r.at.saturating_sub(at))
+}
+
+struct FilterReader<'a> {
+    d: &'a [u8],
+    at: usize,
+}
+
+impl<'a> FilterReader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], FilterError> {
+        let end = self.at.checked_add(n).ok_or(FilterError::Truncated)?;
+        let s = self.d.get(self.at..end).ok_or(FilterError::Truncated)?;
+        self.at = end;
+        Ok(s)
+    }
+    fn arr<const N: usize>(&mut self) -> Result<[u8; N], FilterError> {
+        <[u8; N]>::try_from(self.take(N)?).map_err(|_| FilterError::Truncated)
+    }
+    fn u8(&mut self) -> Result<u8, FilterError> {
+        Ok(self.arr::<1>()?[0])
+    }
+    fn u32(&mut self) -> Result<u32, FilterError> {
+        Ok(u32::from_le_bytes(self.arr()?))
+    }
+    fn f32(&mut self) -> Result<f32, FilterError> {
+        Ok(f32::from_le_bytes(self.arr()?))
+    }
+
+    fn filters(&mut self) -> Result<Vec<FilterRec>, FilterError> {
+        let count = self.u32()? as usize;
+        if count > MAX_FILTERS {
+            return Err(FilterError::TooLarge);
+        }
+        let mut out = Vec::with_capacity(count);
+        for _ in 0..count {
+            out.push(self.filter()?);
+        }
+        Ok(out)
+    }
+
+    /// One Flash 8–CS4 filter record: DropShadow (0), Blur (1), Glow (2), Bevel (3) and
+    /// AdjustColor (6). Any other kind or unexpected version returns `Err(FilterError::Unknown)`
+    /// so the caller skips the list and reports it honestly.
+    fn filter(&mut self) -> Result<FilterRec, FilterError> {
+        let kind = self.u8()?;
+        match kind {
+            0x00 => {
+                let (enabled, base) = self.drop_shadow_base()?;
+                Ok(FilterRec {
+                    enabled,
+                    kind: FilterKindRec::DropShadow {
+                        color: base.color,
+                        distance: base.distance,
+                        blur_x: base.blur_x,
+                        blur_y: base.blur_y,
+                        angle: base.angle,
+                        inner: base.inner,
+                        knockout: base.knockout,
+                        quality: base.quality,
+                        strength: base.strength,
+                        hide_object: base.hide_object,
+                    },
+                })
+            }
+            0x01 => {
+                if self.u8()? != 0x03 {
+                    return Err(FilterError::Unknown);
+                }
+                let (enabled, base) = self.drop_shadow_base()?;
+                Ok(FilterRec { enabled, kind: FilterKindRec::Blur { blur_x: base.blur_x, blur_y: base.blur_y, quality: base.quality } })
+            }
+            0x02 => {
+                if self.u8()? != 0x03 {
+                    return Err(FilterError::Unknown);
+                }
+                let (enabled, base) = self.drop_shadow_base()?;
+                Ok(FilterRec {
+                    enabled,
+                    kind: FilterKindRec::Glow {
+                        color: base.color,
+                        blur_x: base.blur_x,
+                        blur_y: base.blur_y,
+                        inner: base.inner,
+                        knockout: base.knockout,
+                        quality: base.quality,
+                        strength: base.strength,
+                    },
+                })
+            }
+            0x03 => {
+                if self.u8()? != 0x03 {
+                    return Err(FilterError::Unknown);
+                }
+                let (enabled, base) = self.drop_shadow_base()?;
+                let highlight_color = self.arr()?;
+                let side = self.u32()?;
+                Ok(FilterRec {
+                    enabled,
+                    kind: FilterKindRec::Bevel {
+                        shadow_color: base.color,
+                        highlight_color,
+                        distance: base.distance,
+                        blur_x: base.blur_x,
+                        blur_y: base.blur_y,
+                        angle: base.angle,
+                        knockout: base.knockout,
+                        quality: base.quality,
+                        strength: base.strength,
+                        side,
+                    },
+                })
+            }
+            0x06 => {
+                if self.u8()? != 0x01 || self.u8()? != 0x01 {
+                    return Err(FilterError::Unknown);
+                }
+                let enabled = self.u32()? != 0;
+                let brightness = self.f32()?;
+                let contrast = self.f32()?;
+                let saturation = self.f32()?;
+                let hue = self.f32()?;
+                Ok(FilterRec { enabled, kind: FilterKindRec::AdjustColor { brightness, contrast, saturation, hue } })
+            }
+            _ => Err(FilterError::Unknown),
+        }
+    }
+
+    /// The shared 46-byte base of DropShadow (0), Blur (1), Glow (2) and Bevel (3).
+    fn drop_shadow_base(&mut self) -> Result<(bool, DropShadowBase), FilterError> {
+        if self.u8()? != 0x04 || self.u8()? != 0x01 {
+            return Err(FilterError::Unknown);
+        }
+        let enabled = self.u32()? != 0;
+        let color = self.arr()?;
+        let distance = self.f32()?;
+        let blur_x = self.f32()?;
+        let blur_y = self.f32()?;
+        let angle = self.f32()?;
+        let inner = self.u32()? != 0;
+        let knockout = self.u32()? != 0;
+        let quality = self.u32()?;
+        let strength = self.u32()?;
+        let hide_object = self.u32()? != 0;
+        Ok((enabled, DropShadowBase { color, distance, blur_x, blur_y, angle, inner, knockout, quality, strength, hide_object }))
+    }
+}
+
+struct DropShadowBase {
+    color: [u8; 4],
+    distance: f32,
+    blur_x: f32,
+    blur_y: f32,
+    angle: f32,
+    inner: bool,
+    knockout: bool,
+    quality: u32,
+    strength: u32,
+    hide_object: bool,
 }
