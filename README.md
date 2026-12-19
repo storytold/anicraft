@@ -237,6 +237,12 @@ with its licence in [`ATTRIBUTION.md`](ATTRIBUTION.md).
 
 **Want a specific build or format?** On GitHub, the [latest release](https://github.com/storytold/anicraft/releases/latest) has the desktop packages listed below. Browse [all releases](https://github.com/storytold/anicraft/releases) for earlier versions and their notes. `<ver>` in the file names is the version number, and `SHA256SUMS.txt` lists a checksum for every file.
 
+**With [Homebrew](https://brew.sh)** on macOS or Linux, which keeps it current with `brew upgrade`:
+
+```sh
+brew install --cask anicraft
+```
+
 ### Windows
 
 | Build | Installer | Portable |
