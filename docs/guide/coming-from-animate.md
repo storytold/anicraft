@@ -71,6 +71,7 @@ Most tools have the key you already know.
 | Camera | **C** | Adds a camera layer. |
 | Hand | **H** | Hold **Space** with any tool, too. |
 | Zoom | **Z** | |
+| Time Scrub | (none) | Drag left or right on the stage to move the playhead. |
 | Object Drawing | **J** | Toggles between merge drawing and drawing objects. |
 
 Not in AniCraft yet: the Polygon and Magic Wand tools, the 3D tools, the Fluid Brush,
