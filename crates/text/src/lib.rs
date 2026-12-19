@@ -466,8 +466,9 @@ impl std::error::Error for TextError {}
 pub struct Fonts {
     db: fontdb::Database,
     families: Vec<String>,
-    /// Which face, if any, has each character the fallback list didn't (`Fonts::any_face_with`).
-    wide: Remembered<char, Option<fontdb::ID>>,
+    /// Which face, if any, has each character the fallback list didn't (`Fonts::any_face_with`),
+    /// by character, weight and slant.
+    wide: Remembered<(char, bool, bool), Option<fontdb::ID>>,
     /// The fallback families' faces by weight and slant (`Fonts::fallback_list`), found once.
     lists: Remembered<(bool, bool), Arc<[fontdb::ID]>>,
     /// Whether a face has a character, for the letters fallback asked about (`Fonts::covers`).
