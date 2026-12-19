@@ -645,7 +645,21 @@ pub fn load_thumbnail(key: &str) -> Option<Vec<u8>> {
     #[cfg(target_arch = "wasm32")]
     return crate::web::storage_get(&format!("anicraft.thumb.{key}")).and_then(|t| anicraft_engine::doc::base64_decode(&t));
     #[cfg(not(target_arch = "wasm32"))]
-    config_dir().and_then(|d| std::fs::read(d.join("Thumbnails").join(format!("{key}.png"))).ok()) // i18n-exempt: a folder name
+    config_dir().and_then(|d| read_thumbnail_file(&d.join("Thumbnails").join(format!("{key}.png")))) // i18n-exempt: a folder name
+}
+
+/// The most a picture file beside a recent file or a template may weigh: they are at most
+/// 240x135 PNGs, so anything bigger is not one of ours.
+const MAX_THUMBNAIL_BYTES: u64 = 1 << 20;
+
+/// A start-screen picture file's bytes, or `None` when it can't be read or is over
+/// [`MAX_THUMBNAIL_BYTES`]. Never holds more than the cap in memory, so a huge or sparse file
+/// in a shared template folder can't exhaust it before the PNG decoder's own limits apply.
+pub fn read_thumbnail_file(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX_THUMBNAIL_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    u64::try_from(bytes.len()).is_ok_and(|n| n <= MAX_THUMBNAIL_BYTES).then_some(bytes)
 }
 
 /// Keeps a recent file's picture (a small PNG) for the start screen.
@@ -1732,5 +1746,19 @@ mod tests {
         assert_eq!(data_home_for(&with(Some("relative"))), Some(PathBuf::from("/home/a b/.local/share")), "a relative XDG_DATA_HOME is ignored");
         // This test process is not portable: no marker beside the test binary.
         assert_eq!(placement().portable, None);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_thumbnail_file_over_the_cap_is_skipped_not_loaded() {
+        let dir = std::env::temp_dir().join(format!("anicraft-thumb-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (small, big) = (dir.join("small.png"), dir.join("big.png"));
+        std::fs::write(&small, b"tiny").unwrap();
+        std::fs::write(&big, vec![0u8; MAX_THUMBNAIL_BYTES as usize + 1]).unwrap();
+        assert_eq!(read_thumbnail_file(&small), Some(b"tiny".to_vec()));
+        assert_eq!(read_thumbnail_file(&big), None, "over the cap");
+        assert_eq!(read_thumbnail_file(&dir.join("missing.png")), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
