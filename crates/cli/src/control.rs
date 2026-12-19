@@ -49,23 +49,18 @@ pub const PORT_ENV: &str = "ANICRAFT_CONTROL_PORT";
 /// The file the app writes in the settings folder while its control port is open.
 pub const CONTROL_FILE: &str = "control.json";
 
-/// AniCraft's settings folder: %APPDATA%\AniCraft, ~/Library/Application Support/AniCraft, or
-/// $XDG_CONFIG_HOME/anicraft (default ~/.config/anicraft). The shell's `platform::config_dir`
-/// owns this rule; a shell test keeps the two the same (this crate can't use the shell).
+/// AniCraft's settings folder: portable `data/` beside the marker (ADR 0094), or the profile
+/// folder (%APPDATA%\AniCraft, and the like). The shell's `platform::config_dir` uses the same
+/// rule in `anicraft_engine::install`; a shell test keeps the two the same.
 pub fn settings_dir() -> Option<PathBuf> {
-    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-    if cfg!(windows) {
-        env("APPDATA").map(|p| p.join("AniCraft"))
-    } else if cfg!(target_os = "macos") {
-        env("HOME").map(|p| p.join("Library").join("Application Support").join("AniCraft"))
-    } else {
-        env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config"))).map(|p| p.join("anicraft"))
-    }
+    #[cfg(target_arch = "wasm32")]
+    return None;
+    #[cfg(not(target_arch = "wasm32"))]
+    anicraft_engine::install::settings_dir()
 }
 
-/// Where the bridge looks for `control.json`: `ANICRAFT_CONTROL_FILE` when set (a portable
-/// install keeps the file in its own data folder, which this crate can't find), else the
-/// settings folder.
+/// Where the bridge looks for `control.json`: `ANICRAFT_CONTROL_FILE` when set, else the
+/// settings folder ([`settings_dir`]).
 pub fn control_file() -> Option<PathBuf> {
     std::env::var_os(FILE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| settings_dir().map(|d| d.join(CONTROL_FILE)))
 }
