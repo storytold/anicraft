@@ -388,7 +388,7 @@ fn set_transform(s: &mut Session, p: &Value) -> Result<Value> {
     let in_unit = |id: &ElementId| units.iter().any(|(ids, _)| ids.contains(id));
     let mut els = s.selected_elements_mut()?;
     for e in els.iter_mut().filter(|e| !in_unit(&e.id)) {
-        let mut d: Decomposed = e.transform.decompose();
+        let mut d: Decomposed = e.transform.decompose().signed_scale();
         if let Some(v) = x {
             d.tx = v;
         }
@@ -446,7 +446,7 @@ fn raw_drawings(s: &Session) -> Vec<(Vec<ElementId>, anicraft_geom::Rect)> {
 /// The stage-space change that gives `reference` the asked-for `[x, y, sx, sy, rotation°]`:
 /// scale, rotation and skew about `pivot`, then a move for the position.
 fn drawing_change(reference: &Affine, pivot: Vec2, [x, y, sx, sy, rot]: [Option<f32>; 5]) -> Affine {
-    let from = reference.decompose();
+    let from = reference.decompose().signed_scale();
     let mut to = from;
     if let Some(v) = sx {
         to.sx = v;
