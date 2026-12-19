@@ -13,7 +13,9 @@
 use crate::history::StateId;
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Selection, Session};
-use anicraft_doc::{ColorEffect, Document, Element, ElementId, ElementKind, Keyframe, Layer, LayerId, LayerKind, LoopMode, Symbol, SymbolId, SymbolKind, Timeline};
+use anicraft_doc::{
+    ColorEffect, Document, Element, ElementId, ElementKind, Keyframe, Layer, LayerId, LayerKind, LoopMode, Symbol, SymbolId, SymbolKind, Timeline,
+};
 use anicraft_geom::{Affine, Vec2};
 use serde_json::{Value, json};
 use std::hash::{Hash, Hasher};
@@ -31,7 +33,15 @@ pub fn specs() -> Vec<CommandSpec> {
             false,
             edit as crate::RunFn,
         ),
-        c("symbol.exit", "Edit Document", "Edit", None, "{all?: bool} closes the open symbol (default: one level; all: back to the scene), selecting the instance it was opened from", false, exit),
+        c(
+            "symbol.exit",
+            "Edit Document",
+            "Edit",
+            None,
+            "{all?: bool} closes the open symbol (default: one level; all: back to the scene), selecting the instance it was opened from",
+            false,
+            exit,
+        ),
     ]
 }
 
@@ -153,13 +163,15 @@ pub(crate) fn edited_mut<'a>(doc: &'a mut Document, scene: usize, editing: &[Edi
     Ok(tl)
 }
 
-/// How the stage shows the open symbol: its space on the stage is `translate(origin) ·
-/// scale(scale)`. `in_place` when that is exactly where its instance stands, so the artwork
-/// around it shows too.
+/// How the stage shows the open symbol: its artwork placed by `at` — the instance's own
+/// transform when it was opened from one, so a rotated or scaled instance is edited as it
+/// stands (#811). `origin` and `scale` are the camera's pan and zoom. `in_place` when `at`
+/// is exactly where its instance stands, so the artwork around it shows too.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EditView {
     pub origin: Vec2,
     pub scale: f32,
+    pub at: Affine,
     pub in_place: bool,
 }
 
@@ -231,7 +243,15 @@ impl Session {
     }
 
     fn enter_level(&mut self, open: Opened, instance: Option<(LayerId, ElementId)>, transform: Affine, frame: u32) {
-        self.editing.push(EditLevel { open, instance, transform, layer: self.layer, frame: self.frame, selection: std::mem::take(&mut self.selection), back: None });
+        self.editing.push(EditLevel {
+            open,
+            instance,
+            transform,
+            layer: self.layer,
+            frame: self.frame,
+            selection: std::mem::take(&mut self.selection),
+            back: None,
+        });
         // The top layer inside, at the frame the instance shows.
         self.layer = self.timeline().layers.first().map_or(LayerId(0), |l| l.id);
         self.frame = frame.min(self.timeline().frame_count().saturating_sub(1));
@@ -261,16 +281,16 @@ impl Session {
         while self.exit_level() {}
     }
 
-    /// How the stage shows the open symbol, `None` on the stage itself. In place when its
-    /// instance is only moved and scaled evenly (the editor's view can follow that exactly);
-    /// otherwise upright and at full size, with its registration point where the instance's is.
+    /// How the stage shows the open symbol, `None` on the stage itself. Opened from an
+    /// instance, the artwork keeps that instance's transform — rotation and all (#811) — and
+    /// the stage shows around it dimmed; opened from the Library, it stands alone, centred.
     pub fn edit_view(&self) -> Option<EditView> {
         let l = self.editing.last()?;
-        let [a, b, c, d, e, f] = l.transform.m;
-        let origin = Vec2::new(e, f);
-        let even = b.abs() < 1e-5 && c.abs() < 1e-5 && a > 1e-4 && (a - d).abs() <= 1e-4 * a.max(1.0);
-        let in_place = even && self.editing.iter().all(|l| l.instance.is_some());
-        Some(if in_place { EditView { origin, scale: a, in_place } } else { EditView { origin, scale: 1.0, in_place: false } })
+        let origin = l.transform.translation();
+        let s = l.transform.mean_scale();
+        let scale = if s > 1e-4 { s } else { 1.0 };
+        let in_place = self.editing.iter().all(|l| l.instance.is_some());
+        Some(EditView { origin, scale, at: l.transform, in_place })
     }
 
     /// What the stage draws (ADR 0045): the document at the playhead; while a symbol is open, its
@@ -324,7 +344,7 @@ impl Session {
         let mut tl = Timeline::default();
         // The open symbol, in front.
         // The open symbol, in front.
-        let at = Affine::translate(view.origin.x, view.origin.y).mul(&Affine::scale(view.scale, view.scale));
+        let at = view.at;
         let open = edited(&base, self.scene, &self.editing).clone();
         // A button's hit area over the state being edited, translucent (ADR 0057).
         if let Some((tint, alpha)) = hit {
@@ -334,8 +354,11 @@ impl Session {
         let layer = placed(&mut doc, open.clone(), at, self.frame, ColorEffect::default());
         let mut front = Front { layer: layer.id, timeline: open, frame: self.frame, at, parent: None };
         tl.layers.push(layer);
-        // Around it, dimmed: each timeline below, without the instance opened from it.
-        if view.in_place {
+        // Around it, dimmed: each timeline below, without the instance opened from it. Drawn
+        // whenever the symbol was opened from an instance on the stage, even one rotated or
+        // unevenly scaled (#810); the artwork keeps the instance's transform (#811). From the
+        // Library it stands alone.
+        if self.editing.iter().all(|l| l.instance.is_some()) {
             for (i, l) in self.editing.iter().enumerate().rev() {
                 let parent = i.checked_sub(1).and_then(|j| self.editing.get(j));
                 let below = edited(&base, self.scene, self.editing.get(..i).unwrap_or_default()).clone();
@@ -400,14 +423,30 @@ fn hit_timeline(tl: &Timeline) -> Timeline {
 /// with colour effect `color` (a symbol added to `doc`, which is only drawn).
 fn placed(doc: &mut Document, timeline: Timeline, transform: Affine, frame: u32, color: ColorEffect) -> Arc<Layer> {
     let symbol = SymbolId(doc.alloc_id());
-    doc.library.push(Arc::new(Symbol { id: symbol, name: String::new(), kind: SymbolKind::Graphic, linkage: None, scale_grid_kept: None, scale_grid: None, timeline }));
+    doc.library.push(Arc::new(Symbol {
+        id: symbol,
+        name: String::new(),
+        kind: SymbolKind::Graphic,
+        linkage: None,
+        scale_grid_kept: None,
+        scale_grid: None,
+        timeline,
+    }));
     let mut k = Keyframe::new(0, 1);
     k.elements.push(Arc::new(Element {
         id: ElementId(doc.alloc_id()),
         name: String::new(),
         transform,
         color,
-        kind: ElementKind::Symbol { symbol, loop_mode: LoopMode::SingleFrame, first_frame: frame, blend: Default::default(), filters: Vec::new(), events: Vec::new(), pivot: None },
+        kind: ElementKind::Symbol {
+            symbol,
+            loop_mode: LoopMode::SingleFrame,
+            first_frame: frame,
+            blend: Default::default(),
+            filters: Vec::new(),
+            events: Vec::new(),
+            pivot: None,
+        },
     }));
     let mut layer = Layer::new(LayerId(doc.alloc_id()), "");
     layer.keyframes.push(Arc::new(k));
@@ -426,11 +465,24 @@ impl Session {
         let l = tl.layer_mut(layer).ok_or_else(|| EngineError::State("that drawing object's layer is gone".into()))?;
         let k = l.keyframe_index_at(frame).ok_or_else(|| EngineError::State("no keyframe here".into()))?;
         let kf = l.keyframe_mut(k).ok_or_else(|| EngineError::State("no keyframe here".into()))?;
-        let at = kf.elements.iter().position(|e| e.id == id).ok_or_else(|| EngineError::State("that drawing object is not on this keyframe".into()))?;
+        let at =
+            kf.elements.iter().position(|e| e.id == id).ok_or_else(|| EngineError::State("that drawing object is not on this keyframe".into()))?;
         let Some(el) = kf.elements.get(at).cloned() else { return Err(EngineError::State("that drawing object is not on this keyframe".into())) };
         let ElementKind::Shape(sh) = &el.kind else { return Err(EngineError::State("that is not a drawing object".into())) };
-        let shape = Element { id: inner, name: String::new(), transform: Affine::IDENTITY, color: ColorEffect::None, kind: ElementKind::Shape(anicraft_doc::Shape { merge: true, ..sh.clone() }) };
-        let group = Element { id, name: el.name.clone(), transform: el.transform, color: el.color, kind: ElementKind::group(inner_layer, vec![Arc::new(shape)]) };
+        let shape = Element {
+            id: inner,
+            name: String::new(),
+            transform: Affine::IDENTITY,
+            color: ColorEffect::None,
+            kind: ElementKind::Shape(anicraft_doc::Shape { merge: true, ..sh.clone() }),
+        };
+        let group = Element {
+            id,
+            name: el.name.clone(),
+            transform: el.transform,
+            color: el.color,
+            kind: ElementKind::group(inner_layer, vec![Arc::new(shape)]),
+        };
         if let Some(slot) = kf.elements.get_mut(at) {
             *slot = Arc::new(group);
         }
@@ -476,7 +528,13 @@ impl Session {
                     _ => None,
                 };
                 if let (ElementKind::Shape(sh), Some(color)) = (&only.kind, color) {
-                    let object = Element { id, name: group.name.clone(), transform: group.transform.mul(&only.transform), color, kind: ElementKind::Shape(anicraft_doc::Shape { merge: false, ..sh.clone() }) };
+                    let object = Element {
+                        id,
+                        name: group.name.clone(),
+                        transform: group.transform.mul(&only.transform),
+                        color,
+                        kind: ElementKind::Shape(anicraft_doc::Shape { merge: false, ..sh.clone() }),
+                    };
                     if let Some(slot) = kf.elements.get_mut(at) {
                         *slot = Arc::new(object);
                     }
@@ -592,7 +650,9 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // A drawing object opens the same way (ADR 0080), as a group of its one raw shape.
     if matches!(&el.kind, ElementKind::Shape(sh) if !sh.merge && sh.warp.is_some()) {
-        return Err(EngineError::State("that drawing object is warped (Asset Warp): edit it with its pins, or remove its warp to edit its outline".into()));
+        return Err(EngineError::State(
+            "that drawing object is warped (Asset Warp): edit it with its pins, or remove its warp to edit its outline".into(),
+        ));
     }
     if matches!(&el.kind, ElementKind::Shape(sh) if !sh.merge) {
         if crate::cmds_group::open_groups(s) + 1 > anicraft_doc::MAX_GROUP_DEPTH {
@@ -607,7 +667,9 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         }
         return Ok(editing_json(s));
     }
-    let ElementKind::Symbol { symbol, loop_mode, first_frame, .. } = el.kind else { return Err(EngineError::State("that is not a symbol instance, a group or a drawing object".into())) };
+    let ElementKind::Symbol { symbol, loop_mode, first_frame, .. } = el.kind else {
+        return Err(EngineError::State("that is not a symbol instance, a group or a drawing object".into()));
+    };
     let sym = s.doc.symbol(symbol).ok_or_else(|| EngineError::State("that instance's symbol is missing from the Library".into()))?;
     if s.editing.iter().any(|l| l.symbol() == Some(symbol)) {
         return Err(EngineError::State("that symbol is open already".into()));
@@ -639,7 +701,9 @@ pub(crate) fn editing_json(s: &Session) -> Value {
         .iter()
         .map(|l| match l.symbol() {
             Some(id) => json!({"symbol": id.0, "name": s.doc.symbol(id).map(|x| x.name.clone()), "instance": l.instance.map(|(_, e)| e.0)}),
-            None if l.open == Opened::Drawing => json!({"drawing": l.instance.map(|(_, e)| e.0), "name": "Drawing Object", "instance": l.instance.map(|(_, e)| e.0)}),
+            None if l.open == Opened::Drawing => {
+                json!({"drawing": l.instance.map(|(_, e)| e.0), "name": "Drawing Object", "instance": l.instance.map(|(_, e)| e.0)})
+            }
             None => json!({"group": l.instance.map(|(_, e)| e.0), "name": "Group", "instance": l.instance.map(|(_, e)| e.0)}),
         })
         .collect();
