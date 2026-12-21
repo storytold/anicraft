@@ -569,6 +569,23 @@ fn break_apart_refuses_a_symbol_with_parented_layers() {
 }
 
 #[test]
+fn a_parented_symbol_duplicates_with_its_links_and_break_apart_still_refuses_it() {
+    let (mut s, [a, b, _]) = three_layers();
+    s.execute("layer.set_parent", &json!({"layer": b.0, "parent": a.0})).unwrap();
+    let v = s.execute("modify.layers_to_symbol", &json!({"layers": [a.0, b.0]})).unwrap();
+    let dup = s.execute("library.duplicate", &json!({"symbol": v["symbol"]})).unwrap();
+    let copy = s.doc.symbol(anicraft_doc::SymbolId(dup["symbol"].as_u64().unwrap())).unwrap();
+    let (ca, cb) = (&copy.timeline.layers[0], &copy.timeline.layers[1]);
+    assert_ne!(ca.id, a, "the copy has layers of its own");
+    assert_eq!(cb.rig_parent, Some(ca.id), "the copy's follower follows the copy's own layer");
+    let before = s.doc.clone();
+    s.frame = 0;
+    let err = s.execute("modify.break_apart_to_layers", &json!({})).unwrap_err().to_string();
+    assert!(err.contains("layer parenting"), "{err}");
+    assert_eq!(s.doc, before, "a refused break apart changes nothing");
+}
+
+#[test]
 fn symbol_and_layer_conversions_say_why_they_can_t() {
     let (mut s, [a, _, _]) = three_layers();
     let before = s.doc.clone();
