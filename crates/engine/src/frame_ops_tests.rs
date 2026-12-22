@@ -578,8 +578,13 @@ fn a_parented_symbol_duplicates_with_its_links_and_break_apart_still_refuses_it(
     let (ca, cb) = (&copy.timeline.layers[0], &copy.timeline.layers[1]);
     assert_ne!(ca.id, a, "the copy has layers of its own");
     assert_eq!(cb.rig_parent, Some(ca.id), "the copy's follower follows the copy's own layer");
-    let before = s.doc.clone();
+    // An instance of the copy, on a layer of its own and the only thing selected: the refusal is
+    // the copy's, not the original's.
     s.frame = 0;
+    s.execute("layer.new", &json!({})).unwrap();
+    let placed = s.execute("library.place", &json!({"symbol": dup["symbol"]})).unwrap();
+    s.select_only([ElementId(placed["element"].as_u64().unwrap())]);
+    let before = s.doc.clone();
     let err = s.execute("modify.break_apart_to_layers", &json!({})).unwrap_err().to_string();
     assert!(err.contains("layer parenting"), "{err}");
     assert_eq!(s.doc, before, "a refused break apart changes nothing");
