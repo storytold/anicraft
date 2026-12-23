@@ -714,6 +714,30 @@ mod tests {
     }
 
     #[test]
+    fn keyboard_shortcuts_sits_next_to_preferences_in_edit() {
+        let (_, mut app, ctx) = tree(|_, _| {});
+        let cmds = anicraft_engine::commands();
+        let labels = |app: &mut App, top: &str| -> Vec<String> {
+            let mut out = None;
+            for _ in 0..2 {
+                let mut r = ctx.run_ui(input(app.prefs.ui_scale), |ui| crate::menus::menu_contents(app, ui, top, &cmds));
+                r.textures_delta.clear();
+                out = r.platform_output.accesskit_update;
+            }
+            out.map(|t| t.nodes.into_iter().filter_map(|(_, n)| n.label().map(str::to_string)).collect()).unwrap_or_default()
+        };
+        let edit = labels(&mut app, "Edit");
+        let help = labels(&mut app, "Help");
+        let shortcuts = edit.iter().position(|l| l == "Keyboard Shortcuts");
+        assert!(shortcuts.is_some(), "Edit has Keyboard Shortcuts: {edit:?}");
+        assert!(!help.iter().any(|l| l == "Keyboard Shortcuts"), "Help has no Keyboard Shortcuts");
+        if crate::platform::OS != crate::platform::Os::Mac {
+            let prefs = edit.iter().position(|l| l.starts_with("Preferences")).expect("Edit has Preferences…");
+            assert_eq!(shortcuts, Some(prefs + 1), "Keyboard Shortcuts sits right next to Preferences…");
+        }
+    }
+
+    #[test]
     fn access_keys_take_the_first_free_letter() {
         let keys = crate::menus::access_keys(&["File", "Edit", "View", "Insert", "Modify", "Commands", "Control", "Window", "Help"]);
         let letters: String = keys.iter().map(|k| k.map_or('-', |(_, c)| c)).collect();
