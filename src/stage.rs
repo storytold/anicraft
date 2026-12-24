@@ -14,6 +14,7 @@
 //! zoom rests. With no render thread (the browser) moving around the stage draws for at most
 //! `INLINE_BUDGET` of a frame.
 
+use crate::interface::EditorUi as _;
 use crate::app::{App, Drag, Tool, XfKind};
 use crate::prefs::RenderMode;
 use crate::theme::{T, to_color32};
@@ -354,6 +355,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let tool_menu = app.tool_flyout.blocks_stage(ui.ctx());
     let resp = ui.allocate_rect(canvas, if array_active || picker.is_some() || tool_menu { Sense::hover() } else { Sense::click_and_drag() });
     // The drawing surface: Ctrl+F6 lands here, and screen readers hear the tool in hand.
+    crate::interface::stage(ui.ctx(), resp.id);
     crate::a11y::anchor(ui, crate::a11y::Region::Stage, canvas, &resp);
     let show_edges = !app.s.aids.hide_edges;
     let size = vec2(app.s.doc.stage.width as f32, app.s.doc.stage.height as f32);
@@ -1131,7 +1133,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             for id in ["edit.paste", "edit.paste_in_place", "edit.select_all", "timeline.insert_keyframe", "timeline.insert_blank_keyframe"] {
                 crate::menus::cmd_item(app, ui, id);
             }
-            ui.separator();
+            ui.rule();
             for id in ["edit.undo", "edit.redo"] {
                 crate::menus::cmd_item(app, ui, id);
             }
@@ -1139,7 +1141,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             for id in ["edit.cut", "edit.copy", "edit.paste", "edit.duplicate", "edit.delete"] {
                 crate::menus::cmd_item(app, ui, id);
             }
-            ui.separator();
+            ui.rule();
             ui.menu_button(tr!("Transform"), |ui| {
                 for id in ["modify.rotate_cw", "modify.rotate_ccw", "modify.flip_h", "modify.flip_v"] {
                     crate::menus::cmd_item(app, ui, id);
@@ -1150,7 +1152,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     crate::menus::cmd_item(app, ui, id);
                 }
             });
-            ui.separator();
+            ui.rule();
             for id in ["modify.convert_to_symbol", "modify.break_apart", "modify.break_apart_to_layers", "modify.distribute_to_layers", "modify.distribute_to_keyframes", "modify.group", "modify.ungroup"] {
                 crate::menus::cmd_item(app, ui, id);
             }
@@ -1165,7 +1167,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     crate::menus::cmd_item(app, ui, id);
                 }
             });
-            ui.separator();
+            ui.rule();
             for id in ["timeline.insert_keyframe", "timeline.create_tween", "timeline.create_shape_tween", "edit.deselect"] {
                 crate::menus::cmd_item(app, ui, id);
             }

@@ -1,6 +1,7 @@
 //! The AniCraft shell: view state plus the frame loop. Document changes go through
 //! `Session::execute`, so everything here is also reachable headless.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::theme::{self, T};
 use crate::{autosave, dialogs, keymap, menus, motion_editor, panels, pathtools, platform, prefs, stage, timeline};
@@ -862,6 +863,7 @@ impl App {
 
     /// The app on an egui context (the window's, or a headless one in tests).
     pub fn with_context(ctx: &egui::Context, session: Session, shot: Option<PathBuf>) -> App {
+        crate::interface::install(ctx);
         theme::apply(ctx);
         platform::pointer_feel(ctx);
         let shot_mode = shot.is_some();
@@ -1105,6 +1107,7 @@ impl App {
             app.themes = crate::theme_file::Library::scan(dir);
         }
         app.apply_prefs(ctx);
+        crate::interface::before_input(ctx, app.prefs.ui_scale);
         crate::brushtool::restore(&mut app);
         app.decode_sounds();
         app.status_ok(tr!("Welcome to AniCraft. Press Enter to play the sample animation."));
@@ -5017,10 +5020,10 @@ impl App {
                 submit = true;
             }
             ui.horizontal(|ui| {
-                if ui.button(tr!("OK")).clicked() {
+                if ui.action(tr!("OK")).clicked() {
                     submit = true;
                 }
-                if ui.button(tr!("Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+                if ui.action(tr!("Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                     cancel = true;
                 }
             });
@@ -5048,17 +5051,17 @@ impl App {
             ui.add(egui::Image::new((app_mark(ctx).id(), egui::vec2(64.0, 64.0))));
             ui.heading(crate::platform::name());
             if nightly {
-                ui.label(tr!("Version {version}", version = env!("ANICRAFT_BUILT_VERSION")));
+                ui.caption(tr!("Version {version}", version = env!("ANICRAFT_BUILT_VERSION")));
                 let commit = env!("ANICRAFT_BUILD_SHA");
-                ui.label(tr!("Built from commit {commit}", commit = &commit[..12.min(commit.len())]));
-                ui.label(tr!("This preview build is managed by ArtCraft Launcher; its updates come from there."));
+                ui.caption(tr!("Built from commit {commit}", commit = &commit[..12.min(commit.len())]));
+                ui.caption(tr!("This preview build is managed by ArtCraft Launcher; its updates come from there."));
             } else {
-                ui.label(tr!("Version {version} · {stage}", version = env!("ANICRAFT_BUILT_VERSION"), stage = crate::i18n::t(RELEASE_STAGE)));
+                ui.caption(tr!("Version {version} · {stage}", version = env!("ANICRAFT_BUILT_VERSION"), stage = crate::i18n::t(RELEASE_STAGE)));
             }
-            ui.label(tr!("Open-source 2D vector animation studio, written in Rust."));
-            ui.label(trn!("{n} engine command — all available headless via anicraft-cli.", "{n} engine commands — all available headless via anicraft-cli.", commands().len()));
+            ui.caption(tr!("Open-source 2D vector animation studio, written in Rust."));
+            ui.caption(trn!("{n} engine command — all available headless via anicraft-cli.", "{n} engine commands — all available headless via anicraft-cli.", commands().len()));
             ui.colored_label(T.text_dim, "MIT OR Apache-2.0"); // i18n-exempt: licence identifiers
-            ui.label(theme::text(theme::Type::Caption, tr!("Typefaces: {fonts}", fonts = theme::font_summary())));
+            ui.caption(theme::text(theme::Type::Caption, tr!("Typefaces: {fonts}", fonts = theme::font_summary())));
         });
         crate::a11y::name_title_bar(&shown, title);
         self.show_about = open;
@@ -5084,24 +5087,24 @@ impl App {
         ];
         let mut opened: Option<Result<(), String>> = None;
         let shown = crate::windows::new(ctx, tr!("Project Files")).id(egui::Id::unique("files_window")).open(&mut open).collapsible(false).resizable(false).default_width(620.0).show(ctx, |ui| {
-            ui.label(theme::text(theme::Type::Label, tr!("Where AniCraft's documents and files are on this computer")));
+            ui.caption(theme::text(theme::Type::Label, tr!("Where AniCraft's documents and files are on this computer")));
             ui.add_space(4.0);
             egui::Grid::new("files").num_columns(3).spacing([10.0, 6.0]).striped(true).show(ui, |ui| {
                 for (label, path) in &entries {
-                    ui.label(theme::text(theme::Type::Body, *label).strong());
-                    ui.label(theme::text(theme::Type::Path, path.display().to_string()).color(if path.exists() { T.text } else { T.text_faint }));
-                    if ui.add_enabled(path.exists(), egui::Button::new(tr!("Open"))).named(&tr!("Open {label}", label = label)).clicked() {
+                    ui.caption(theme::text(theme::Type::Body, *label).strong());
+                    ui.caption(theme::text(theme::Type::Path, path.display().to_string()).color(if path.exists() { T.text } else { T.text_faint }));
+                    if ui.add_enabled(path.exists(), crate::interface::Action::new(tr!("Open"))).named(&tr!("Open {label}", label = label)).clicked() {
                         opened = Some(open_in_system(path));
                     }
                     ui.end_row();
                 }
                 let doc = self.s.path.as_ref().map_or_else(|| tr!("not saved yet (File › Save)").to_string(), |p| p.display().to_string());
-                ui.label(theme::text(theme::Type::Body, tr!("Current document")).strong());
-                ui.label(theme::text(theme::Type::Path, doc));
+                ui.caption(theme::text(theme::Type::Body, tr!("Current document")).strong());
+                ui.caption(theme::text(theme::Type::Path, doc));
                 ui.end_row();
             });
             ui.add_space(4.0);
-            ui.label(theme::text(theme::Type::Caption, tr!("Saved documents and exports go where you type in the save box; a plain name lands in the folder AniCraft was started from.")));
+            ui.caption(theme::text(theme::Type::Caption, tr!("Saved documents and exports go where you type in the save box; a plain name lands in the folder AniCraft was started from.")));
         });
         crate::a11y::name_title_bar(&shown, tr!("Project Files"));
         match opened {
@@ -5243,6 +5246,7 @@ impl eframe::App for App {
     /// pressed and released over two frames before they begin, as a person's would be, then a
     /// scroll to the end of what it opened.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::interface::before_input(ctx, self.prefs.ui_scale);
         // Native focus loss does not send a click outside the menu.
         if raw.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(false))) {
             egui::Popup::close_all(ctx);
@@ -5409,6 +5413,7 @@ impl App {
         }
         self.view.sync_display_scale(ctx.pixels_per_point());
         self.press_scripted_key(&ctx);
+        self.menu_keys.release_title(&ctx);
         let cancel_tools = self.modal_open() || self.s.array_preview_active() || self.dock_view.drag.is_some() || !self.panel_visible(crate::dock::Panel::Tools);
         self.tool_flyout.prepare(&ctx, cancel_tools);
         if !self.tool_flyout.dismissed_here(&ctx) {
@@ -5537,7 +5542,7 @@ impl App {
         // Close a coalesced edit (property drags) once nothing is being dragged or typed.
         // Array, plug-ins and Convert Audio to Keyframes keep their preview open until an
         // explicit exit.
-        if self.s.in_gesture() && !self.s.array_preview_active() && self.plugin_dialog.is_none() && self.audio_keys.is_none() && self.drag == Drag::None && !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) {
+        if self.s.in_gesture() && !self.s.array_preview_active() && self.plugin_dialog.is_none() && self.audio_keys.is_none() && self.drag == Drag::None && !ctx.egui_is_using_pointer() && (ctx.memory(|m| m.focused().is_none()) || crate::interface::number_committed(&ctx)) {
             self.s.end_gesture();
         }
 

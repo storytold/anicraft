@@ -1,6 +1,7 @@
 //! The Create New Symbol dialog (Ctrl+F8, #655): creates an empty symbol in the Library with a
 //! chosen name, type and folder, and opens it for editing via `library.new_symbol`.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::App;
 use crate::theme::{FORM_LABEL_DOCK, T, Type, form_row, text};
@@ -61,12 +62,12 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             }
         });
         form_row(ui, FORM_LABEL_DOCK, tr!("Type"), |ui| {
-            egui::ComboBox::from_id_salt("new_symbol_kind")
+            crate::interface::Picker::new("new_symbol_kind")
                 .width(200.0)
                 .selected_text(crate::panels::symbol_kind_label(d.kind))
                 .show_ui(ui, |ui| {
                     for k in KINDS {
-                        if ui.selectable_label(d.kind == k, crate::panels::symbol_kind_label(k)).clicked() {
+                        if ui.choice(d.kind == k, crate::panels::symbol_kind_label(k)).clicked() {
                             d.kind = k;
                         }
                     }
@@ -75,17 +76,17 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 .set_name(tr!("Type"));
         });
         form_row(ui, FORM_LABEL_DOCK, tr!("Folder"), |ui| {
-            egui::ComboBox::from_id_salt("new_symbol_folder")
+            crate::interface::Picker::new("new_symbol_folder")
                 .width(200.0)
                 .selected_text(folder_label(doc, d.folder))
                 .show_ui(ui, |ui| {
                     egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                        if ui.selectable_label(d.folder.is_none(), tr!("Library (top level)")).clicked() {
+                        if ui.choice(d.folder.is_none(), tr!("Library (top level)")).clicked() {
                             d.folder = None;
                             d.error = None;
                         }
                         for (f, path) in &folders {
-                            if ui.selectable_label(d.folder == Some(*f), path.as_str()).clicked() {
+                            if ui.choice(d.folder == Some(*f), path.as_str()).clicked() {
                                 d.folder = Some(*f);
                                 d.error = None;
                             }
@@ -97,14 +98,14 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 .set_name(tr!("Folder"));
         });
         if let Some(err) = &d.error {
-            ui.label(text(Type::Caption, err).color(T.error));
+            ui.caption(text(Type::Caption, err).color(T.error));
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button(tr!("OK")).clicked() {
+            if ui.action(tr!("OK")).clicked() {
                 submit = true;
             }
-            if ui.button(tr!("Cancel")).clicked() {
+            if ui.action(tr!("Cancel")).clicked() {
                 cancel = true;
             }
         });

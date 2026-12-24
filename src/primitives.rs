@@ -2,7 +2,7 @@
 //! tools' options, and the same options in Properties for a primitive that is selected, where
 //! they change it after it is drawn (`modify.primitive`, one undo step per edit).
 
-use crate::a11y::Named;
+use crate::interface::EditorUi as _;
 use crate::app::{App, Tool};
 use crate::panels::{live, row, row_prose};
 use anicraft_engine::doc::ElementId;
@@ -57,7 +57,7 @@ impl Options {
 /// corners are. Returns whether a radius changed.
 fn radii_rows(ui: &mut egui::Ui, radii: &mut [f32; 4], linked: &mut bool, most: f32) -> bool {
     let mut changed = false;
-    let field = |ui: &mut egui::Ui, v: &mut f32, name: &str| ui.add(egui::DragValue::new(v).range(-most..=most).speed(0.25).max_decimals(1).suffix(" px")).named(name).on_hover_text(tr!("A negative radius turns the corner inwards.")).changed();
+    let field = |ui: &mut egui::Ui, v: &mut f32, name: &str| ui.add(crate::interface::Number::new(v).range(-most..=most).speed(0.25).max_decimals(1).suffix(" px").name(name)).on_hover_text(tr!("A negative radius turns the corner inwards.")).changed();
     if *linked {
         row(ui, tr!("Corner radius"), |ui| {
             let mut all = radii[0];
@@ -90,13 +90,12 @@ fn radii_rows(ui: &mut egui::Ui, radii: &mut [f32; 4], linked: &mut bool, most: 
 /// The oval's fields. Returns whether one changed.
 fn oval_rows(ui: &mut egui::Ui, start: &mut f32, end: &mut f32, inner: &mut f32, closed: &mut bool) -> bool {
     let mut changed = false;
-    let angle = |ui: &mut egui::Ui, v: &mut f32, name: &str| ui.add(egui::DragValue::new(v).range(0.0..=360.0).speed(1.0).max_decimals(1).suffix("°")).named(name).on_hover_text(tr!("Clockwise from three o'clock. Equal start and end angles draw the whole oval.")).changed();
+    let angle = |ui: &mut egui::Ui, v: &mut f32, name: &str| ui.add(crate::interface::Number::new(v).range(0.0..=360.0).speed(1.0).max_decimals(1).suffix("°").name(name)).on_hover_text(tr!("Clockwise from three o'clock. Equal start and end angles draw the whole oval.")).changed();
     row(ui, tr!("Start angle"), |ui| changed |= angle(ui, start, tr!("Start angle")));
     row(ui, tr!("End angle"), |ui| changed |= angle(ui, end, tr!("End angle")));
     row(ui, tr!("Inner radius"), |ui| {
         changed |= ui
-            .add(egui::DragValue::new(inner).range(0.0..=MAX_INNER * 100.0).speed(0.5).max_decimals(0).suffix(" %"))
-            .named(tr!("Inner radius"))
+            .add(crate::interface::Number::new(inner).range(0.0..=MAX_INNER * 100.0).speed(0.5).max_decimals(0).suffix(" %").name(tr!("Inner radius")))
             .on_hover_text(tr!("The hole in the middle, as a share of the oval's radius."))
             .changed();
     });
@@ -118,10 +117,10 @@ pub fn tool_rows(app: &mut App, ui: &mut egui::Ui) {
         }
         _ => return,
     }
-    if ui.button(tr!("Reset")).on_hover_text(tr!("Square corners; a whole, closed oval with no hole.")).clicked() {
+    if ui.action(tr!("Reset")).on_hover_text(tr!("Square corners; a whole, closed oval with no hole.")).clicked() {
         *o = Options { linked: o.linked, ..Options::default() };
     }
-    ui.label(crate::theme::text(crate::theme::Type::Caption, tr!("A primitive is always a drawing object. Its options stay editable here after it is drawn, until its outline is reshaped by hand.")));
+    ui.caption(crate::theme::text(crate::theme::Type::Caption, tr!("A primitive is always a drawing object. Its options stay editable here after it is drawn, until its outline is reshaped by hand.")));
 }
 
 /// The section's title for a selected primitive.
@@ -149,7 +148,7 @@ pub fn selected_rows(app: &mut App, ui: &mut egui::Ui, id: ElementId, p: Primiti
             if changed {
                 live(app, label, "modify.primitive", json!({"id": id.0, "radii": now}));
             }
-            if ui.button(tr!("Reset")).on_hover_text(tr!("Square corners.")).clicked() {
+            if ui.action(tr!("Reset")).on_hover_text(tr!("Square corners.")).clicked() {
                 app.run("modify.primitive", json!({"id": id.0, "radius": 0}));
             }
         }
@@ -158,7 +157,7 @@ pub fn selected_rows(app: &mut App, ui: &mut egui::Ui, id: ElementId, p: Primiti
             if oval_rows(ui, &mut s, &mut e, &mut i, &mut c) {
                 live(app, label, "modify.primitive", json!({"id": id.0, "start": s, "end": e, "inner": i, "close": c}));
             }
-            if ui.button(tr!("Reset")).on_hover_text(tr!("A whole, closed oval with no hole.")).clicked() {
+            if ui.action(tr!("Reset")).on_hover_text(tr!("A whole, closed oval with no hole.")).clicked() {
                 app.run("modify.primitive", json!({"id": id.0, "start": 0, "end": 0, "inner": 0, "close": true}));
             }
         }

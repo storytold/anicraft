@@ -10,6 +10,7 @@
 //! change takes back and runs again; OK closes the gesture (one undo step) and Cancel takes it
 //! back, as the plug-in dialog does.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::App;
 use crate::theme::{self, FORM_LABEL_DIALOG, T, TARGET, Type, font, form_row, text, with_type};
@@ -407,9 +408,9 @@ fn draw_graph(ui: &mut egui::Ui, d: &Dialog, g: &Graph) -> Option<u32> {
 fn choice(ui: &mut egui::Ui, widget: &str, name: &str, current: u64, list: &[(u64, String)], tip: &str) -> Option<u64> {
     let mut picked = None;
     let shown = list.iter().find(|(id, _)| *id == current).map_or_else(String::new, |(_, n)| n.clone());
-    egui::ComboBox::from_id_salt(egui::Id::unique(("audio_keys_choice", widget))).width(theme::fit(ui, 220.0)).selected_text(text(Type::Body, shown)).show_ui(ui, |ui| {
+    crate::interface::Picker::new(egui::Id::unique(("audio_keys_choice", widget))).width(theme::fit(ui, 220.0)).selected_text(text(Type::Body, shown)).show_ui(ui, |ui| {
         for (id, n) in list {
-            if ui.selectable_label(*id == current, text(Type::Body, n.clone())).clicked() && *id != current {
+            if ui.choice(*id == current, text(Type::Body, n.clone())).clicked() && *id != current {
                 picked = Some(*id);
             }
         }
@@ -447,11 +448,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let area = egui::Modal::default_area(id).anchor(egui::Align2::RIGHT_TOP, [-10.0, 72.0]);
     egui::Modal::new(id).area(area).backdrop_color(egui::Color32::TRANSPARENT).show(ctx, |ui| {
         ui.set_width(430.0);
-        ui.label(text(Type::Title, match d.kind {
+        ui.caption(text(Type::Title, match d.kind {
             Kind::Keys => tr!("Convert Audio to Keyframes"),
             Kind::Lips => tr!("Auto Lip-Sync"),
         }));
-        ui.label(text(Type::Caption, match d.kind {
+        ui.caption(text(Type::Caption, match d.kind {
             Kind::Keys => tr!("The sound's loudness on each frame keys a property of an object."),
             Kind::Lips => tr!("The speech picks a mouth for each frame: a first pass to polish by hand."),
         }));
@@ -468,11 +469,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     retarget = true;
                 }
             } else {
-                ui.label(text(Type::Body, src.sound.name.clone()));
+                ui.caption(text(Type::Body, src.sound.name.clone()));
             }
         });
         form_row(ui, FORM_LABEL_DIALOG, tr!("Frames"), |ui| {
-            ui.label(text(Type::Data, tr!("{from} to {to}", from = src.from + 1, to = src.to + 1)));
+            ui.caption(text(Type::Data, tr!("{from} to {to}", from = src.from + 1, to = src.to + 1)));
         });
         if drifts {
             // The keys are right for the frames; what is heard follows them only with Stream.
@@ -510,9 +511,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         }
         ui.add_space(2.0);
         ui.horizontal(|ui| {
-            ui.label(text(Type::Label, tr!("Frame")));
+            ui.caption(text(Type::Label, tr!("Frame")));
             let mut f = d.frame + 1;
-            if with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut f).range(src.from + 1..=src.to + 1).speed(0.2))).named(tr!("Frame shown on the stage")).changed() {
+            if with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut f).range(src.from + 1..=src.to + 1).speed(0.2))).named(tr!("Frame shown on the stage")).changed() {
                 d.frame = f.saturating_sub(1).clamp(src.from, src.to);
             }
             ui.add_space(8.0);
@@ -522,29 +523,29 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 (None, Some(n)) => trn!("{n} keyframe", "{n} keyframes", n as usize),
                 (None, None) => tr!("Preview is off").to_string(),
             };
-            ui.label(text(Type::Caption, summary));
+            ui.caption(text(Type::Caption, summary));
         });
         if theme::checkbox(ui, &mut d.preview, tr!("Preview on the stage and the timeline")).changed() {
             changed = true;
         }
         if let Some(e) = &d.error {
             ui.add_space(4.0);
-            ui.label(text(Type::Caption, e.clone()).color(T.error));
+            ui.caption(text(Type::Caption, e.clone()).color(T.error));
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if ui.add(egui::Button::new(tr!("Cancel")).min_size(vec2(96.0, TARGET + 4.0))).clicked() {
+            if ui.add(crate::interface::Action::new(tr!("Cancel")).min_size(vec2(96.0, TARGET + 4.0))).clicked() {
                 cancel = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let run = egui::Button::new(text(Type::Body, tr!("OK")).strong()).fill(T.accent_dim).min_size(vec2(96.0, TARGET + 4.0));
+                let run = crate::interface::Action::new(text(Type::Body, tr!("OK")).strong()).fill(T.accent_dim).min_size(vec2(96.0, TARGET + 4.0));
                 if ui.add(run).clicked() {
                     ok = true;
                 }
             });
         });
         ui.add_space(2.0);
-        ui.label(text(Type::Caption, tr!("Enter applies · Esc cancels · one undo step")));
+        ui.caption(text(Type::Caption, tr!("Enter applies · Esc cancels · one undo step")));
     });
     let (esc, enter) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Escape), i.consume_key(egui::Modifiers::NONE, Key::Enter)));
     cancel |= esc;
@@ -589,11 +590,11 @@ fn retargeted(app: &mut App) {
 fn key_settings(ui: &mut egui::Ui, d: &mut Dialog, stereo: bool, symbol_frames: Option<u32>) -> bool {
     let mut changed = false;
     form_row(ui, FORM_LABEL_DIALOG, tr!("Property"), |ui| {
-        egui::ComboBox::from_id_salt("audio_keys_property").width(theme::fit(ui, 160.0)).selected_text(text(Type::Body, crate::i18n::t(d.set.property.label()))).show_ui(ui, |ui| {
+        crate::interface::Picker::new("audio_keys_property").width(theme::fit(ui, 160.0)).selected_text(text(Type::Body, crate::i18n::t(d.set.property.label()))).show_ui(ui, |ui| {
             for p in KeyProperty::ALL {
                 // A first frame is a graphic symbol's.
                 let fits = p != KeyProperty::FirstFrame || symbol_frames.is_some();
-                let r = ui.add_enabled(fits, egui::Button::selectable(p == d.set.property, text(Type::Body, crate::i18n::t(p.label())))).on_disabled_hover_text(tr!("The object is not an instance of a graphic symbol"));
+                let r = ui.add_enabled(fits, crate::interface::Action::choice(p == d.set.property, text(Type::Body, crate::i18n::t(p.label())))).on_disabled_hover_text(tr!("The object is not an instance of a graphic symbol"));
                 if r.clicked() && p != d.set.property {
                     d.set.property = p;
                     (d.set.min, d.set.max) = p.defaults();
@@ -626,7 +627,7 @@ fn key_settings(ui: &mut egui::Ui, d: &mut Dialog, stereo: bool, symbol_frames: 
     ] {
         form_row(ui, FORM_LABEL_DIALOG, label, |ui| {
             let mut shown = *v + shift;
-            if with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut shown).range(lo..=hi).speed(speed).max_decimals(decimals).suffix(unit.clone()))).named(name).on_hover_text(tip).changed() {
+            if with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut shown).range(lo..=hi).speed(speed).max_decimals(decimals).suffix(unit.clone()))).named(name).on_hover_text(tip).changed() {
                 *v = shown - shift;
                 changed = true;
             }
@@ -646,9 +647,9 @@ fn key_settings(ui: &mut egui::Ui, d: &mut Dialog, stereo: bool, symbol_frames: 
     });
     if stereo {
         form_row(ui, FORM_LABEL_DIALOG, tr!("Channel"), |ui| {
-            egui::ComboBox::from_id_salt("audio_keys_channel").width(theme::fit(ui, 160.0)).selected_text(text(Type::Body, crate::i18n::t(d.set.channel.label()))).show_ui(ui, |ui| {
+            crate::interface::Picker::new("audio_keys_channel").width(theme::fit(ui, 160.0)).selected_text(text(Type::Body, crate::i18n::t(d.set.channel.label()))).show_ui(ui, |ui| {
                 for c in Channel::ALL {
-                    if ui.selectable_label(c == d.set.channel, text(Type::Body, crate::i18n::t(c.label()))).clicked() && c != d.set.channel {
+                    if ui.choice(c == d.set.channel, text(Type::Body, crate::i18n::t(c.label()))).clicked() && c != d.set.channel {
                         d.set.channel = c;
                         changed = true;
                     }
@@ -659,7 +660,7 @@ fn key_settings(ui: &mut egui::Ui, d: &mut Dialog, stereo: bool, symbol_frames: 
         });
     }
     form_row(ui, FORM_LABEL_DIALOG, tr!("Key every"), |ui| {
-        let r = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut d.set.step).range(1..=MAX_STEP).speed(0.1).suffix(" f"))).named(tr!("Frames between keys"));
+        let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut d.set.step).range(1..=MAX_STEP).speed(0.1).suffix(" f"))).named(tr!("Frames between keys"));
         changed |= r.on_hover_text(tr!("1 keys every frame that changes; 2 animates on twos, and so on")).changed();
     });
     form_row(ui, FORM_LABEL_DIALOG, tr!("Write"), |ui| {
@@ -688,7 +689,7 @@ fn lip_settings(ui: &mut egui::Ui, d: &mut Dialog, symbol: Option<&Symbol>, answ
         }
     });
     form_row(ui, FORM_LABEL_DIALOG, tr!("Hold each mouth"), |ui| {
-        let r = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut d.set.hold).range(1..=MAX_HOLD).speed(0.1).suffix(" f"))).named(tr!("Fewest frames a mouth is held"));
+        let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut d.set.hold).range(1..=MAX_HOLD).speed(0.1).suffix(" f"))).named(tr!("Fewest frames a mouth is held"));
         changed |= r.on_hover_text(tr!("The fewest frames a mouth is held, so it doesn't flicker; lips together are kept however short")).changed();
     });
     // Each mouth's frame of the symbol: by its frame labels until one is changed.
@@ -709,7 +710,7 @@ fn lip_settings(ui: &mut egui::Ui, d: &mut Dialog, symbol: Option<&Symbol>, answ
     });
     let current = current.unwrap_or_else(|| keys::default_mouths(sym));
     ui.add_space(2.0);
-    ui.label(text(Type::Label, tr!("Mouths: the frame of {symbol} for each sound", symbol = sym.name)));
+    ui.caption(text(Type::Label, tr!("Mouths: the frame of {symbol} for each sound", symbol = sym.name)));
     let list: Vec<(u64, String)> = (0..frames.min(500)).map(|f| (u64::from(f), frame_name(f))).collect();
     for (i, v) in Viseme::ALL.iter().enumerate() {
         form_row(ui, FORM_LABEL_DIALOG, crate::i18n::t(v.label()), |ui| {

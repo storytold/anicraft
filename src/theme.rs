@@ -7,6 +7,7 @@
 //! blocks, playhead, selection). Corners follow the role of a shape, not one global value:
 //! structure is square, controls are softened slightly, floating surfaces are rounder.
 
+use crate::interface::EditorUi as _;
 use egui::{Color32, CornerRadius, Shadow, Stroke, Visuals};
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -780,6 +781,7 @@ pub fn apply_user_theme(ctx: &egui::Context, base: Palette, tokens: Tokens) {
 }
 
 fn restyle(ctx: &egui::Context, t: Tokens) {
+    crate::interface::palette(ctx, t);
     let mut v = if t.dark { Visuals::dark() } else { Visuals::light() };
     v.panel_fill = t.panel;
     v.window_fill = t.panel_alt;
@@ -1108,7 +1110,7 @@ fn with_control_edges<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R
 }
 
 pub fn checkbox(ui: &mut egui::Ui, on: &mut bool, label: impl Into<egui::WidgetText>) -> egui::Response {
-    with_control_edges(ui, |ui| ui.checkbox(on, label))
+    with_control_edges(ui, |ui| ui.check(on, label))
 }
 
 pub fn radio_value<V: PartialEq>(ui: &mut egui::Ui, current: &mut V, value: V, label: impl Into<egui::WidgetText>) -> egui::Response {
@@ -1142,7 +1144,7 @@ pub fn form_row<R>(ui: &mut egui::Ui, label_w: f32, label: &str, add: impl FnOnc
     let gap = ui.spacing().item_spacing.x;
     let need: Option<f32> = ui.data(|d| d.get_temp(id));
     if need.is_some_and(|n| label_w + gap + n > avail + 0.5) {
-        ui.add(egui::Label::new(text(Type::Label, label)).wrap());
+        crate::interface::caption(ui, (text(Type::Label, label)).into(), egui::TextWrapMode::Wrap);
         return ui.horizontal_wrapped(add).inner;
     }
     let (r, used) = ui
@@ -1150,7 +1152,7 @@ pub fn form_row<R>(ui: &mut egui::Ui, label_w: f32, label: &str, add: impl FnOnc
             ui.allocate_ui_with_layout(egui::vec2(label_w, TARGET), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.set_min_size(egui::vec2(label_w, TARGET));
                 ui.set_max_width(label_w);
-                ui.add(egui::Label::new(text(Type::Label, label)).wrap());
+                crate::interface::caption(ui, (text(Type::Label, label)).into(), egui::TextWrapMode::Wrap);
             });
             let start = ui.cursor().left();
             let r = add(ui);
@@ -1172,7 +1174,7 @@ pub fn form_note(ui: &mut egui::Ui, label_w: f32, note: impl Into<egui::WidgetTe
     ui.horizontal(|ui| {
         // A row puts one item spacing between its label column and the controls.
         ui.add_space(label_w + ui.spacing().item_spacing.x);
-        ui.add(egui::Label::new(note).wrap());
+        crate::interface::caption(ui, (note).into(), egui::TextWrapMode::Wrap);
     });
 }
 

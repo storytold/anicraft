@@ -13,6 +13,7 @@
 //!
 //! View state only: what a colour is used for is the caller's (a tool's swatch, or a command).
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::theme::{T, Type, text, to_color32, with_type};
 use anicraft_engine::doc::Rgba;
@@ -317,7 +318,7 @@ pub(crate) fn picker(ui: &mut egui::Ui, popup: Id, c: &mut [u8; 4], alpha: bool,
                 ui.data_mut(|d| d.insert_temp(view_id, view));
             }
             if let Some(none) = none
-                && ui.selectable_label(*none, tr!("No colour")).on_hover_text(tr!("Draw without this colour")).clicked()
+                && ui.choice(*none, tr!("No colour")).on_hover_text(tr!("Draw without this colour")).clicked()
             {
                 *none = !*none;
                 changed = true;
@@ -363,13 +364,13 @@ pub(crate) fn picker(ui: &mut egui::Ui, popup: Id, c: &mut [u8; 4], alpha: bool,
         }
     }
     ui.add_space(4.0);
-    ui.label(text(Type::Caption, tr!("Or click anything on the stage to take its colour.")));
+    ui.caption(text(Type::Caption, tr!("Or click anything on the stage to take its colour.")));
     // Its own row, with the word on it. A bare percent beside the hex does not read as opacity.
     if alpha {
         ui.add_space(4.0);
         ui.horizontal(|ui| {
             let tip = tr!("Alpha: 0 % is clear, 100 % opaque");
-            ui.label(tr!("Alpha")).on_hover_text(tip);
+            ui.caption(tr!("Alpha")).on_hover_text(tip);
             let mut pct = f32::from(c[3]) / 255.0 * 100.0;
             ui.spacing_mut().slider_width = 148.0;
             // The theme's slider rail is the popup's own colour, so the bar would vanish into it.
@@ -380,7 +381,7 @@ pub(crate) fn picker(ui: &mut egui::Ui, popup: Id, c: &mut [u8; 4], alpha: bool,
                 v.selection.bg_fill = T.accent;
                 ui.add(egui::Slider::new(&mut pct, 0.0..=100.0).show_value(false))
             }).inner.named(name);
-            let num = with_type(ui, Type::Data, |ui| ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).suffix(" %").max_decimals(0).speed(0.5))).named(name);
+            let num = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Number::new(&mut pct).range(0.0..=100.0).suffix(" %").max_decimals(0).speed(0.5))).named(name);
             let r = bar.union(num);
             if r.on_hover_text(tip).changed() {
                 c[3] = (pct.clamp(0.0, 100.0) / 100.0 * 255.0).round() as u8;

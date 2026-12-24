@@ -8,6 +8,7 @@
 //! shows the first one's values, says "mixed" where they differ, and OK sets what was changed
 //! in the dialog on every one of them. A name is one layer's, so the Name field is off.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::App;
 use crate::theme::{FORM_LABEL_DIALOG, T, Type, form_row, text, to_color32};
@@ -124,7 +125,7 @@ fn type_label(ty: &str) -> &'static str {
 /// "mixed" after a row whose value differs across the dialog's layers, until it is changed here.
 fn mixed_note(ui: &mut egui::Ui, d: &LayerPropsDialog, keys: &[&str]) {
     if keys.iter().any(|k| d.mixed.iter().any(|m| m == k) && !d.touched.iter().any(|t| t == k)) {
-        ui.label(text(Type::Caption, tr!("mixed")).color(T.text_faint)).on_hover_text(tr!("The selected layers differ here; it shows the first one's. A change applies to all of them"));
+        ui.caption(text(Type::Caption, tr!("mixed")).color(T.text_faint)).on_hover_text(tr!("The selected layers differ here; it shows the first one's. A change applies to all of them"));
     }
 }
 
@@ -152,10 +153,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         if several {
             // Several layers: what OK does, and no name (a name is one layer's).
             let n = d.layers.len();
-            ui.label(text(Type::Caption, trn!("{n} layer selected: what you change here is set on it.", "{n} layers selected: what you change here is set on all of them.", n)));
+            ui.caption(text(Type::Caption, trn!("{n} layer selected: what you change here is set on it.", "{n} layers selected: what you change here is set on all of them.", n)));
             form_row(ui, FORM_LABEL_DIALOG, tr!("Name"), |ui| {
                 let mut names = trn!("{n} layer", "{n} layers", n);
-                ui.add_enabled(false, egui::TextEdit::singleline(&mut names).desired_width(f32::INFINITY)).named(tr!("Layer name")).on_disabled_hover_text(tr!("A name is one layer's: open Layer Properties with one layer selected to rename it"));
+                ui.add_enabled(false, crate::interface::Input::new(&mut names).desired_width(f32::INFINITY).name(tr!("Layer name"))).on_disabled_hover_text(tr!("A name is one layer's: open Layer Properties with one layer selected to rename it"));
             });
         } else {
             form_row(ui, FORM_LABEL_DIALOG, tr!("Name"), |ui| {
@@ -181,7 +182,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         });
         form_row(ui, FORM_LABEL_DIALOG, tr!("Type"), |ui| {
             if fixed {
-                ui.label(text(Type::Body, type_label(&d.ty)));
+                ui.caption(text(Type::Body, type_label(&d.ty)));
                 return;
             }
             ui.vertical(|ui| {
@@ -239,22 +240,22 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 let tip = tr!("How strongly the layer shows, in the movie and every export. Its artwork fades together, so overlapping parts don't show through each other; a folder fades the layers in it");
                 // A slider to drag and a field to type in, each with its own name.
                 ui.add(egui::Slider::new(&mut d.opacity, 0.0..=100.0).show_value(false)).on_hover_text(tip).set_name(tr!("Layer opacity"));
-                ui.add(egui::DragValue::new(&mut d.opacity).range(0.0..=100.0).suffix(" %").speed(1.0).max_decimals(0)).on_hover_text(tip).set_name(tr!("Layer opacity (percent)"));
+                ui.add(crate::interface::Number::new(&mut d.opacity).range(0.0..=100.0).suffix(" %").speed(1.0).max_decimals(0)).on_hover_text(tip).set_name(tr!("Layer opacity (percent)"));
                 mixed_note(ui, d, &["opacity"]);
             });
         }
         if let Some((path, missing)) = &video {
             form_row(ui, FORM_LABEL_DIALOG, tr!("Reference video"), |ui| {
                 ui.vertical(|ui| {
-                    ui.add(egui::Label::new(text(Type::Data, path.as_str())).truncate()).on_hover_text(path.as_str());
+                    crate::interface::caption(ui, (text(Type::Data, path.as_str())).into(), egui::TextWrapMode::Truncate).on_hover_text(path.as_str());
                     if *missing {
-                        ui.label(text(Type::Caption, tr!("This file is missing. Relink it to show the video again.")).color(T.error));
+                        ui.caption(text(Type::Caption, tr!("This file is missing. Relink it to show the video again.")).color(T.error));
                     }
                     ui.horizontal(|ui| {
-                        if ui.button(tr!("Relink…")).on_hover_text(tr!("Choose the video file again: where it moved to, or another video")).clicked() {
+                        if ui.action(tr!("Relink…")).on_hover_text(tr!("Choose the video file again: where it moved to, or another video")).clicked() {
                             relink = true;
                         }
-                        if ui.button(tr!("Remove Video")).on_hover_text(tr!("The layer stays; it no longer shows a video")).clicked() {
+                        if ui.action(tr!("Remove Video")).on_hover_text(tr!("The layer stays; it no longer shows a video")).clicked() {
                             remove_video = true;
                         }
                     });
@@ -262,12 +263,12 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             });
         }
         form_row(ui, FORM_LABEL_DIALOG, tr!("Layer height"), |ui| {
-            egui::ComboBox::from_id_salt("layer_props_height")
+            crate::interface::Picker::new("layer_props_height")
                 .width(96.0)
                 .selected_text(text(Type::Data, format!("{} %", u32::from(d.height) * 100)))
                 .show_ui(ui, |ui| {
                     for h in 1..=MAX_LAYER_HEIGHT {
-                        if ui.selectable_label(d.height == h, text(Type::Data, format!("{} %", u32::from(h) * 100))).clicked() {
+                        if ui.choice(d.height == h, text(Type::Data, format!("{} %", u32::from(h) * 100))).clicked() {
                             d.height = h;
                         }
                     }
@@ -277,13 +278,13 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             mixed_note(ui, d, &["height"]);
         });
         // Effects are set where they show while they change (ADR 0141).
-        ui.label(text(Type::Caption, tr!("A layer's colour effect, blend mode and filters are in Properties, under Layer effects.")));
+        ui.caption(text(Type::Caption, tr!("A layer's colour effect, blend mode and filters are in Properties, under Layer effects.")));
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if ui.button(tr!("OK")).clicked() {
+            if ui.action(tr!("OK")).clicked() {
                 submit = true;
             }
-            if ui.button(tr!("Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
+            if ui.action(tr!("Cancel")).clicked() || ui.input(|i| i.key_pressed(Key::Escape)) {
                 cancel = true;
             }
         });

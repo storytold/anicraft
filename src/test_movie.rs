@@ -24,6 +24,7 @@
 //! key listeners. Screen readers find each field as a text input (or a label, for dynamic text)
 //! with its instance name and text.
 
+use crate::interface::EditorUi as _;
 use crate::app::App;
 use crate::icons::Icon;
 use crate::theme::{T, Type, text};
@@ -294,9 +295,9 @@ pub fn output_panel(app: &mut App, ui: &mut egui::Ui) {
     };
     ui.horizontal(|ui| {
         let n = lines.len();
-        ui.label(text(Type::Data, format!("{n}")).color(T.text_faint)).on_hover_text(tr!("Lines written"));
+        ui.caption(text(Type::Data, format!("{n}")).color(T.text_faint)).on_hover_text(tr!("Lines written"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_enabled(n > 0, egui::Button::new(tr!("Clear"))).clicked() {
+            if ui.add_enabled(n > 0, crate::interface::Action::new(tr!("Clear"))).clicked() {
                 lines.clear();
             }
         });
@@ -306,12 +307,12 @@ pub fn output_panel(app: &mut App, ui: &mut egui::Ui) {
             ui.spacing_mut().item_spacing.y = 2.0;
             if lines.is_empty() {
                 let hint = if key.is_empty() { tr!("Test the movie: its trace actions, frame-script logs and anything that couldn't run appear here.").to_string() } else { tr!("Test the movie ({key}): its trace actions, frame-script logs and anything that couldn't run appear here.", key = key) };
-                ui.label(text(Type::Caption, hint));
+                ui.caption(text(Type::Caption, hint));
             }
             for (tick, line) in lines.iter() {
                 ui.horizontal(|ui| {
-                    ui.label(text(Type::DataSmall, format!("{tick:>5}")).color(T.text_faint));
-                    ui.label(text(Type::Data, line.as_str()));
+                    ui.caption(text(Type::DataSmall, format!("{tick:>5}")).color(T.text_faint));
+                    ui.caption(text(Type::Data, line.as_str()));
                 });
             }
         });
@@ -454,25 +455,25 @@ fn body(tm: &mut TestMovie, plugins: &anicraft_engine::plugins::Registry, out: &
         let st = &tm.movie.state;
         let scene = tm.doc.scenes.get(st.scene).map_or("", |s| s.name.as_str());
         let frames = tm.doc.timeline(st.scene).frame_count();
-        ui.label(text(Type::Body, scene).color(T.text_dim));
-        ui.label(text(Type::Data, format!("{:>4} / {frames}", st.root.frame + 1))).on_hover_text(tr!("Main timeline frame"));
+        ui.caption(text(Type::Body, scene).color(T.text_dim));
+        ui.caption(text(Type::Data, format!("{:>4} / {frames}", st.root.frame + 1))).on_hover_text(tr!("Main timeline frame"));
         let what = if tm.paused { tr!("paused") } else if st.root.playing { tr!("playing") } else { tr!("stopped") };
-        ui.label(text(Type::Caption, what));
+        ui.caption(text(Type::Caption, what));
         // A movie that listens for keys says where they go.
         if tm.movie.state.stage.iter().any(|l| l.event.is_key()) {
             let keys = if has_keys(&ctx) { tr!("Keys go to the movie") } else { tr!("Click the movie to give it the keyboard") };
-            ui.label(text(Type::Caption, keys).color(T.text_dim));
+            ui.caption(text(Type::Caption, keys).color(T.text_dim));
         }
         ui.add_space(8.0);
-        ui.checkbox(&mut tm.hit_areas, tr!("Show hit areas")).on_hover_text(tr!("Draw where each button answers the pointer (its Hit frame) over the movie"));
+        ui.check(&mut tm.hit_areas, tr!("Show hit areas")).on_hover_text(tr!("Draw where each button answers the pointer (its Hit frame) over the movie"));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             // i18n-exempt: numbers and units (data)
-            ui.label(text(Type::Data, format!("{:.0} fps · {:.1} ms", tm.doc.stage.fps, tm.ms)).color(T.text_faint)).on_hover_text(tr!("Frame rate, and the time the last picture took to draw"));
+            ui.caption(text(Type::Data, format!("{:.0} fps · {:.1} ms", tm.doc.stage.fps, tm.ms)).color(T.text_faint)).on_hover_text(tr!("Frame rate, and the time the last picture took to draw"));
         });
     });
     // Why it isn't in a window of its own, when that isn't the user's choice.
     if let Some(note) = note {
-        ui.label(text(Type::Caption, note).color(T.text_dim));
+        ui.caption(text(Type::Caption, note).color(T.text_dim));
     }
     ui.add_space(4.0);
     // ---- the movie, fitted to the window, with the pointer ----
@@ -635,17 +636,17 @@ fn body(tm: &mut TestMovie, plugins: &anicraft_engine::plugins::Registry, out: &
     // ---- output ----
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(text(Type::Heading, tr!("Output")));
+        ui.caption(text(Type::Heading, tr!("Output")));
         let n = tm.movie.output.len();
-        ui.label(text(Type::Data, format!("{n}")).color(T.text_faint)).on_hover_text(tr!("Lines written"));
+        ui.caption(text(Type::Data, format!("{n}")).color(T.text_faint)).on_hover_text(tr!("Lines written"));
         // Kept scripts that don't run (ADR 0013) are counted once here, not every
         // time they pass; the Output's first lines say which and why.
         if tm.skipped > 0 {
             let what = trn!("{n} frame script doesn't run", "{n} frame scripts don't run", tm.skipped);
-            ui.label(text(Type::Caption, what).color(T.error)).on_hover_text(tr!("Kept with the document, but outside the ActionScript 3.0 subset AniCraft runs (or on a timeline that doesn't run scripts). The first Output lines say why; the Actions panel shows each problem in place."));
+            ui.caption(text(Type::Caption, what).color(T.error)).on_hover_text(tr!("Kept with the document, but outside the ActionScript 3.0 subset AniCraft runs (or on a timeline that doesn't run scripts). The first Output lines say why; the Actions panel shows each problem in place."));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.add_enabled(n > 0, egui::Button::new(tr!("Clear"))).clicked() {
+            if ui.add_enabled(n > 0, crate::interface::Action::new(tr!("Clear"))).clicked() {
                 tm.movie.output.clear();
             }
         });
@@ -654,12 +655,12 @@ fn body(tm: &mut TestMovie, plugins: &anicraft_engine::plugins::Registry, out: &
         egui::ScrollArea::vertical().id_salt("test_movie_output").max_height(output_h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             if tm.movie.output.is_empty() {
-                ui.label(text(Type::Caption, tr!("Trace actions, frame-script logs and anything that couldn't run appear here.")));
+                ui.caption(text(Type::Caption, tr!("Trace actions, frame-script logs and anything that couldn't run appear here.")));
             }
             for (tick, line) in &tm.movie.output {
                 ui.horizontal(|ui| {
-                    ui.label(text(Type::DataSmall, format!("{tick:>5}")).color(T.text_faint));
-                    ui.label(text(Type::Data, line.as_str()));
+                    ui.caption(text(Type::DataSmall, format!("{tick:>5}")).color(T.text_faint));
+                    ui.caption(text(Type::Data, line.as_str()));
                 });
             }
         });

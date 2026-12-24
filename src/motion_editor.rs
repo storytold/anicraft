@@ -22,6 +22,7 @@
 //! alpha, each a curve of its own. Last come quality and the switches, which hold their keys:
 //! their curves are steps and they take no ease.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::theme::{SQUARE, T, TARGET, Type, color, font, text, with_type};
@@ -357,7 +358,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     .custom_parser(move |s| words.iter().position(|w| w.eq_ignore_ascii_case(s.trim())).map(|i| (i + 1) as f64).or_else(|| s.trim().parse::<f64>().ok()));
                 ui.add_sized(vec2(field.width(), field.height()), dv).named(label)
             }),
-            None => with_type(&mut cell, Type::Data, |ui| ui.add_sized(vec2(field.width(), field.height()), egui::DragValue::new(&mut v).speed(speed).range(range).max_decimals(1).suffix(suffix)).named(label)),
+            None => with_type(&mut cell, Type::Data, |ui| ui.add_sized(vec2(field.width(), field.height()), crate::interface::Number::new(&mut v).speed(speed).range(range).max_decimals(1).suffix(suffix).name(label))),
         };
         if p.is_stepped() {
             v = v.round();
@@ -921,11 +922,11 @@ fn footer(app: &mut App, ui: &mut egui::Ui, body: Rect, track: Option<&Track>, s
     let ui = &mut child;
     let p = app.me_prop;
     let seg = sel_key.zip(track).and_then(|(f, t)| t.key_at(f).filter(|i| *i + 1 < t.keys.len()).and_then(|i| t.keys.get(i)).map(|k| (f, k.ease.clone())));
-    ui.label(text(Type::Label, tr!("{property} ease", property = label)));
+    ui.caption(text(Type::Label, tr!("{property} ease", property = label)));
     match seg {
         // Quality and the switches hold their keys (ADR 0099).
         _ if p.is_stepped() => {
-            ui.label(text(Type::Caption, tr!("Holds each key until the next one (no ease)")));
+            ui.caption(text(Type::Caption, tr!("Holds each key until the next one (no ease)")));
         }
         Some((f, ease)) => {
             // The presets and the saved eases (ADR 0081); Edit Ease… shapes the segment's curve.
@@ -936,24 +937,24 @@ fn footer(app: &mut App, ui: &mut egui::Ui, body: Rect, track: Option<&Track>, s
                 Some(crate::ease_editor::Picked::Edit) => crate::ease_editor::open_motion(app, start + f, p),
                 None => {}
             }
-            if ui.button("✎").on_hover_text(tr!("Edit Ease…")).named(tr!("Edit Ease…")).clicked() {
+            if ui.action("✎").on_hover_text(tr!("Edit Ease…")).named(tr!("Edit Ease…")).clicked() {
                 crate::ease_editor::open_motion(app, start + f, p);
             }
-            if ui.button(tr!("Same for all")).on_hover_text(tr!("Give every property's segment at this frame this ease")).clicked() {
+            if ui.action(tr!("Same for all")).on_hover_text(tr!("Give every property's segment at this frame this ease")).clicked() {
                 app.run("motion.set_ease", json!({"frame": start + f, "easing": anicraft_engine::params::easing_json(&ease)}));
             }
         }
         None => {
-            ui.label(text(Type::Caption, tr!("Pick a key that has another key after it")));
+            ui.caption(text(Type::Caption, tr!("Pick a key that has another key after it")));
         }
     }
-    ui.separator();
+    ui.rule();
     // Animate's "+" for colour effects: list another style's properties (keying one adds it).
     let missing: Vec<ColorStyle> = [ColorStyle::Alpha, ColorStyle::Brightness, ColorStyle::Tint, ColorStyle::Advanced].into_iter().filter(|s| !rows.iter().any(|p| p.style() == Some(*s))).collect();
     if !missing.is_empty() {
         ui.menu_button(tr!("Add Colour Effect"), |ui| {
             for st in missing {
-                if ui.button(crate::i18n::t(st.label())).clicked() {
+                if ui.action(crate::i18n::t(st.label())).clicked() {
                     app.me_styles.push(st);
                     app.me_prop = Property::ALL.into_iter().find(|p| p.style() == Some(st)).unwrap_or(Property::Alpha);
                     ui.close();
@@ -967,11 +968,11 @@ fn footer(app: &mut App, ui: &mut egui::Ui, body: Rect, track: Option<&Track>, s
     if crate::theme::checkbox(ui, &mut keep, tr!("Keep area")).on_hover_text(tr!("Squash and stretch without growing: scale goes geometrically between keys, and a scale axis without keys follows the other so the area stays")).named(tr!("Keep area")).changed() {
         app.run("timeline.set_keep_area", json!({"keep_area": keep, "frame": start}));
     }
-    if ui.button(tr!("Remove Tween")).on_hover_text(tr!("The object stays as it is on the span's first frame ({undo} to undo)", undo = app.undo_key())).clicked() {
+    if ui.action(tr!("Remove Tween")).on_hover_text(tr!("The object stays as it is on the span's first frame ({undo} to undo)", undo = app.undo_key())).clicked() {
         app.run("timeline.remove_tween", json!({}));
     }
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.label(text(Type::Caption, tr!("Moving the object on the stage inside the span adds keys here")));
+        ui.caption(text(Type::Caption, tr!("Moving the object on the stage inside the span adds keys here")));
     });
 }
 

@@ -4,6 +4,7 @@
 //! delete, add from a file). The `macro.*` commands do the work; the files live in the settings
 //! folder (`platform::commands_dir`).
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::keymap;
@@ -179,29 +180,29 @@ fn save_window(app: &mut App, ctx: &egui::Context) {
     let shown = crate::windows::new(ctx, title).id(egui::Id::unique("save_as_command")).open(&mut open).collapsible(false).resizable(false).pivot(egui::Align2::CENTER_CENTER).default_pos(ctx.content_rect().center()).show(ctx, |ui| {
         ui.set_min_width(380.0);
         ui.horizontal(|ui| {
-            ui.label(text(Type::Label, tr!("Name")));
-            let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(280.0)).named(tr!("Saved command name"));
+            ui.caption(text(Type::Label, tr!("Name")));
+            let r = ui.add(crate::interface::Input::new(&mut d.name).desired_width(280.0).name(tr!("Saved command name")));
             if d.focus {
-                r.request_focus();
+                crate::interface::focus(&r);
                 d.focus = false;
             }
-            if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if crate::interface::entered(&r) {
                 save = true;
             }
         });
         ui.add_space(6.0);
-        ui.label(text(Type::Label, trn!("{n} step, run in order as one undo step:", "{n} steps, run in order as one undo step:", d.steps.len())));
+        ui.caption(text(Type::Label, trn!("{n} step, run in order as one undo step:", "{n} steps, run in order as one undo step:", d.steps.len())));
         egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
             for st in &d.steps {
                 ui.horizontal(|ui| {
-                    ui.label(text(Type::Data, (st.index + 1).to_string()).color(T.text_dim));
-                    ui.label(text(Type::Body, step_label(&st.label)));
+                    ui.caption(text(Type::Data, (st.index + 1).to_string()).color(T.text_dim));
+                    ui.caption(text(Type::Body, step_label(&st.label)));
                     match (&st.refused, &st.note) {
                         (Some(why), _) => {
-                            ui.label(text(Type::Caption, tr!("can't be kept: {why}", why = crate::i18n::t_dyn(why))).color(T.error));
+                            ui.caption(text(Type::Caption, tr!("can't be kept: {why}", why = crate::i18n::t_dyn(why))).color(T.error));
                         }
                         (None, Some(note)) => {
-                            ui.label(text(Type::Caption, crate::i18n::t_dyn(note)).color(T.text_dim));
+                            ui.caption(text(Type::Caption, crate::i18n::t_dyn(note)).color(T.text_dim));
                         }
                         (None, None) => {}
                     }
@@ -211,17 +212,17 @@ fn save_window(app: &mut App, ctx: &egui::Context) {
         let refused = d.steps.iter().filter(|s| s.refused.is_some()).count();
         ui.add_space(4.0);
         if refused > 0 {
-            ui.label(text(Type::Caption, trn!("Take the {n} step that can't be kept out of the picks (Ctrl+click it) to save the others.", "Take the {n} steps that can't be kept out of the picks (Ctrl+click them) to save the others.", refused)).color(T.error));
+            ui.caption(text(Type::Caption, trn!("Take the {n} step that can't be kept out of the picks (Ctrl+click it) to save the others.", "Take the {n} steps that can't be kept out of the picks (Ctrl+click them) to save the others.", refused)).color(T.error));
         } else {
-            ui.label(text(Type::Caption, tr!("It runs on whatever is selected when you choose it in the Commands menu.")));
+            ui.caption(text(Type::Caption, tr!("It runs on whatever is selected when you choose it in the Commands menu.")));
         }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let ok = refused == 0 && !d.name.trim().is_empty();
-            if ui.add_enabled(ok, egui::Button::new(tr!("Save"))).clicked() {
+            if ui.add_enabled(ok, crate::interface::Action::new(tr!("Save"))).clicked() {
                 save = true;
             }
-            if ui.button(tr!("Cancel")).clicked() {
+            if ui.action(tr!("Cancel")).clicked() {
                 cancel = true;
             }
         });
@@ -249,15 +250,15 @@ pub fn menu_items(app: &mut App, ui: &mut egui::Ui) {
     if folder(app).is_none() {
         return;
     }
-    ui.separator();
+    ui.rule();
     if app.macros.list.is_empty() {
-        ui.label(text(Type::Caption, tr!("No saved commands yet: pick steps in the History panel and Save As Command")));
+        ui.caption(text(Type::Caption, tr!("No saved commands yet: pick steps in the History panel and Save As Command")));
         return;
     }
     let names: Vec<String> = app.macros.list.iter().map(|c| c.name.clone()).collect();
     for name in names {
         let key = crate::platform::shortcut_label(app.keymap.primary(&keymap::macro_id(&name)).unwrap_or(""));
-        if ui.add(egui::Button::new(name.as_str()).shortcut_text(text(Type::Key, key))).clicked() {
+        if ui.add(crate::interface::Action::new(name.as_str()).shortcut_text(text(Type::Key, key))).clicked() {
             ui.input_mut(|i| {
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
                 i.consume_key(egui::Modifiers::NONE, egui::Key::Space);
@@ -304,7 +305,7 @@ fn manage_window(app: &mut App, ctx: &egui::Context) {
         ui.set_min_width(720.0);
         let list = app.macros.list.clone();
         if list.is_empty() {
-            ui.label(text(Type::Label, tr!("No saved commands yet. Pick steps in the History panel (Ctrl+click), then Save As Command: they run again on the selection as one undo step.")));
+            ui.caption(text(Type::Label, tr!("No saved commands yet. Pick steps in the History panel (Ctrl+click), then Save As Command: they run again on the selection as one undo step.")));
         }
         let n = list.len();
         for (i, c) in list.iter().enumerate() {
@@ -314,15 +315,15 @@ fn manage_window(app: &mut App, ctx: &egui::Context) {
                 if let Some((k, typed)) = &mut renaming
                     && *k == c.name
                 {
-                    let r = ui.add(egui::TextEdit::singleline(typed).desired_width(220.0)).named(&tr!("New name for “{name}”", name = c.name));
+                    let r = ui.add(crate::interface::Input::new(typed).desired_width(220.0).name(&tr!("New name for “{name}”", name = c.name)));
                     if app.macros.manage.focus {
-                        r.request_focus();
+                        crate::interface::focus(&r);
                         app.macros.manage.focus = false;
                     }
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if ui.button(tr!("Rename")).clicked() || enter {
+                    let enter = crate::interface::entered(&r);
+                    if ui.action(tr!("Rename")).clicked() || enter {
                         acts.push(Act::Rename(c.name.clone(), typed.trim().to_string()));
-                    } else if ui.button(tr!("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    } else if ui.action(tr!("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         renaming = None;
                     }
                     app.macros.manage.renaming = renaming;
@@ -337,16 +338,16 @@ fn manage_window(app: &mut App, ctx: &egui::Context) {
                     });
                 };
                 cell(ui, 210.0, &mut |ui| {
-                    ui.add(egui::Label::new(text(Type::Body, &c.name)).truncate());
+                    crate::interface::caption(ui, (text(Type::Body, &c.name)).into(), egui::TextWrapMode::Truncate);
                 });
                 cell(ui, 64.0, &mut |ui| {
-                    ui.label(text(Type::DataSmall, trn!("{n} step", "{n} steps", c.steps)).color(T.text_dim));
+                    ui.caption(text(Type::DataSmall, trn!("{n} step", "{n} steps", c.steps)).color(T.text_dim));
                 });
                 let key = app.keymap.primary(&keymap::macro_id(&c.name)).map(crate::platform::shortcut_label).unwrap_or_default();
                 cell(ui, 96.0, &mut |ui| {
-                    ui.add(egui::Label::new(text(Type::Key, key.as_str()).color(T.text_dim)).truncate());
+                    crate::interface::caption(ui, (text(Type::Key, key.as_str()).color(T.text_dim)).into(), egui::TextWrapMode::Truncate);
                 });
-                if ui.button(tr!("Run")).named(&tr!("Run “{name}”", name = c.name)).on_hover_text(tr!("Run it on the selection (one undo step)")).clicked() {
+                if ui.action(tr!("Run")).named(&tr!("Run “{name}”", name = c.name)).on_hover_text(tr!("Run it on the selection (one undo step)")).clicked() {
                     acts.push(Act::Run(c.name.clone()));
                 }
                 let gap = crate::theme::TARGET + 4.0;
@@ -364,29 +365,29 @@ fn manage_window(app: &mut App, ctx: &egui::Context) {
                 } else {
                     ui.allocate_exact_size(egui::vec2(gap, crate::theme::TARGET), egui::Sense::hover());
                 }
-                if ui.button(tr!("Shortcut…")).named(&tr!("Shortcut for “{name}”", name = c.name)).on_hover_text(tr!("Give it a key in Keyboard Shortcuts")).clicked() {
+                if ui.action(tr!("Shortcut…")).named(&tr!("Shortcut for “{name}”", name = c.name)).on_hover_text(tr!("Give it a key in Keyboard Shortcuts")).clicked() {
                     acts.push(Act::Shortcut(c.name.clone()));
                 }
-                if ui.button(tr!("Rename…")).named(&tr!("Rename “{name}”", name = c.name)).clicked() {
+                if ui.action(tr!("Rename…")).named(&tr!("Rename “{name}”", name = c.name)).clicked() {
                     app.macros.manage.renaming = Some((c.name.clone(), c.name.clone()));
                     app.macros.manage.focus = true;
                 }
-                if ui.button(tr!("Delete…")).named(&tr!("Delete “{name}”", name = c.name)).on_hover_text(tr!("Delete this saved command's file (asks first)")).clicked() {
+                if ui.action(tr!("Delete…")).named(&tr!("Delete “{name}”", name = c.name)).on_hover_text(tr!("Delete this saved command's file (asks first)")).clicked() {
                     acts.push(Act::Delete(c.name.clone()));
                 }
             });
         }
         for (file, why) in &app.macros.problems {
-            ui.label(text(Type::Caption, tr!("{file} isn't a saved command: {why}", file = file, why = crate::i18n::t_dyn(why))).color(T.error));
+            ui.caption(text(Type::Caption, tr!("{file} isn't a saved command: {why}", file = file, why = crate::i18n::t_dyn(why))).color(T.error));
         }
-        ui.separator();
+        ui.rule();
         ui.horizontal(|ui| {
-            if ui.button(tr!("Add from File…")).on_hover_text(tr!("Copy a saved command someone shared into your commands")).clicked() {
+            if ui.action(tr!("Add from File…")).on_hover_text(tr!("Copy a saved command someone shared into your commands")).clicked() {
                 app.invoke("macro.import");
             }
-            ui.label(text(Type::Path, dir.display().to_string()).color(T.text_faint));
+            ui.caption(text(Type::Path, dir.display().to_string()).color(T.text_faint));
         });
-        ui.label(text(Type::Caption, tr!("Saved commands are small JSON files: share one by sending it; Commands › Run Command… runs a file without adding it.")));
+        ui.caption(text(Type::Caption, tr!("Saved commands are small JSON files: share one by sending it; Commands › Run Command… runs a file without adding it.")));
     });
     a11y::name_title_bar(&shown, title);
     let folder = dir.display().to_string();

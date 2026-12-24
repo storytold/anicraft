@@ -6,9 +6,9 @@
 //! there are no threads, in the frame), so the editor keeps working while it runs. Replacing a
 //! file that is already there asks first, in the window (ADR 0004).
 
-use crate::a11y::Named;
+use crate::interface::EditorUi as _;
 use crate::app::App;
-use crate::theme::{self, FORM_LABEL_DOCK, T, TARGET, Type, form_row, text};
+use crate::theme::{FORM_LABEL_DOCK, T, TARGET, Type, form_row, text};
 use anicraft_engine::plugin_export::{self, Job};
 use anicraft_engine::plugins::Plugin;
 use anicraft_engine::publish::Control;
@@ -53,11 +53,11 @@ pub fn menu_items(app: &mut App, ui: &mut egui::Ui) {
     if list.is_empty() {
         return;
     }
-    ui.separator();
+    ui.rule();
     for p in list {
         let (name, ext) = format_of(&p);
         // The plug-in's format name is its own text, shown as written.
-        let r = ui.button(format!("{name}…"));
+        let r = ui.action(format!("{name}…"));
         let tip = if p.manifest().description.is_empty() { tr!("Plug-in · .{ext}", ext = ext) } else { tr!("{description} (plug-in · .{ext})", description = p.manifest().description, ext = ext) };
         if r.on_hover_text(tip).clicked() {
             ui.close();
@@ -192,9 +192,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let shown = crate::windows::new(ctx, title.clone()).id(egui::Id::unique("plugin_export")).open(&mut open).default_pos(at).default_width(400.0).resizable(false).collapsible(false).show(ctx, |ui| {
         let m = p.manifest();
         let by = [m.author.as_str(), m.version.as_str()].iter().filter(|s| !s.is_empty()).copied().collect::<Vec<_>>().join(" · ");
-        ui.label(text(Type::Caption, if by.is_empty() { tr!("Plug-in").to_string() } else { tr!("Plug-in · {by}", by = by) }));
+        ui.caption(text(Type::Caption, if by.is_empty() { tr!("Plug-in").to_string() } else { tr!("Plug-in · {by}", by = by) }));
         if !m.description.is_empty() {
-            ui.label(text(Type::Label, m.description.clone()));
+            ui.caption(text(Type::Label, m.description.clone()));
         }
         ui.add_space(8.0);
         ui.add_enabled_ui(!running, |ui| {
@@ -206,21 +206,21 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             }
             form_row(ui, FORM_LABEL_DOCK + 40.0, tr!("Frames"), |ui| {
                 let (mut a, mut b) = (e.from + 1, e.to + 1);
-                ui.add(egui::DragValue::new(&mut a).range(1..=frames)).named(tr!("First frame"));
-                ui.label(text(Type::Label, tr!("to")));
-                ui.add(egui::DragValue::new(&mut b).range(1..=frames)).named(tr!("Last frame"));
+                ui.add(crate::interface::Number::new(&mut a).range(1..=frames).name(tr!("First frame")));
+                ui.caption(text(Type::Label, tr!("to")));
+                ui.add(crate::interface::Number::new(&mut b).range(1..=frames).name(tr!("Last frame")));
                 e.from = a.saturating_sub(1);
                 e.to = b.saturating_sub(1).max(e.from);
-                if ui.small_button(tr!("All")).on_hover_text(tr!("Every frame of the movie")).clicked() {
+                if ui.compact_action(tr!("All")).on_hover_text(tr!("Every frame of the movie")).clicked() {
                     e.from = 0;
                     e.to = frames - 1;
                 }
             });
             form_row(ui, FORM_LABEL_DOCK + 40.0, tr!("File"), |ui| {
-                if ui.add(egui::TextEdit::singleline(&mut e.path).font(theme::font(Type::Path)).desired_width(200.0)).named(tr!("Export to")).changed() {
+                if ui.add(crate::interface::Input::new(&mut e.path).mono().desired_width(200.0).name(tr!("Export to"))).changed() {
                     e.asking = false;
                 }
-                if !crate::platform::WEB && ui.button(tr!("Browse…")).clicked() {
+                if !crate::platform::WEB && ui.action(tr!("Browse…")).clicked() {
                     e.browse = e.answer.is_none();
                 }
             });
@@ -233,32 +233,32 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         }
         if e.asking {
             ui.add_space(6.0);
-            ui.label(text(Type::Label, tr!("A file with this name is already there. Replace it? This can't be undone.")).color(T.danger));
+            ui.caption(text(Type::Label, tr!("A file with this name is already there. Replace it? This can't be undone.")).color(T.danger));
         }
         if let Some(err) = &e.error {
             ui.add_space(6.0);
-            ui.label(text(Type::Caption, err.clone()).color(T.error));
+            ui.caption(text(Type::Caption, err.clone()).color(T.error));
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             if running {
                 let stopping = e.running.as_ref().is_some_and(|r| r.control.cancelled());
-                if ui.add_enabled(!stopping, egui::Button::new(tr!("Cancel")).min_size(egui::vec2(96.0, TARGET + 4.0))).on_hover_text(tr!("Stop the export; nothing is written")).clicked()
+                if ui.add_enabled(!stopping, crate::interface::Action::new(tr!("Cancel")).min_size(egui::vec2(96.0, TARGET + 4.0))).on_hover_text(tr!("Stop the export; nothing is written")).clicked()
                     && let Some(r) = &e.running
                 {
                     r.control.cancel();
                 }
                 if stopping {
-                    ui.label(text(Type::Caption, tr!("Stopping…")));
+                    ui.caption(text(Type::Caption, tr!("Stopping…")));
                 }
                 return;
             }
-            if ui.add(egui::Button::new(tr!("Close")).min_size(egui::vec2(96.0, TARGET + 4.0))).clicked() {
+            if ui.add(crate::interface::Action::new(tr!("Close")).min_size(egui::vec2(96.0, TARGET + 4.0))).clicked() {
                 close = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (label, ask) = if e.asking { (tr!("Replace"), true) } else { (tr!("Export"), false) };
-                let b = egui::Button::new(text(Type::Body, label).strong()).fill(T.accent_dim).min_size(egui::vec2(96.0, TARGET + 4.0));
+                let b = crate::interface::Action::new(text(Type::Body, label).strong()).fill(T.accent_dim).min_size(egui::vec2(96.0, TARGET + 4.0));
                 if ui.add_enabled(!e.path.trim().is_empty(), b).clicked() {
                     if ask { replace = true } else { go = true }
                 }

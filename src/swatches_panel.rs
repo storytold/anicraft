@@ -9,7 +9,8 @@
 //! swatch files and GIMP palettes, loads the default set or clears it. Every change is a
 //! `swatch.*` command, so it is one undo step and saved with the document.
 
-use crate::a11y::{self, Named};
+use crate::interface::EditorUi as _;
+use crate::a11y;
 use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::theme::{T, TARGET, Type, text, to_color32};
@@ -43,9 +44,9 @@ impl ColourTarget {
 /// The Stroke / Fill choice, as two toggles.
 pub fn target_toggle(app: &mut App, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
-        ui.label(tr!("Swatches set the"));
+        ui.caption(tr!("Swatches set the"));
         for (t, label, tip) in [(ColourTarget::Stroke, tr!("Stroke"), tr!("Swatch clicks set the stroke colour (gradients still go to the fill)")), (ColourTarget::Fill, tr!("Fill"), tr!("Swatch clicks set the fill: a colour or a gradient"))] {
-            if ui.selectable_label(app.colour_target == t, label).on_hover_text(tip).clicked() {
+            if ui.choice(app.colour_target == t, label).on_hover_text(tip).clicked() {
                 app.colour_target = t;
             }
         }
@@ -198,7 +199,7 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         egui::Popup::menu(&more).id(Id::unique("anicraft.swatches.menu")).show(|ui| menu(app, ui));
     });
     let caption = if n == 0 { tr!("No swatches. Add the current colour with +, or load the defaults from the menu.") } else { tr!("Click to apply; drag to move; right-click for more.") };
-    ui.label(text(Type::Caption, caption));
+    ui.caption(text(Type::Caption, caption));
 }
 
 fn delete(app: &mut App, i: usize) {
@@ -210,22 +211,22 @@ fn delete(app: &mut App, i: usize) {
 
 /// The panel menu: files and whole-set actions.
 fn menu(app: &mut App, ui: &mut egui::Ui) {
-    if ui.button(tr!("Add Swatch")).clicked() {
+    if ui.action(tr!("Add Swatch")).clicked() {
         add_current(app);
     }
-    ui.separator();
-    if ui.button(tr!("Import Swatches…")).on_hover_text(tr!("Add the swatches in a swatch file (.json) or a GIMP palette (.gpl)")).clicked() {
+    ui.rule();
+    if ui.action(tr!("Import Swatches…")).on_hover_text(tr!("Add the swatches in a swatch file (.json) or a GIMP palette (.gpl)")).clicked() {
         app.invoke("swatch.import");
     }
-    if ui.add_enabled(!app.s.doc.swatches.is_empty(), egui::Button::new(tr!("Export Swatches…"))).on_hover_text(tr!("Save these swatches as a swatch file (.json) for other documents")).clicked() {
+    if ui.add_enabled(!app.s.doc.swatches.is_empty(), crate::interface::Action::new(tr!("Export Swatches…"))).on_hover_text(tr!("Save these swatches as a swatch file (.json) for other documents")).clicked() {
         app.invoke("swatch.export");
     }
-    ui.separator();
-    if ui.button(tr!("Load Default Swatches")).on_hover_text(tr!("Replace these swatches with a new document's set")).clicked() {
+    ui.rule();
+    if ui.action(tr!("Load Default Swatches")).on_hover_text(tr!("Replace these swatches with a new document's set")).clicked() {
         app.request("swatch.reset", json!({}));
         app.swatch_sel = None;
     }
-    if ui.button(tr!("Clear Swatches")).on_hover_text(tr!("Remove every swatch but black and white")).clicked() {
+    if ui.action(tr!("Clear Swatches")).on_hover_text(tr!("Remove every swatch but black and white")).clicked() {
         app.request("swatch.clear", json!({}));
         app.swatch_sel = None;
     }
@@ -320,31 +321,31 @@ fn grid(app: &mut App, ui: &mut egui::Ui) {
             ColourTarget::Stroke => tr!("Click to set the stroke"),
         };
         let resp = resp.on_hover_ui(|ui| {
-            ui.label(text(if sw.name.is_empty() { Type::Data } else { Type::Body }, name.clone()));
-            ui.label(text(Type::Caption, tip_target));
+            ui.caption(text(if sw.name.is_empty() { Type::Data } else { Type::Body }, name.clone()));
+            ui.caption(text(Type::Caption, tip_target));
         });
         resp.context_menu(|ui| {
             app.swatch_sel = Some(i);
-            if ui.button(tr!("Apply to Fill")).clicked() {
+            if ui.action(tr!("Apply to Fill")).clicked() {
                 app.run("swatch.apply", json!({"index": i, "target": "fill"}));
                 ui.close();
             }
             let solid = !sw.paint.is_gradient();
-            let r = ui.add_enabled(solid, egui::Button::new(tr!("Apply to Stroke")));
+            let r = ui.add_enabled(solid, crate::interface::Action::new(tr!("Apply to Stroke")));
             if r.on_disabled_hover_text(tr!("Strokes are one colour")).clicked() {
                 app.run("swatch.apply", json!({"index": i, "target": "stroke"}));
                 ui.close();
             }
-            ui.separator();
-            if ui.button(tr!("Duplicate Swatch")).clicked() {
+            ui.rule();
+            if ui.action(tr!("Duplicate Swatch")).clicked() {
                 act = Some(Act::Duplicate(i));
                 ui.close();
             }
-            if ui.button(tr!("Delete Swatch")).clicked() {
+            if ui.action(tr!("Delete Swatch")).clicked() {
                 act = Some(Act::Remove(i));
                 ui.close();
             }
-            ui.separator();
+            ui.rule();
             name_field(app, ui, i, &sw.name);
         });
     }
@@ -388,9 +389,9 @@ fn name_field(app: &mut App, ui: &mut egui::Ui, i: usize, current: &str) {
     let buf_id = Id::unique(("anicraft.swatch.name", i));
     let mut s: String = ui.data(|d| d.get_temp(buf_id)).unwrap_or_else(|| current.to_string());
     ui.horizontal(|ui| {
-        ui.label(tr!("Name"));
-        let r = ui.add(egui::TextEdit::singleline(&mut s).desired_width(crate::theme::fit(ui, 140.0)).char_limit(anicraft_engine::doc::swatch::MAX_SWATCH_NAME).hint_text(tr!("no name"))).named(tr!("Swatch name"));
-        if r.lost_focus() {
+        ui.caption(tr!("Name"));
+        let r = ui.add(crate::interface::Input::new(&mut s).desired_width(crate::theme::fit(ui, 140.0)).char_limit(anicraft_engine::doc::swatch::MAX_SWATCH_NAME).hint_text(tr!("no name")).name(tr!("Swatch name")));
+        if crate::interface::edit_ended(&r) {
             if s.trim() != current {
                 app.run("swatch.rename", json!({"index": i, "name": s}));
             }

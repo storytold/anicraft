@@ -12,6 +12,7 @@
 //! Which documents are open is the window's state, like zoom and the tool in hand: it isn't in
 //! any document and isn't a command. The CLI and MCP stay one document per session.
 
+use crate::interface::EditorUi as _;
 use crate::a11y;
 use crate::app::{App, Drag, LibraryItem, StageView};
 use crate::autosave::DocSaver;
@@ -896,7 +897,7 @@ pub(crate) fn bar(app: &mut App, ui: &mut egui::Ui) -> Vec<Act> {
             let resp = resp.on_hover_text(tip);
             resp.context_menu(|ui| {
                 let item = |ui: &mut egui::Ui, on: bool, label: &str| {
-                    let hit = ui.add_enabled(on, egui::Button::new(label)).clicked();
+                    let hit = ui.add_enabled(on, crate::interface::Action::new(label)).clicked();
                     if hit {
                         ui.close();
                     }
@@ -911,7 +912,7 @@ pub(crate) fn bar(app: &mut App, ui: &mut egui::Ui) -> Vec<Act> {
                 if item(ui, true, tr!("Close All")) {
                     acts.push(Act::close_group(&tabs, None));
                 }
-                ui.separator();
+                ui.rule();
                 // Only a file that is somewhere can be shown there.
                 if item(ui, t.path.is_some() && !platform::WEB, platform::reveal_label())
                     && let Some(path) = &t.path

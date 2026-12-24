@@ -2,6 +2,7 @@
 //! Motion Tween (#604). Both share the symbol type choices and remember the type last used; what
 //! they change goes through `modify.convert_to_symbol` or `timeline.create_motion_tween`.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::App;
 use crate::theme::{FORM_LABEL_DOCK, T, Type, form_row, text};
@@ -102,12 +103,12 @@ pub(crate) fn folder_label(doc: &Document, folder: Option<FolderId>) -> String {
 fn kind_row(ui: &mut egui::Ui, kind: &mut SymbolKind) -> egui::Response {
     let mut resp = None;
     form_row(ui, FORM_LABEL_DOCK, tr!("Type"), |ui| {
-        let r = egui::ComboBox::from_id_salt("convert_kind")
+        let r = crate::interface::Picker::new("convert_kind")
             .width(200.0)
             .selected_text(crate::panels::symbol_kind_label(*kind))
             .show_ui(ui, |ui| {
                 for k in KINDS {
-                    if ui.selectable_label(*kind == k, crate::panels::symbol_kind_label(k)).clicked() {
+                    if ui.choice(*kind == k, crate::panels::symbol_kind_label(k)).clicked() {
                         *kind = k;
                     }
                 }
@@ -145,16 +146,16 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 });
                 kind_row(ui, &mut d.kind);
                 form_row(ui, FORM_LABEL_DOCK, tr!("Folder"), |ui| {
-                    egui::ComboBox::from_id_salt("convert_folder")
+                    crate::interface::Picker::new("convert_folder")
                         .width(200.0)
                         .selected_text(folder_label(doc, d.folder))
                         .show_ui(ui, |ui| {
                             egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                                if ui.selectable_label(d.folder.is_none(), tr!("Library (top level)")).clicked() {
+                                if ui.choice(d.folder.is_none(), tr!("Library (top level)")).clicked() {
                                     d.folder = None;
                                 }
                                 for (f, path) in &folders {
-                                    if ui.selectable_label(d.folder == Some(*f), path.as_str()).clicked() {
+                                    if ui.choice(d.folder == Some(*f), path.as_str()).clicked() {
                                         d.folder = Some(*f);
                                     }
                                 }
@@ -168,14 +169,14 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 let wanted = d.name.trim();
                 if !wanted.is_empty() && doc.name_taken(d.folder, wanted, None) {
                     let becomes = doc.unique_name(d.folder, wanted);
-                    ui.label(text(Type::Caption, tr!("{folder} already has “{name}”; the new symbol will be “{becomes}”.", folder = folder_label(doc, d.folder), name = wanted, becomes = becomes)));
+                    ui.caption(text(Type::Caption, tr!("{folder} already has “{name}”; the new symbol will be “{becomes}”.", folder = folder_label(doc, d.folder), name = wanted, becomes = becomes)));
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui.button(tr!("OK")).clicked() {
+                    if ui.action(tr!("OK")).clicked() {
                         submit = true;
                     }
-                    if ui.button(tr!("Cancel")).clicked() || (!egui::Popup::is_any_open(ctx) && ui.input(|i| i.key_pressed(Key::Escape))) {
+                    if ui.action(tr!("Cancel")).clicked() || (!egui::Popup::is_any_open(ctx) && ui.input(|i| i.key_pressed(Key::Escape))) {
                         cancel = true;
                     }
                 });
@@ -187,12 +188,12 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             let shown = crate::windows::new(ctx, title).id(egui::Id::unique("convert_symbol")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, -80.0]).show(ctx, |ui| {
                 ui.set_min_width(380.0);
                 ui.set_max_width(420.0);
-                ui.label(text(Type::Body, tr!("Motion tweens animate a symbol. Convert this artwork to a symbol and create the tween?")));
+                ui.caption(text(Type::Body, tr!("Motion tweens animate a symbol. Convert this artwork to a symbol and create the tween?")));
                 ui.add_space(6.0);
                 let kind_resp = kind_row(ui, &mut d.kind);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let convert_btn = ui.add(egui::Button::new(text(Type::Body, tr!("Convert")).strong().color(T.on_fill)).fill(T.accent).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0)));
+                    let convert_btn = ui.add(crate::interface::Action::new(text(Type::Body, tr!("Convert")).strong().color(T.on_fill)).fill(T.accent).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0)));
                     if d.focus {
                         convert_btn.request_focus();
                         d.focus = false;
@@ -200,7 +201,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     if convert_btn.clicked() {
                         submit = true;
                     }
-                    let cancel_btn = ui.add(egui::Button::new(tr!("Cancel")).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0)));
+                    let cancel_btn = ui.add(crate::interface::Action::new(tr!("Cancel")).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0)));
                     if cancel_btn.clicked() {
                         cancel = true;
                     }
@@ -213,7 +214,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     }
                 });
                 ui.add_space(2.0);
-                ui.label(text(Type::Caption, tr!("{enter} converts · {esc} cancels", enter = crate::platform::shortcut_label("Enter"), esc = crate::platform::shortcut_label("Esc"))));
+                ui.caption(text(Type::Caption, tr!("{enter} converts · {esc} cancels", enter = crate::platform::shortcut_label("Enter"), esc = crate::platform::shortcut_label("Esc"))));
             });
             crate::a11y::name_title_bar(&shown, title);
         }

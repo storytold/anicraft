@@ -1,5 +1,6 @@
 //! Timeline panel: transport, layer list and a virtualised frame grid.
 
+use crate::interface::EditorUi as _;
 use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::menus;
@@ -1078,16 +1079,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 for id in ["layer.rename", "layer.toggle_visible", "layer.toggle_lock"] {
                     menus::cmd_item(app, ui, id);
                 }
-                if ui.button(tr!("Properties…")).clicked() {
+                if ui.action(tr!("Properties…")).clicked() {
                     crate::layer_props::open(app, Some(layer.id));
                     ui.close();
                 }
-                ui.separator();
-                if ui.button(tr!("Preview Through Camera")).clicked() {
+                ui.rule();
+                if ui.action(tr!("Preview Through Camera")).clicked() {
                     app.toggle_camera_preview();
                     ui.close();
                 }
-                if ui.button(tr!("Remove Camera")).clicked() {
+                if ui.action(tr!("Remove Camera")).clicked() {
                     app.request("camera.remove", json!({}));
                     ui.close();
                 }
@@ -1096,7 +1097,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             for id in ["layer.rename", "layer.new", "layer.new_folder", "layer.delete", "modify.layers_to_symbol"] {
                 menus::cmd_item(app, ui, id);
             }
-            ui.separator();
+            ui.rule();
             for id in ["layer.toggle_visible", "layer.toggle_lock", "layer.toggle_outline"] {
                 menus::cmd_item(app, ui, id);
             }
@@ -1122,7 +1123,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
             });
-            if ui.button(tr!("Properties…")).clicked() {
+            if ui.action(tr!("Properties…")).clicked() {
                 crate::layer_props::open(app, Some(layer.id));
                 ui.close();
             }
@@ -1130,7 +1131,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if layer.can_follow() {
                 ui.menu_button(tr!("Parent"), |ui| crate::parenting::menu(app, ui, layer.id));
             }
-            ui.separator();
+            ui.rule();
             // Layer type, as check items: Mask (masks the layer below) and Masked.
             if menus::check_item(ui, tr!("Mask"), layer.kind == LayerKind::Mask, !is_folder) {
                 app.request("layer.toggle_mask", json!({"layer": layer.id.0}));
@@ -1153,7 +1154,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if layer.kind == LayerKind::Normal && !masked && !guided {
                 menus::cmd_item(app, ui, "layer.add_motion_guide");
             }
-            ui.separator();
+            ui.rule();
             for id in ["layer.move_up", "layer.move_down"] {
                 menus::cmd_item(app, ui, id);
             }
@@ -1548,39 +1549,39 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             for id in ["timeline.insert_frame", "timeline.remove_frame", "timeline.insert_keyframe", "timeline.insert_blank_keyframe", "timeline.clear_keyframe"] {
                 menus::cmd_item(app, ui, id);
             }
-            ui.separator();
+            ui.rule();
             for id in ["timeline.cut_frames", "timeline.copy_frames", "timeline.paste_frames"] {
                 menus::cmd_item(app, ui, id);
             }
             for id in ["timeline.reverse_frames", "timeline.convert_to_frame_by_frame"] {
                 menus::cmd_item(app, ui, id);
             }
-            ui.separator();
+            ui.rule();
             let here = app.s.active_layer().and_then(|l| l.keyframe_at(app.s.frame));
             // A sound on these frames: cut it at the playhead, or shape it (ADR 0039, 0140).
             if here.is_some_and(|k| k.sound.is_some()) {
                 menus::cmd_item(app, ui, "sound.split");
-                if ui.button(tr!("Edit Envelope…")).clicked() {
+                if ui.action(tr!("Edit Envelope…")).clicked() {
                     crate::envelope::open(app);
                     ui.close();
                 }
-                ui.separator();
+                ui.rule();
             }
             let here = app.s.active_layer().and_then(|l| l.keyframe_at(app.s.frame));
             if here.is_some_and(|k| k.motion.is_some()) {
-                if ui.button(tr!("Motion Editor")).clicked() {
+                if ui.action(tr!("Motion Editor")).clicked() {
                     app.show_panel(crate::dock::Panel::MotionEditor);
                     ui.close();
                 }
                 menus::cmd_item(app, ui, "timeline.create_tween");
                 menus::cmd_item(app, ui, "timeline.remove_tween");
-                ui.separator();
+                ui.rule();
                 let (split, join) = motion_cuts(app);
-                if ui.add_enabled(split, egui::Button::new(tr!("Split Motion"))).clicked() {
+                if ui.add_enabled(split, crate::interface::Action::new(tr!("Split Motion"))).clicked() {
                     split_motion(app);
                     ui.close();
                 }
-                if ui.add_enabled(join.is_some(), egui::Button::new(tr!("Join Motion"))).clicked() {
+                if ui.add_enabled(join.is_some(), crate::interface::Action::new(tr!("Join Motion"))).clicked() {
                     join_motion(app, join);
                     ui.close();
                 }
@@ -1592,9 +1593,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     menus::cmd_item(app, ui, "timeline.create_motion_tween");
                     menus::cmd_item(app, ui, if t.kind == TweenKind::Shape { "timeline.create_tween" } else { "timeline.create_shape_tween" });
                     menus::cmd_item(app, ui, "timeline.remove_tween");
-                    ui.separator();
+                    ui.rule();
                     // Eases (ADR 0081): the window, and an ease carried from one tween to another.
-                    if ui.button(tr!("Edit Ease…")).clicked() {
+                    if ui.action(tr!("Edit Ease…")).clicked() {
                         crate::ease_editor::open_here(app);
                         ui.close();
                     }
@@ -1890,7 +1891,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 fn color_menu(app: &mut App, ui: &mut egui::Ui, layer: LayerId, color: anicraft_engine::doc::Rgba) {
     use anicraft_engine::doc::Rgba;
     ui.set_min_width(200.0);
-    ui.label(text(Type::Caption, tr!("Layer colour")));
+    ui.caption(text(Type::Caption, tr!("Layer colour")));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         ui.set_max_width(6.0 * 24.0);
@@ -1909,21 +1910,21 @@ fn color_menu(app: &mut App, ui: &mut egui::Ui, layer: LayerId, color: anicraft_
             }
         }
     });
-    ui.separator();
+    ui.rule();
     // Any other colour: typed as hex, or picked in Layer Properties.
     ui.horizontal(|ui| {
         let id = ui.scope_id().with(("layer_hex", layer.0));
         let mut hex = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| color.to_hex());
-        let r = with_type(ui, Type::Data, |ui| ui.add(egui::TextEdit::singleline(&mut hex).desired_width(72.0).char_limit(9))).named(tr!("Layer colour as hex"));
+        let r = with_type(ui, Type::Data, |ui| ui.add(crate::interface::Input::new(&mut hex).desired_width(72.0).char_limit(9))).named(tr!("Layer colour as hex"));
         if r.changed() {
             ui.data_mut(|d| d.insert_temp(id, hex.clone()));
         }
-        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        if crate::interface::entered(&r) {
             ui.data_mut(|d| d.remove::<String>(id));
             let typed = if hex.starts_with('#') { hex.trim().to_string() } else { format!("#{}", hex.trim()) };
             app.run("layer.set_color", json!({"layer": layer.0, "color": typed}));
         }
-        if ui.button(tr!("More…")).on_hover_text(tr!("Pick any colour in Layer Properties")).clicked() {
+        if ui.action(tr!("More…")).on_hover_text(tr!("Pick any colour in Layer Properties")).clicked() {
             crate::layer_props::open(app, Some(layer));
             ui.close();
         }
@@ -1952,7 +1953,7 @@ fn frame_view_button(app: &mut App, ui: &mut egui::Ui) {
                 app.tl_cell_w = w;
             }
         }
-        ui.separator();
+        ui.rule();
         if menus::check_item(ui, tr!("Short"), app.prefs.timeline_short_rows, true) {
             let mut p = app.prefs.clone();
             p.timeline_short_rows = !p.timeline_short_rows;
@@ -2172,7 +2173,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
             // A playhead on an empty cell past the last frame (a click there, #567) is shown as
             // it is: clamping it into the range would count as an edit and pull the playhead back,
             // dropping the cell's selection.
-            ui.add(egui::DragValue::new(&mut go).range(1..=app.s.frame_count().max(1)).clamp_existing_to_range(false).speed(0.25))
+            ui.add(crate::interface::Number::new(&mut go).range(1..=app.s.frame_count().max(1)).speed(0.25))
         })
         .inner
         .named(tr!("Current frame"))
@@ -2196,8 +2197,8 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
     if field.changed() && rate != fps {
         crate::panels::live(app, tr_noop!("Frame rate"), "doc.set_stage", json!({"fps": rate}));
     }
-    ui.label(text(Type::Data, format!("{:>6.2} s", f as f32 / fps.max(1.0))).color(T.text_dim)).on_hover_text(tr!("Time at the playhead"));
-    ui.separator();
+    ui.caption(text(Type::Data, format!("{:>6.2} s", f as f32 / fps.max(1.0))).color(T.text_dim)).on_hover_text(tr!("Time at the playhead"));
+    ui.rule();
     // Through `invoke`, so the buttons act on the frame selection like the keys do. Icons (the
     // timeline's own marks, each with a plus) keep the header narrow; the name and the key
     // stay in the tooltip and the accessible name (#240).
@@ -2218,15 +2219,15 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
     let in_tween = here.and_then(|k| k.tween.clone());
     let in_motion = here.is_some_and(|k| k.motion.is_some());
     if in_motion {
-        egui::ComboBox::from_id_salt("tl_kind").width(120.0).selected_text(tr!("Motion tween")).show_ui(ui, |ui| {
-            if ui.selectable_label(false, tr!("Motion Editor")).on_hover_text(tr!("Edit the property curves")).clicked() {
+        crate::interface::Picker::new("tl_kind").width(120.0).selected_text(tr!("Motion tween")).show_ui(ui, |ui| {
+            if ui.choice(false, tr!("Motion Editor")).on_hover_text(tr!("Edit the property curves")).clicked() {
                 app.show_panel(crate::dock::Panel::MotionEditor);
             }
-            ui.separator();
-            if ui.selectable_label(false, tr!("Classic tween")).on_hover_text(tr!("Tween to the next keyframe instead")).clicked() {
+            ui.rule();
+            if ui.choice(false, tr!("Classic tween")).on_hover_text(tr!("Tween to the next keyframe instead")).clicked() {
                 app.run("timeline.create_tween", json!({}));
             }
-            if ui.selectable_label(false, tr!("Remove tween")).clicked() {
+            if ui.choice(false, tr!("Remove tween")).clicked() {
                 app.invoke("timeline.remove_tween");
             }
         })
@@ -2244,18 +2245,18 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
             }
             // The tween's kind: classic ⇄ shape (keeping the easing), or none.
             let shape = tw.kind == TweenKind::Shape;
-            egui::ComboBox::from_id_salt("tl_kind").width(104.0).selected_text(if shape { tr!("Shape tween") } else { tr!("Classic tween") }).show_ui(ui, |ui| {
-                if ui.selectable_label(!shape, tr!("Classic tween")).on_hover_text(tr!("Moves, scales, rotates and recolours")).clicked() && shape {
+            crate::interface::Picker::new("tl_kind").width(104.0).selected_text(if shape { tr!("Shape tween") } else { tr!("Classic tween") }).show_ui(ui, |ui| {
+                if ui.choice(!shape, tr!("Classic tween")).on_hover_text(tr!("Moves, scales, rotates and recolours")).clicked() && shape {
                     app.run("timeline.create_tween", json!({}));
                 }
-                if ui.selectable_label(shape, tr!("Shape tween")).on_hover_text(tr!("Also morphs one shape into another")).clicked() && !shape {
+                if ui.choice(shape, tr!("Shape tween")).on_hover_text(tr!("Also morphs one shape into another")).clicked() && !shape {
                     app.run("timeline.create_shape_tween", json!({}));
                 }
-                if ui.selectable_label(false, tr!("Motion tween")).on_hover_text(tr!("Animate each property on its own curve")).clicked() {
+                if ui.choice(false, tr!("Motion tween")).on_hover_text(tr!("Animate each property on its own curve")).clicked() {
                     app.invoke("timeline.create_motion_tween");
                 }
-                ui.separator();
-                if ui.selectable_label(false, tr!("Remove tween")).clicked() {
+                ui.rule();
+                if ui.choice(false, tr!("Remove tween")).clicked() {
                     app.invoke("timeline.remove_tween");
                 }
             })
@@ -2265,13 +2266,13 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
         None if in_motion => {}
         None => {
             // One menu for the three kinds keeps the header short.
-            egui::ComboBox::from_id_salt("tl_create").width(120.0).selected_text(tr!("Create tween")).show_ui(ui, |ui| {
+            crate::interface::Picker::new("tl_create").width(120.0).selected_text(tr!("Create tween")).show_ui(ui, |ui| {
                 for (label, tip, id) in [
                     (tr!("Motion tween"), tr!("Animate this span's object property by property (edit the curves in the Motion Editor)"), "timeline.create_motion_tween"),
                     (tr!("Classic tween"), tr!("Tween to the next keyframe"), "timeline.create_tween"),
                     (tr!("Shape tween"), tr!("Morph this keyframe's shapes into the next keyframe's"), "timeline.create_shape_tween"),
                 ] {
-                    if ui.selectable_label(false, label).on_hover_text(tip).clicked() {
+                    if ui.choice(false, label).on_hover_text(tip).clicked() {
                         app.invoke(id);
                     }
                 }

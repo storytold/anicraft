@@ -56,10 +56,10 @@ craft-psd = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693
 craft-text = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5", default-features = false, features = ["bidi"] }
 # Agents in the open window (docs/mcp.md): the ArtCraft Launcher's switch, the connection file and
 # the CLI's live client (craft-control), the window's link host and the control client
-# (craft-automation), and the window handle the link host takes (craft-ui).
+# (craft-automation), and the shared UI for both the desktop and the browser (craft).
 craft-control = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5", features = ["agents"] }
 craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5", features = ["agents"] }
-craft-ui = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5" }
+craft = { features = ["ui", "window", "keymap-egui"], git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5" }
 craft-tablet = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5", features = ["egui", "wayland"] }
 # The GPU stage (ADR 0019) uses the wgpu that eframe's egui-wgpu brings, with the same
 # (default) features, so the tree keeps one wgpu build.
@@ -135,6 +135,7 @@ anicraft-render.workspace = true
 anicraft-engine.workspace = true
 anicraft-gpu = { workspace = true, optional = true }
 egui.workspace = true
+craft.workspace = true
 serde.workspace = true
 fontdb.workspace = true
 anicraft-audio.workspace = true
@@ -152,7 +153,6 @@ anicraft-cli = { path = "crates/cli" }
 # Agents in the open window while the ArtCraft Launcher's switch names AniCraft (src/agents.rs).
 craft-automation = { workspace = true, features = ["ui"] }
 craft-control.workspace = true
-craft-ui.workspace = true
 craft-tablet.workspace = true
 craft-nightly = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5" }
 craft-update = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5" }

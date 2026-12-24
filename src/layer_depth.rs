@@ -5,6 +5,7 @@
 //! equal steps in parallax, and the busy range near the stage gets the room. Each drag is one
 //! undo step; edits show on the stage in the same frame.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Named};
 use crate::app::App;
 use crate::theme::{T, TARGET, Type, text, to_color32};
@@ -38,7 +39,7 @@ pub fn depth_row(app: &mut App, ui: &mut egui::Ui, layer: &Layer, frame: u32) {
     let mut depth = layer.depth_at(frame);
     ui.horizontal(|ui| {
         ui.add_sized(vec2(84.0, TARGET * 0.8), egui::Label::new(text(Type::Label, tr!("Depth"))));
-        let r = ui.add(egui::DragValue::new(&mut depth).suffix(" px").speed(2.0).range(MIN_DEPTH..=MAX_DEPTH).max_decimals(0)).named(tr!("Layer depth"));
+        let r = ui.add(crate::interface::Number::new(&mut depth).suffix(" px").speed(2.0).range(MIN_DEPTH..=MAX_DEPTH).max_decimals(0).name(tr!("Layer depth")));
         if r.on_hover_text(tr!("How far behind the stage this layer is: through the camera a deeper layer moves and zooms less, and draws behind nearer ones. Negative is in front.")).changed() {
             crate::panels::live(app, tr_noop!("Layer Depth"), "layer.set_depth", json!({"layer": layer.id.0, "depth": depth}));
         }
@@ -75,14 +76,14 @@ fn key_button(app: &mut App, ui: &mut egui::Ui, layer: &Layer, frame: u32) {
 /// The panel.
 pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     if !app.s.editing.is_empty() {
-        ui.label(text(Type::Caption, tr!("Layer depth belongs to a scene's layers. Edit the document (Edit › Edit Document) to set it.")));
+        ui.caption(text(Type::Caption, tr!("Layer depth belongs to a scene's layers. Edit the document (Edit › Edit Document) to set it.")));
         return;
     }
     let frame = app.s.frame;
     let tl = app.s.doc.timeline(app.s.scene).clone();
     if tl.camera_layer().is_none() {
-        ui.label(text(Type::Caption, tr!("Depth works through the camera: deeper layers move and zoom less as it moves.")));
-        if ui.button(tr!("Add Camera")).named(tr!("Add camera")).clicked() {
+        ui.caption(text(Type::Caption, tr!("Depth works through the camera: deeper layers move and zoom less as it moves.")));
+        if ui.action(tr!("Add Camera")).named(tr!("Add camera")).clicked() {
             app.run("camera.add", json!({}));
         }
         return;
@@ -91,14 +92,14 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     let mut rows: Vec<(usize, &Layer)> = tl.layers.iter().enumerate().filter(|(_, l)| has_depth(l.kind)).map(|(i, l)| (i, &**l)).collect();
     rows.sort_by(|a, b| a.1.depth_at(frame).total_cmp(&b.1.depth_at(frame)).then(a.0.cmp(&b.0)));
     ui.horizontal(|ui| {
-        ui.label(text(Type::Caption, tr!("Nearer")));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(text(Type::Caption, tr!("Farther"))));
+        ui.caption(text(Type::Caption, tr!("Nearer")));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.caption(text(Type::Caption, tr!("Farther"))));
     });
     for (_, layer) in rows {
         ui.push_id(layer.id.0, |ui| layer_row(app, ui, layer, frame));
     }
     ui.add_space(4.0);
-    ui.label(text(Type::Caption, tr!("Drag a layer along its track, or type its depth. The diamond keys the depth on this frame.")));
+    ui.caption(text(Type::Caption, tr!("Drag a layer along its track, or type its depth. The diamond keys the depth on this frame.")));
 }
 
 /// One layer: its colour and name, the track with its handle, the value, the key and Attach.
@@ -121,7 +122,7 @@ fn layer_row(app: &mut App, ui: &mut egui::Ui, layer: &Layer, frame: u32) {
             }
             key_button(app, ui, layer, frame);
             let mut v = depth;
-            if ui.add(egui::DragValue::new(&mut v).suffix(" px").speed(2.0).range(MIN_DEPTH..=MAX_DEPTH).max_decimals(0)).named(&label).changed() {
+            if ui.add(crate::interface::Number::new(&mut v).suffix(" px").speed(2.0).range(MIN_DEPTH..=MAX_DEPTH).max_decimals(0).name(&label)).changed() {
                 crate::panels::live(app, tr_noop!("Layer Depth"), "layer.set_depth", json!({"layer": layer.id.0, "depth": v}));
             }
         });

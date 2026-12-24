@@ -22,6 +22,7 @@
 #[macro_use]
 mod i18n;
 mod a11y;
+mod interface;
 mod actions_panel;
 mod aids_dialog;
 mod app;

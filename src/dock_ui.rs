@@ -5,6 +5,7 @@
 //! The arrangement itself is `crate::dock` (pure, tested headless); this module only draws it
 //! and turns clicks and drags into changes of it. Each change is kept in the preferences.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::{self, Region};
 use crate::app::App;
 use crate::dock::{Group, Layout, Panel, Place, Side, Target, Zone};
@@ -931,7 +932,7 @@ pub(crate) fn menu_button(ui: &mut egui::Ui, at: Where, p: Panel, r: Rect, layou
 /// does, from the keyboard.
 pub(crate) fn panel_menu(ui: &mut egui::Ui, at: Where, p: Panel, layout: &Layout, acts: &mut Vec<Act>) {
     let item = |ui: &mut egui::Ui, label: &str| {
-        let c = ui.button(label).clicked();
+        let c = ui.action(label).clicked();
         if c {
             ui.close();
         }
@@ -995,7 +996,7 @@ pub(crate) fn panel_menu(ui: &mut egui::Ui, at: Where, p: Panel, layout: &Layout
         }
         Where::Bar(_) => {}
     }
-    ui.separator();
+    ui.rule();
     // "?": the panel's section of the user guide (ADR 0096), as in other studios' panel menus.
     if item(ui, &tr!("? Help for {panel}", panel = crate::i18n::t(p.label()))) {
         acts.push(Act::Help(p));

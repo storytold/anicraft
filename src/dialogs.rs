@@ -1,6 +1,7 @@
 //! Modal and floating dialogs: destructive-action confirmation (ADR 0004), the unsaved-changes
 //! guard on close, the command palette (Ctrl+K) and the keyboard-shortcut sheet (F1).
 
+use crate::interface::EditorUi as _;
 use crate::app::{App, Tool};
 use crate::prefs::{FontChoice, RenderMode, StageRenderer};
 use crate::theme::{T, Type, text, with_type};
@@ -37,8 +38,8 @@ pub fn show_all(app: &mut App, ctx: &egui::Context) {
     shortcut_sheet(app, ctx);
 }
 
-fn danger_button(label: &str) -> egui::Button<'static> {
-    egui::Button::new(text(Type::Body, label).color(T.on_fill).strong()).fill(T.danger).min_size(egui::vec2(120.0, crate::theme::TARGET + 4.0))
+fn danger_button(label: &str) -> crate::interface::Action {
+    crate::interface::Action::new(text(Type::Body, label).color(T.on_fill).strong()).fill(T.danger).min_size(egui::vec2(120.0, crate::theme::TARGET + 4.0))
 }
 
 fn confirm_modal(app: &mut App, ctx: &egui::Context) {
@@ -49,18 +50,18 @@ fn confirm_modal(app: &mut App, ctx: &egui::Context) {
         ui.set_width(420.0);
         ui.add_space(4.0);
         // The engine's English, translated when a catalog has that exact text.
-        ui.label(text(Type::Title, crate::i18n::t_dyn(&p.conf.title)));
+        ui.caption(text(Type::Title, crate::i18n::t_dyn(&p.conf.title)));
         ui.add_space(6.0);
-        ui.label(text(Type::Body, crate::i18n::t_dyn(&p.conf.message)).color(T.text_dim));
+        ui.caption(text(Type::Body, crate::i18n::t_dyn(&p.conf.message)).color(T.text_dim));
         ui.add_space(4.0);
         if irreversible {
-            ui.label(text(Type::Caption, tr!("This cannot be undone.")).color(T.error));
+            ui.caption(text(Type::Caption, tr!("This cannot be undone.")).color(T.error));
         } else {
             crate::theme::checkbox(ui, &mut p.dont_ask, text(Type::Caption, tr!("Don't ask again this session")).color(T.text_dim));
         }
         ui.add_space(10.0);
         ui.horizontal(|ui| {
-            if ui.add(egui::Button::new(tr!("Cancel")).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
+            if ui.add(crate::interface::Action::new(tr!("Cancel")).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
                 decision = Some(false);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -71,7 +72,7 @@ fn confirm_modal(app: &mut App, ctx: &egui::Context) {
         });
         ui.add_space(2.0);
         let hint = if irreversible { tr!("Esc cancels · click the red button to proceed") } else { tr!("Enter confirms · Esc cancels") };
-        ui.label(text(Type::Caption, hint));
+        ui.caption(text(Type::Caption, hint));
     });
     // Irreversible actions are never one keystroke away: Enter does not confirm them.
     let (esc, enter) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Escape), i.consume_key(egui::Modifiers::NONE, Key::Enter)));
@@ -115,35 +116,35 @@ fn close_modal(app: &mut App, ctx: &egui::Context) {
     egui::Modal::new(egui::Id::unique("close_guard")).show(ctx, |ui| {
         ui.set_width(440.0);
         if several {
-            ui.label(text(Type::Title, trn!("Save changes to {n} document before closing?", "Save changes to {n} documents before closing?", names.len())));
+            ui.caption(text(Type::Title, trn!("Save changes to {n} document before closing?", "Save changes to {n} documents before closing?", names.len())));
             ui.add_space(6.0);
             // Their own names, as on their tabs (the first few of a long list).
             for n in names.iter().take(8) {
-                ui.label(text(Type::Body, format!("• {n}")));
+                ui.caption(text(Type::Body, format!("• {n}")));
             }
             if names.len() > 8 {
-                ui.label(text(Type::Body, trn!("and {n} more", "and {n} more", names.len() - 8)).color(T.text_dim));
+                ui.caption(text(Type::Body, trn!("and {n} more", "and {n} more", names.len() - 8)).color(T.text_dim));
             }
         } else {
-            ui.label(text(Type::Title, tr!("Save changes to “{name}” before closing?", name = name)));
+            ui.caption(text(Type::Title, tr!("Save changes to “{name}” before closing?", name = name)));
         }
         ui.add_space(6.0);
-        ui.label(text(Type::Body, tr!("If you don't save, your changes since the last save will be lost.")).color(T.text_dim));
+        ui.caption(text(Type::Body, tr!("If you don't save, your changes since the last save will be lost.")).color(T.text_dim));
         ui.add_space(12.0);
         ui.horizontal(|ui| {
             if ui.add(danger_button(tr!("Don't Save"))).clicked() {
                 choice = Some(Choice::Discard);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new(text(Type::Body, if several { tr!("Save All") } else { tr!("Save") }).strong().color(T.on_fill)).fill(T.accent).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
+                if ui.add(crate::interface::Action::new(text(Type::Body, if several { tr!("Save All") } else { tr!("Save") }).strong().color(T.on_fill)).fill(T.accent).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
                     choice = Some(Choice::Save);
                 }
-                if ui.add(egui::Button::new(tr!("Cancel")).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
+                if ui.add(crate::interface::Action::new(tr!("Cancel")).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
                     choice = Some(Choice::Cancel);
                 }
             });
         });
-        ui.label(text(Type::Caption, tr!("Enter saves · Esc cancels")));
+        ui.caption(text(Type::Caption, tr!("Enter saves · Esc cancels")));
     });
     let (esc, enter) = ctx.input_mut(|i| (i.consume_key(egui::Modifiers::NONE, Key::Escape), i.consume_key(egui::Modifiers::NONE, Key::Enter)));
     if esc {
@@ -167,18 +168,18 @@ fn array_quit_modal(app: &mut App, ctx: &egui::Context) {
     let can_apply = crate::array_panel::can_apply_on_quit(app);
     egui::Modal::new(egui::Id::unique("array_quit")).show(ctx, |ui| {
         ui.set_width(460.0);
-        ui.label(text(Type::Title, tr!("Quit during an Array preview?")));
+        ui.caption(text(Type::Title, tr!("Quit during an Array preview?")));
         ui.add_space(6.0);
-        ui.label(text(Type::Body, tr!("Apply the Array to your document or discard the preview before quitting.")).color(T.text_dim));
+        ui.caption(text(Type::Body, tr!("Apply the Array to your document or discard the preview before quitting.")).color(T.text_dim));
         ui.add_space(12.0);
         ui.horizontal_wrapped(|ui| {
-            if ui.add(egui::Button::new(tr!("Keep Editing")).min_size(egui::vec2(0.0, crate::theme::TARGET + 4.0))).clicked() {
+            if ui.add(crate::interface::Action::new(tr!("Keep Editing")).min_size(egui::vec2(0.0, crate::theme::TARGET + 4.0))).clicked() {
                 keep_editing = true;
             }
             if ui.add(danger_button(tr!("Discard Array and Quit"))).clicked() {
                 apply = Some(false);
             }
-            let button = egui::Button::new(text(Type::Body, tr!("Apply Array and Quit")).strong().color(T.on_fill))
+            let button = crate::interface::Action::new(text(Type::Body, tr!("Apply Array and Quit")).strong().color(T.on_fill))
                 .fill(T.accent).min_size(egui::vec2(0.0, crate::theme::TARGET + 4.0));
             if ui.add_enabled(can_apply, button).on_disabled_hover_text(tr!("The current Array preview cannot be applied.")).clicked() {
                 apply = Some(true);
@@ -333,15 +334,15 @@ fn palette(app: &mut App, ctx: &egui::Context) {
             }
             ui.add_space(6.0);
             if matches.is_empty() {
-                ui.label(text(Type::Caption, tr!("No matching commands")));
+                ui.caption(text(Type::Caption, tr!("No matching commands")));
             }
             for (i, (_, e, key)) in matches.iter().enumerate() {
                 let sel = i == selected;
                 let resp = ui
                     .horizontal(|ui| {
-                        let lab = ui.selectable_label(sel, e.title(true));
+                        let lab = ui.choice(sel, e.title(true));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(text(Type::Key, crate::platform::shortcut_label(key)));
+                            ui.caption(text(Type::Key, crate::platform::shortcut_label(key)));
                         });
                         lab
                     })
@@ -351,7 +352,7 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                 }
             }
             ui.add_space(4.0);
-            ui.label(text(Type::Caption, tr!("Up/Down choose · Enter run · Esc close")));
+            ui.caption(text(Type::Caption, tr!("Up/Down choose · Enter run · Esc close")));
         });
     });
     if enter {
@@ -382,23 +383,23 @@ fn font_picker(ui: &mut egui::Ui, id: &str, name: &str, current: &FontChoice, fa
         FontChoice::Bundled => tr!("Default ({font})", font = bundled),
         FontChoice::System(name) => name.clone(),
     };
-    egui::ComboBox::from_id_salt(id).width(260.0).selected_text(text(Type::Body, shown)).show_ui(ui, |ui| {
-        if ui.selectable_label(*current == FontChoice::Bundled, text(Type::Body, tr!("Default (bundled: {font})", font = bundled))).clicked() {
+    crate::interface::Picker::new(id).width(260.0).selected_text(text(Type::Body, shown)).show_ui(ui, |ui| {
+        if ui.choice(*current == FontChoice::Bundled, text(Type::Body, tr!("Default (bundled: {font})", font = bundled))).clicked() {
             picked = Some(FontChoice::Bundled);
         }
-        ui.separator();
+        ui.rule();
         match families {
             None => {
-                ui.label(text(Type::Caption, tr!("Scanning installed fonts…")));
+                ui.caption(text(Type::Caption, tr!("Scanning installed fonts…")));
             }
             Some(list) => {
                 let mut filter: String = ui.ctx().data_mut(|d| d.get_temp(filter_id).unwrap_or_default());
-                ui.add(egui::TextEdit::singleline(&mut filter).hint_text(tr!("Filter fonts…")).desired_width(240.0)).set_name(tr!("Filter fonts"));
+                ui.add(crate::interface::Input::new(&mut filter).hint_text(tr!("Filter fonts…")).desired_width(240.0)).set_name(tr!("Filter fonts"));
                 let f = filter.to_lowercase();
                 egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for fam in list.iter().filter(|n| f.is_empty() || n.to_lowercase().contains(&f)) {
                         let on = matches!(current, FontChoice::System(n) if n == fam);
-                        if ui.selectable_label(on, text(Type::Body, fam.as_str())).clicked() {
+                        if ui.choice(on, text(Type::Body, fam.as_str())).clicked() {
                             picked = Some(FontChoice::System(fam.clone()));
                         }
                     }
@@ -467,11 +468,11 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                     form_row(ui, LW, tr!("Language"), |ui| {
                         let auto = crate::i18n::AUTO;
                         let current = if p.language == auto { tr!("System language ({name})", name = crate::i18n::system_choice()) } else { crate::i18n::name_of(&p.language).into_owned() };
-                        egui::ComboBox::from_id_salt("pref_language").width(260.0).selected_text(text(Type::Body, current)).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut p.language, auto.to_string(), text(Type::Body, tr!("System language ({name})", name = crate::i18n::system_choice())));
-                            ui.separator();
+                        crate::interface::Picker::new("pref_language").width(260.0).selected_text(text(Type::Body, current)).show_ui(ui, |ui| {
+                            ui.choose(&mut p.language, auto.to_string(), text(Type::Body, tr!("System language ({name})", name = crate::i18n::system_choice())));
+                            ui.rule();
                             for (code, name) in crate::i18n::offered() {
-                                ui.selectable_value(&mut p.language, code.to_string(), text(Type::Body, name));
+                                ui.choose(&mut p.language, code.to_string(), text(Type::Body, name));
                             }
                         })
                         .response
@@ -563,17 +564,17 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                             if app.themes_dir.is_some() {
                                 ui.add_space(2.0);
                                 ui.horizontal_wrapped(|ui| {
-                                    if ui.button(text(Type::Body, tr!("Open Themes Folder"))).on_hover_text(tr!("Shows the folder your own themes are kept in.")).clicked() {
+                                    if ui.action(text(Type::Body, tr!("Open Themes Folder"))).on_hover_text(tr!("Shows the folder your own themes are kept in.")).clicked() {
                                         theme_act = Some(ThemeAct::OpenFolder);
                                     }
-                                    if ui.button(text(Type::Body, tr!("Reload"))).on_hover_text(tr!("Reads the themes folder again, so a file you changed shows at once.")).clicked() {
+                                    if ui.action(text(Type::Body, tr!("Reload"))).on_hover_text(tr!("Reads the themes folder again, so a file you changed shows at once.")).clicked() {
                                         theme_act = Some(ThemeAct::Reload);
                                     }
-                                    if ui.button(text(Type::Body, tr!("Export Current Theme"))).on_hover_text(tr!("Writes the look in use to the themes folder as a file to start your own from.")).clicked() {
+                                    if ui.action(text(Type::Body, tr!("Export Current Theme"))).on_hover_text(tr!("Writes the look in use to the themes folder as a file to start your own from.")).clicked() {
                                         theme_act = Some(ThemeAct::Export);
                                     }
                                 });
-                                ui.add(egui::Label::new(text(Type::Caption, tr!("A theme is a small file that names colours for the interface's roles. A theme whose text would be hard to read is not used, and says which colours to change."))).wrap());
+                                crate::interface::caption(ui, (text(Type::Caption, tr!("A theme is a small file that names colours for the interface's roles. A theme whose text would be hard to read is not used, and says which colours to change."))).into(), egui::TextWrapMode::Wrap);
                             }
                         });
                     });
@@ -593,8 +594,8 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                     ui.add_space(4.0);
                     form_row(ui, LW, tr!("Preview"), |ui| {
                         ui.vertical(|ui| {
-                            ui.label(text(Type::Body, tr!("Layer names, menus and dialog text read like this.")));
-                            ui.label(text(Type::Data, tr!("Frame {frame} · {seconds} s · X {x} Y {y} · {keys}", frame = "0042", seconds = "1.75", x = "1280.5", y = "720.0", keys = crate::platform::shortcut_label("Ctrl+Shift+S"))));
+                            ui.caption(text(Type::Body, tr!("Layer names, menus and dialog text read like this.")));
+                            ui.caption(text(Type::Data, tr!("Frame {frame} · {seconds} s · X {x} Y {y} · {keys}", frame = "0042", seconds = "1.75", x = "1280.5", y = "720.0", keys = crate::platform::shortcut_label("Ctrl+Shift+S"))));
                         });
                     });
                     ui.add_space(4.0);
@@ -697,7 +698,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                 section(ui, "prefs_timeline", Section::Rule, tr!("Timeline"), None, |ui| {
                     form_row(ui, LW, tr!("Extra start gap"), |ui| {
                         with_type(ui, Type::Data, |ui| {
-                            ui.add(egui::DragValue::new(&mut p.timeline_start_gap).range(crate::prefs::GAP_RANGE).speed(0.5).max_decimals(0).suffix(" pt")).set_name(tr!("Extra start gap"));
+                            ui.add(crate::interface::Number::new(&mut p.timeline_start_gap).range(crate::prefs::GAP_RANGE).speed(0.5).max_decimals(0).suffix(" pt")).set_name(tr!("Extra start gap"));
                         });
                     });
                     form_note(ui, LW, text(Type::Caption, tr!("The timeline always leaves room before frame 1 for the playhead; this adds more. It stays the same at every zoom.")));
@@ -743,7 +744,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                         form_row(ui, LW, tr!("AI agents"), |ui| {
                             ui.vertical(|ui| {
                                 if mcp_flag {
-                                    ui.add(egui::Label::new(text(Type::Body, tr!("The ArtCraft Launcher's switch decides whether AI agents may use AniCraft (Settings › AI agents)."))).wrap());
+                                    crate::interface::caption(ui, (text(Type::Body, tr!("The ArtCraft Launcher's switch decides whether AI agents may use AniCraft (Settings › AI agents)."))).into(), egui::TextWrapMode::Wrap);
                                 } else {
                                     let mut on = allowed;
                                     crate::theme::checkbox(ui, &mut on, text(Type::Body, tr!("Let AI agents use this window")));
@@ -781,9 +782,9 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                     ui.add_enabled_ui(p.autosave, |ui| {
                         form_row(ui, LW, tr!("Every"), |ui| {
                             let shown = crate::prefs::AUTOSAVE_INTERVALS.iter().find(|(s, _)| *s == p.autosave_secs).map_or_else(|| trn!("{n} second", "{n} seconds", p.autosave_secs), |(_, l)| crate::i18n::t(l).to_string());
-                            egui::ComboBox::from_id_salt("pref_autosave_secs").width(160.0).selected_text(text(Type::Body, shown)).show_ui(ui, |ui| {
+                            crate::interface::Picker::new("pref_autosave_secs").width(160.0).selected_text(text(Type::Body, shown)).show_ui(ui, |ui| {
                                 for (secs, label) in crate::prefs::AUTOSAVE_INTERVALS {
-                                    ui.selectable_value(&mut p.autosave_secs, secs, text(Type::Body, crate::i18n::t(label)));
+                                    ui.choose(&mut p.autosave_secs, secs, text(Type::Body, crate::i18n::t(label)));
                                 }
                             })
                             .response
@@ -791,7 +792,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                         });
                         form_row(ui, LW, tr!("Or after"), |ui| {
                             with_type(ui, Type::Data, |ui| {
-                                ui.add(egui::DragValue::new(&mut p.autosave_edits).range(crate::prefs::AUTOSAVE_EDITS_RANGE).speed(0.5).suffix(format!(" {}", tr!("changes")))).set_name(tr!("Autosave after this many changes"));
+                                ui.add(crate::interface::Number::new(&mut p.autosave_edits).range(crate::prefs::AUTOSAVE_EDITS_RANGE).speed(0.5).suffix(format!(" {}", tr!("changes")))).set_name(tr!("Autosave after this many changes"));
                             });
                         });
                         form_note(ui, LW, text(Type::Caption, tr!("Whichever comes first. 0 changes: by time only. Copies are written in the background, so drawing never waits.")));
@@ -801,10 +802,10 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                 section(ui, "prefs_safety", Section::Rule, tr!("Safety"), None, |ui| {
                     form_row(ui, LW, tr!("Confirmations"), |ui| {
                         let n = app.skip_confirm.len();
-                        if ui.add_enabled(n > 0, egui::Button::new(text(Type::Body, tr!("Show all again")))).clicked() {
+                        if ui.add_enabled(n > 0, crate::interface::Action::new(text(Type::Body, tr!("Show all again")))).clicked() {
                             reset_confirms = true;
                         }
-                        ui.label(text(Type::Caption, trn!("{n} silenced this session", "{n} silenced this session", n)));
+                        ui.caption(text(Type::Caption, trn!("{n} silenced this session", "{n} silenced this session", n)));
                     });
                 });
 
@@ -818,8 +819,8 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                 }
 
             });
-            ui.separator();
-            ui.label(text(Type::Caption, tr!("{os} · settings stored in {place}", os = crate::platform::OS.name(), place = crate::platform::settings_place())));
+            ui.rule();
+            ui.caption(text(Type::Caption, tr!("{os} · settings stored in {place}", os = crate::platform::OS.name(), place = crate::platform::settings_place())));
         });
     a11y::name_title_bar(&shown, title);
     if reset_confirms {
@@ -901,8 +902,8 @@ fn licenses(app: &mut App, ctx: &egui::Context) {
         .default_width(680.0)
         .default_height(560.0)
         .show(ctx, |ui| {
-            ui.label(text(Type::Body, tr!("AniCraft is free software: MIT OR Apache-2.0, at your option.")).strong());
-            ui.label(
+            ui.caption(text(Type::Body, tr!("AniCraft is free software: MIT OR Apache-2.0, at your option.")).strong());
+            ui.caption(
                 text(Type::Body, tr!("It is an independent project, not affiliated with or endorsed by Adobe. Bundled fonts and Rust crates keep their own permissive licences, listed below."))
                     .color(T.text_dim),
             );
@@ -910,7 +911,7 @@ fn licenses(app: &mut App, ctx: &egui::Context) {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (title, body) in NOTICES {
                     egui::CollapsingHeader::new(crate::i18n::t(title)).id_salt(("notice", *title)).default_open(*title == "NOTICE").show(ui, |ui| {
-                        ui.add(egui::Label::new(text(Type::Path, *body)).wrap());
+                        crate::interface::caption(ui, (text(Type::Path, *body)).into(), egui::TextWrapMode::Wrap);
                     });
                 }
             });
@@ -1014,7 +1015,7 @@ pub(crate) const GROUP_ORDER: [&str; 13] = [
 fn name_cell(ui: &mut egui::Ui, label: &str) {
     ui.allocate_ui_with_layout(egui::vec2(240.0, crate::theme::TARGET), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         ui.set_min_width(240.0);
-        ui.add(egui::Label::new(label).truncate());
+        crate::interface::caption(ui, (label).into(), egui::TextWrapMode::Truncate);
     });
 }
 
@@ -1109,39 +1110,39 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
         .default_height(600.0)
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut st.filter).hint_text(tr!("Filter by name or key…")).desired_width(ui.available_width() - 120.0)).set_name(tr!("Filter shortcuts"));
-                let reset_all = ui.add_enabled(changed > 0, egui::Button::new(tr!("Reset all…"))).on_hover_text(tr!("Put every shortcut back to the defaults"));
+                ui.add(crate::interface::Input::new(&mut st.filter).hint_text(tr!("Filter by name or key…")).desired_width(ui.available_width() - 120.0)).set_name(tr!("Filter shortcuts"));
+                let reset_all = ui.add_enabled(changed > 0, crate::interface::Action::new(tr!("Reset all…"))).on_hover_text(tr!("Put every shortcut back to the defaults"));
                 if reset_all.clicked() {
                     st.confirm_reset_all = true;
                 }
             });
             // One message line: what is happening, what just happened, or what needs a decision.
             if let Some(cap) = capture {
-                ui.label(text(Type::Label, tr!("Press the new keys for {action}. Esc cancels.", action = action_label(&app.keymap, cap.id))).color(T.accent_text));
+                ui.caption(text(Type::Label, tr!("Press the new keys for {action}. Esc cancels.", action = action_label(&app.keymap, cap.id))).color(T.accent_text));
             } else if st.confirm_reset_all {
                 ui.horizontal(|ui| {
-                    ui.label(text(Type::Label, trn!("Reset {n} changed shortcut to the defaults?", "Reset {n} changed shortcuts to the defaults?", changed)));
+                    ui.caption(text(Type::Label, trn!("Reset {n} changed shortcut to the defaults?", "Reset {n} changed shortcuts to the defaults?", changed)));
                     if ui.add(danger_button(tr!("Reset all"))).clicked() {
                         acts.push(SheetAct::ResetAll);
                     }
-                    if ui.button(tr!("Cancel")).clicked() {
+                    if ui.action(tr!("Cancel")).clicked() {
                         acts.push(SheetAct::Dismiss);
                     }
                 });
             } else if let Some((msg, err)) = &st.notice {
                 ui.horizontal(|ui| {
-                    ui.label(text(Type::Label, msg.clone()).color(if *err { T.error } else { T.ok }));
+                    ui.caption(text(Type::Label, msg.clone()).color(if *err { T.error } else { T.ok }));
                     if let Some((cap, _, _)) = &st.steal {
-                        if ui.button(tr!("Use it for {action}", action = action_label(&app.keymap, cap.id))).clicked() {
+                        if ui.action(tr!("Use it for {action}", action = action_label(&app.keymap, cap.id))).clicked() {
                             acts.push(SheetAct::Steal);
                         }
-                        if ui.button(tr!("Cancel")).clicked() {
+                        if ui.action(tr!("Cancel")).clicked() {
                             acts.push(SheetAct::Dismiss);
                         }
                     }
                 });
             } else {
-                ui.label(text(Type::Caption, tr!("Click a key to change it or + to add one; right-click a key to remove it. Changes save as you go.")));
+                ui.caption(text(Type::Caption, tr!("Click a key to change it or + to add one; right-click a key to remove it. Changes save as you go.")));
             }
             ui.add_space(4.0);
 
@@ -1169,9 +1170,9 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
                             for (_, label, keys) in &fixed {
                                 name_cell(ui, crate::i18n::t(label));
                                 ui.horizontal(|ui| {
-                                    ui.label(text(Type::Key, keys.iter().map(|k| fixed_key(k)).collect::<Vec<_>>().join(" · ")).color(T.text_dim));
+                                    ui.caption(text(Type::Key, keys.iter().map(|k| fixed_key(k)).collect::<Vec<_>>().join(" · ")).color(T.text_dim));
                                     ui.add_space(6.0);
-                                    ui.label(text(Type::Caption, tr!("fixed")));
+                                    ui.caption(text(Type::Caption, tr!("fixed")));
                                 });
                                 // An empty cell (an empty label would be an empty, clickable node for screen readers).
                                 ui.allocate_space(egui::Vec2::ZERO);
@@ -1185,34 +1186,34 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
                                     for (i, k) in keys.iter().enumerate() {
                                         let recording = capture == Some(KeyCapture { id: a.id, replace: Some(i) });
                                         let chip = if recording {
-                                            egui::Button::new(text(Type::Key, tr!("Press keys…")).color(T.on_fill)).fill(T.accent)
+                                            crate::interface::Action::new(text(Type::Key, tr!("Press keys…")).color(T.on_fill)).fill(T.accent)
                                         } else {
-                                            egui::Button::new(text(Type::Key, key(k)).color(T.text))
+                                            crate::interface::Action::new(text(Type::Key, key(k)).color(T.text))
                                         };
                                         let r = ui.add(chip).named(&tr!("{action} shortcut {key}", action = name, key = key(k))).on_hover_text(tr!("Click to change · right-click to remove"));
                                         if r.clicked() {
                                             acts.push(SheetAct::Capture(KeyCapture { id: a.id, replace: Some(i) }));
                                         }
                                         r.context_menu(|ui| {
-                                            if ui.button(tr!("Change…")).clicked() {
+                                            if ui.action(tr!("Change…")).clicked() {
                                                 acts.push(SheetAct::Capture(KeyCapture { id: a.id, replace: Some(i) }));
                                                 ui.close();
                                             }
-                                            if ui.button(tr!("Remove")).clicked() {
+                                            if ui.action(tr!("Remove")).clicked() {
                                                 acts.push(SheetAct::Remove(a.id, i));
                                                 ui.close();
                                             }
                                         });
                                     }
                                     if capture == Some(KeyCapture { id: a.id, replace: None }) {
-                                        ui.add(egui::Button::new(text(Type::Key, tr!("Press keys…")).color(T.on_fill)).fill(T.accent));
+                                        ui.add(crate::interface::Action::new(text(Type::Key, tr!("Press keys…")).color(T.on_fill)).fill(T.accent));
                                     } else if keys.len() < crate::keymap::MAX_KEYS {
                                         let (tip, a11y_name) = if keys.is_empty() {
                                             (tr!("Add a shortcut"), tr!("Add a shortcut for {action}", action = name))
                                         } else {
                                             (tr!("Add another shortcut"), tr!("Add another shortcut for {action}", action = name))
                                         };
-                                        if ui.add(egui::Button::new("+").min_size(egui::vec2(crate::theme::TARGET, crate::theme::TARGET))).named(&a11y_name).on_hover_text(tip).clicked() {
+                                        if ui.add(crate::interface::Action::new("+").min_size(egui::vec2(crate::theme::TARGET, crate::theme::TARGET))).named(&a11y_name).on_hover_text(tip).clicked() {
                                             acts.push(SheetAct::Capture(KeyCapture { id: a.id, replace: None }));
                                         }
                                     }
@@ -1222,7 +1223,7 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
                                     ui.allocate_space(egui::Vec2::ZERO);
                                 } else {
                                     let defaults = if a.defaults.is_empty() { tr!("none").to_string() } else { a.defaults.iter().map(|k| key(k)).collect::<Vec<_>>().join(" · ") };
-                                    if ui.button(tr!("Reset")).named(&tr!("Reset {action}", action = name)).on_hover_text(tr!("Back to the default ({keys})", keys = defaults)).clicked() {
+                                    if ui.action(tr!("Reset")).named(&tr!("Reset {action}", action = name)).on_hover_text(tr!("Back to the default ({keys})", keys = defaults)).clicked() {
                                         acts.push(SheetAct::Reset(a.id));
                                     }
                                 }

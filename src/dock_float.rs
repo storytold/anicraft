@@ -7,6 +7,7 @@
 //! (drag one panel out, or another panel in), Dock and the shown panel's menu. Inside the
 //! editor, dragging the window's title bar shows the drop targets too.
 
+use crate::interface::EditorUi as _;
 use crate::a11y;
 use crate::app::App;
 use crate::dock::{Float, Layout, Panel};
@@ -65,7 +66,7 @@ fn strip(app: &mut App, ui: &mut egui::Ui, f: &Float, layout: &Layout, anchor: b
             a11y::anchor(ui, region(p), ui.max_rect(), r);
         }
         let tip = if f.tabs.len() > 1 { tr!("Put the panels back in the docks they came from") } else { tr!("Put the panel back in the dock it came from") };
-        if ui.button(tr!("Dock")).on_hover_text(tip).clicked() {
+        if ui.action(tr!("Dock")).on_hover_text(tip).clicked() {
             acts.push(match (f.tabs.len(), shown) {
                 (1, Some(p)) => Act::DockBack(p),
                 _ => Act::DockBackWindow(f.id),

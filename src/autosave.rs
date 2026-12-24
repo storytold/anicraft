@@ -10,6 +10,7 @@
 //! (`web::BrowserSaver`, the same calls), and which tabs are still open is known a moment after
 //! start, so the Recover window comes up then.
 
+use crate::interface::EditorUi as _;
 use crate::a11y::Named;
 use crate::app::App;
 use crate::prefs::Prefs;
@@ -422,65 +423,65 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 "AniCraft didn't close properly last time. These documents had changes that weren't saved:",
                 n
             );
-            ui.label(text(Type::Body, lead).color(T.text_dim));
+            ui.caption(text(Type::Body, lead).color(T.text_dim));
             ui.add_space(8.0);
             for e in &app.recovery.found {
                 egui::Frame::NONE.fill(T.panel_alt).corner_radius(T.radius_menu).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
-                            ui.label(text(Type::Body, e.meta.name.clone()).strong());
+                            ui.caption(text(Type::Body, e.meta.name.clone()).strong());
                             let when = ago(now.saturating_sub(e.meta.saved_at));
                             let detail = if e.meta.scenes > 1 {
                                 trn!("Autosaved {when} · {n} frame · {scenes} scenes", "Autosaved {when} · {n} frames · {scenes} scenes", e.meta.frames, when = when, scenes = e.meta.scenes)
                             } else {
                                 trn!("Autosaved {when} · {n} frame", "Autosaved {when} · {n} frames", e.meta.frames, when = when)
                             };
-                            ui.label(text(Type::Caption, detail));
+                            ui.caption(text(Type::Caption, detail));
                             match &e.meta.original {
                                 Some(o) => {
-                                    ui.label(text(Type::Path, o.display().to_string()).color(T.text_faint));
+                                    ui.caption(text(Type::Path, o.display().to_string()).color(T.text_faint));
                                 }
                                 None => {
-                                    ui.label(text(Type::Caption, tr!("Never saved")));
+                                    ui.caption(text(Type::Caption, tr!("Never saved")));
                                 }
                             }
                             if e.original_is_newer() {
-                                ui.label(text(Type::Caption, tr!("The file was saved after this copy, so it opens as a new document and Save asks for a name.")).color(T.error));
+                                ui.caption(text(Type::Caption, tr!("The file was saved after this copy, so it opens as a new document and Save asks for a name.")).color(T.error));
                             }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if confirm.as_deref() == Some(e.session.as_str()) {
-                                let discard = egui::Button::new(text(Type::Body, tr!("Discard")).color(T.on_fill).strong()).fill(T.danger).min_size(btn);
+                                let discard = crate::interface::Action::new(text(Type::Body, tr!("Discard")).color(T.on_fill).strong()).fill(T.danger).min_size(btn);
                                 if ui.add(discard).clicked() {
                                     act = Some(Act::Discard(e.session.clone()));
                                 }
-                                if ui.add(egui::Button::new(tr!("Keep")).min_size(btn)).clicked() {
+                                if ui.add(crate::interface::Action::new(tr!("Keep")).min_size(btn)).clicked() {
                                     act = Some(Act::KeepIt);
                                 }
                             } else {
-                                let restore = egui::Button::new(text(Type::Body, tr!("Restore")).color(T.on_fill).strong()).fill(T.accent).min_size(btn);
+                                let restore = crate::interface::Action::new(text(Type::Body, tr!("Restore")).color(T.on_fill).strong()).fill(T.accent).min_size(btn);
                                 if ui.add(restore).named(&tr!("Restore {name}", name = e.meta.name)).on_hover_text(tr!("Open it as unsaved work")).clicked() {
                                     act = Some(Act::Restore(e.session.clone()));
                                 }
-                                if ui.add(egui::Button::new(tr!("Discard…")).min_size(btn)).named(&tr!("Discard {name}…", name = e.meta.name)).on_hover_text(tr!("Delete this autosaved copy")).clicked() {
+                                if ui.add(crate::interface::Action::new(tr!("Discard…")).min_size(btn)).named(&tr!("Discard {name}…", name = e.meta.name)).on_hover_text(tr!("Delete this autosaved copy")).clicked() {
                                     act = Some(Act::AskDiscard(e.session.clone()));
                                 }
                             }
                         });
                     });
                     if confirm.as_deref() == Some(e.session.as_str()) {
-                        ui.label(text(Type::Caption, tr!("Discarding deletes this work for good. This cannot be undone.")).color(T.error));
+                        ui.caption(text(Type::Caption, tr!("Discarding deletes this work for good. This cannot be undone.")).color(T.error));
                     }
                 });
                 ui.add_space(6.0);
             }
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                if ui.add(egui::Button::new(tr!("Later")).min_size(btn)).clicked() {
+                if ui.add(crate::interface::Action::new(tr!("Later")).min_size(btn)).clicked() {
                     act = Some(Act::Later);
                 }
-                ui.label(text(Type::Caption, tr!("Later keeps them: File › Recover Autosaved Documents… brings this back.")));
+                ui.caption(text(Type::Caption, tr!("Later keeps them: File › Recover Autosaved Documents… brings this back.")));
             });
         });
     crate::a11y::name_title_bar(&shown, title);
