@@ -162,6 +162,26 @@ fn a_reference_after_a_text_a_bitmap_or_a_button_is_their_next_sibling() {
 }
 
 #[test]
+fn a_group_with_a_moved_point_may_end_in_a_text() {
+    // Where the text ends is told from what its group holds next, which starts with the group's
+    // transformation point: one the artist moved isn't the usual "none".
+    let page = page_with(|w| {
+        w.object("CPicShape", 0, Some((300, 400)), 0, 0x03, |w| {
+            w.tag("CPicText");
+            let head = Head { field: 0x0003, bounds: [0, 2000, 0, 400], ..Head::default() };
+            w.out.extend(record(&head, &[(units("Hi"), Style::default())]));
+        });
+        w.empty_shape();
+        w.i32(0); // no cubic hints
+        w.instance(&InstSpec::default());
+    });
+    let (doc, report) = open(page);
+    let elements: Vec<_> = scene(&doc).layers.iter().flat_map(|l| &l.keyframes).flat_map(|k| kinds(&k.elements)).collect();
+    assert_eq!(elements, ["group", "symbol"], "{:?}", report.skipped);
+    assert!(report.skipped.is_empty(), "{:?}", report.skipped);
+}
+
+#[test]
 fn a_recovered_keyframe_followed_by_a_reference_keeps_its_fields() {
     // The second keyframe's artwork uses a fill kind not decoded (its fields are found by trial
     // parse), and the layer then lists the first keyframe again by reference.
