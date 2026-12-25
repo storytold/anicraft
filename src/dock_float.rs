@@ -42,7 +42,10 @@ fn strip(app: &mut App, ui: &mut egui::Ui, f: &Float, layout: &Layout, anchor: b
     ui.horizontal(|ui| {
         // The grip: dragged, the whole window; clicked, the shown panel's menu.
         let (g, resp) = ui.allocate_exact_size(vec2(14.0, 24.0), Sense::click_and_drag());
-        a11y::control(ui, &resp, Role::Button, tr!("Window grip: drag to dock this window"), None);
+        // The Actions panel only floats (#743): its window's grip can't take it to a dock.
+        let pinned = layout.holds_float_only(f.id);
+        let grip = if pinned { tr!("Window grip: drag onto another floating window") } else { tr!("Window grip: drag to dock this window") };
+        a11y::control(ui, &resp, Role::Button, grip, None);
         a11y::focus_ring(ui, &resp);
         let colour = if resp.hovered() || resp.dragged() { T.icon_hot } else { T.text_faint };
         for i in -1..=1 {
@@ -54,7 +57,8 @@ fn strip(app: &mut App, ui: &mut egui::Ui, f: &Float, layout: &Layout, anchor: b
             app.dock_view.drag = Some(Drag::Window(f.id));
             app.dock_view.from_window = own(ui);
         }
-        let resp = resp.on_hover_text(tr!("Drag to dock the whole window; drag a tab to move one panel"));
+        let tip = if pinned { tr!("Drag onto another floating window to join it; this window never docks") } else { tr!("Drag to dock the whole window; drag a tab to move one panel") };
+        let resp = resp.on_hover_text(tip);
         if let Some(p) = shown {
             egui::Popup::menu(&resp).show(|ui| crate::dock_ui::panel_menu(ui, at, p, layout, acts));
         }
@@ -64,8 +68,16 @@ fn strip(app: &mut App, ui: &mut egui::Ui, f: &Float, layout: &Layout, anchor: b
         {
             a11y::anchor(ui, region(p), ui.max_rect(), r);
         }
-        let tip = if f.tabs.len() > 1 { tr!("Put the panels back in the docks they came from") } else { tr!("Put the panel back in the dock it came from") };
-        if ui.button(tr!("Dock")).on_hover_text(tip).clicked() {
+        // Alone, the Actions panel has nothing to dock; with others beside it, only they go.
+        let dockable = !pinned || f.tabs.len() > 1;
+        let tip = if pinned {
+            tr!("Put the other panels back in the docks they came from; Actions stays floating")
+        } else if f.tabs.len() > 1 {
+            tr!("Put the panels back in the docks they came from")
+        } else {
+            tr!("Put the panel back in the dock it came from")
+        };
+        if dockable && ui.button(tr!("Dock")).on_hover_text(tip).clicked() {
             acts.push(match (f.tabs.len(), shown) {
                 (1, Some(p)) => Act::DockBack(p),
                 _ => Act::DockBackWindow(f.id),
