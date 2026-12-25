@@ -259,7 +259,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (label, ask) = if e.asking { (tr!("Replace"), true) } else { (tr!("Export"), false) };
                 let b = egui::Button::new(text(Type::Body, label).strong()).fill(T.accent_dim).min_size(egui::vec2(96.0, TARGET + 4.0));
-                if ui.add_enabled(!e.path.trim().is_empty(), b).clicked() {
+                if ui.add_enabled(!e.path.trim().is_empty(), b).named(label).clicked() {
                     if ask { replace = true } else { go = true }
                 }
             });

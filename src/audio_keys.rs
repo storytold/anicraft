@@ -537,8 +537,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 cancel = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let run = egui::Button::new(text(Type::Body, tr!("OK")).strong()).fill(T.accent_dim).min_size(vec2(96.0, TARGET + 4.0));
-                if ui.add(run).clicked() {
+                let ok_label = tr!("OK");
+                let run = egui::Button::new(text(Type::Body, ok_label).strong()).fill(T.accent_dim).min_size(vec2(96.0, TARGET + 4.0));
+                if ui.add(run).named(ok_label).clicked() {
                     ok = true;
                 }
             });

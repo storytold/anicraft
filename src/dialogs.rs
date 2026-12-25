@@ -64,7 +64,8 @@ fn confirm_modal(app: &mut App, ctx: &egui::Context) {
                 decision = Some(false);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(danger_button(&crate::i18n::t_dyn(&p.conf.action))).clicked() {
+                let action_label = crate::i18n::t_dyn(&p.conf.action);
+                if ui.add(danger_button(&action_label)).named(&action_label).clicked() {
                     decision = Some(true);
                 }
             });
@@ -131,11 +132,13 @@ fn close_modal(app: &mut App, ctx: &egui::Context) {
         ui.label(text(Type::Body, tr!("If you don't save, your changes since the last save will be lost.")).color(T.text_dim));
         ui.add_space(12.0);
         ui.horizontal(|ui| {
-            if ui.add(danger_button(tr!("Don't Save"))).clicked() {
+            let discard_label = tr!("Don't Save");
+            if ui.add(danger_button(discard_label)).named(discard_label).clicked() {
                 choice = Some(Choice::Discard);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new(text(Type::Body, if several { tr!("Save All") } else { tr!("Save") }).strong().color(T.on_fill)).fill(T.accent).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
+                let save_label = if several { tr!("Save All") } else { tr!("Save") };
+                if ui.add(egui::Button::new(text(Type::Body, save_label).strong().color(T.on_fill)).fill(T.accent).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).named(save_label).clicked() {
                     choice = Some(Choice::Save);
                 }
                 if ui.add(egui::Button::new(tr!("Cancel")).min_size(egui::vec2(96.0, crate::theme::TARGET + 4.0))).clicked() {
@@ -466,12 +469,14 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                     // current one finds it at the top. Each language is named in itself.
                     form_row(ui, LW, tr!("Language"), |ui| {
                         let auto = crate::i18n::AUTO;
-                        let current = if p.language == auto { tr!("System language ({name})", name = crate::i18n::system_choice()) } else { crate::i18n::name_of(&p.language).into_owned() };
-                        egui::ComboBox::from_id_salt("pref_language").width(260.0).selected_text(text(Type::Body, current)).show_ui(ui, |ui| {
-                            ui.selectable_value(&mut p.language, auto.to_string(), text(Type::Body, tr!("System language ({name})", name = crate::i18n::system_choice())));
+                        let (_sys_code, sys_name) = crate::i18n::system_choice();
+                        let sys_label = system_choice_label(sys_name);
+                        let current = if p.language == auto { sys_label.clone() } else { crate::i18n::name_of(&p.language).into_owned() };
+                        egui::ComboBox::from_id_salt("pref_language").width(260.0).selected_text(crate::theme::text_logical(Type::Body, current)).show_ui(ui, |ui| {
+                            ui.selectable_value(&mut p.language, auto.to_string(), crate::theme::text_logical(Type::Body, &sys_label)).named(&sys_label);
                             ui.separator();
                             for (code, name) in crate::i18n::offered() {
-                                ui.selectable_value(&mut p.language, code.to_string(), text(Type::Body, name));
+                                ui.selectable_value(&mut p.language, code.to_string(), crate::theme::text_logical(Type::Body, name)).named(name);
                             }
                         })
                         .response
@@ -563,17 +568,20 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                             if app.themes_dir.is_some() {
                                 ui.add_space(2.0);
                                 ui.horizontal_wrapped(|ui| {
-                                    if ui.button(text(Type::Body, tr!("Open Themes Folder"))).on_hover_text(tr!("Shows the folder your own themes are kept in.")).clicked() {
+                                    let open_label = tr!("Open Themes Folder");
+                                    if ui.button(text(Type::Body, open_label)).named(open_label).on_hover_text(tr!("Shows the folder your own themes are kept in.")).clicked() {
                                         theme_act = Some(ThemeAct::OpenFolder);
                                     }
-                                    if ui.button(text(Type::Body, tr!("Reload"))).on_hover_text(tr!("Reads the themes folder again, so a file you changed shows at once.")).clicked() {
+                                    let reload_label = tr!("Reload");
+                                    if ui.button(text(Type::Body, reload_label)).named(reload_label).on_hover_text(tr!("Reads the themes folder again, so a file you changed shows at once.")).clicked() {
                                         theme_act = Some(ThemeAct::Reload);
                                     }
-                                    if ui.button(text(Type::Body, tr!("Export Current Theme"))).on_hover_text(tr!("Writes the look in use to the themes folder as a file to start your own from.")).clicked() {
+                                    let export_label = tr!("Export Current Theme");
+                                    if ui.button(text(Type::Body, export_label)).named(export_label).on_hover_text(tr!("Writes the look in use to the themes folder as a file to start your own from.")).clicked() {
                                         theme_act = Some(ThemeAct::Export);
                                     }
                                 });
-                                ui.add(egui::Label::new(text(Type::Caption, tr!("A theme is a small file that names colours for the interface's roles. A theme whose text would be hard to read is not used, and says which colours to change."))).wrap());
+                                crate::theme::wrapped_label(ui, Type::Caption, tr!("A theme is a small file that names colours for the interface's roles. A theme whose text would be hard to read is not used, and says which colours to change."));
                             }
                         });
                     });
@@ -593,8 +601,8 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                     ui.add_space(4.0);
                     form_row(ui, LW, tr!("Preview"), |ui| {
                         ui.vertical(|ui| {
-                            ui.label(text(Type::Body, tr!("Layer names, menus and dialog text read like this.")));
-                            ui.label(text(Type::Data, tr!("Frame {frame} · {seconds} s · X {x} Y {y} · {keys}", frame = "0042", seconds = "1.75", x = "1280.5", y = "720.0", keys = crate::platform::shortcut_label("Ctrl+Shift+S"))));
+                            crate::theme::label(ui, text(Type::Body, tr!("Layer names, menus and dialog text read like this.")));
+                            crate::theme::label(ui, text(Type::Data, tr!("Frame {frame} · {seconds} s · X {x} Y {y} · {keys}", frame = "0042", seconds = "1.75", x = "1280.5", y = "720.0", keys = crate::platform::shortcut_label("Ctrl+Shift+S"))));
                         });
                     });
                     ui.add_space(4.0);
@@ -783,7 +791,8 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                             let shown = crate::prefs::AUTOSAVE_INTERVALS.iter().find(|(s, _)| *s == p.autosave_secs).map_or_else(|| trn!("{n} second", "{n} seconds", p.autosave_secs), |(_, l)| crate::i18n::t(l).to_string());
                             egui::ComboBox::from_id_salt("pref_autosave_secs").width(160.0).selected_text(text(Type::Body, shown)).show_ui(ui, |ui| {
                                 for (secs, label) in crate::prefs::AUTOSAVE_INTERVALS {
-                                    ui.selectable_value(&mut p.autosave_secs, secs, text(Type::Body, crate::i18n::t(label)));
+                                    let label_text = crate::i18n::t(label);
+                                    ui.selectable_value(&mut p.autosave_secs, secs, text(Type::Body, label_text)).named(label_text);
                                 }
                             })
                             .response
@@ -801,7 +810,8 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                 section(ui, "prefs_safety", Section::Rule, tr!("Safety"), None, |ui| {
                     form_row(ui, LW, tr!("Confirmations"), |ui| {
                         let n = app.skip_confirm.len();
-                        if ui.add_enabled(n > 0, egui::Button::new(text(Type::Body, tr!("Show all again")))).clicked() {
+                        let reset_label = tr!("Show all again");
+                        if ui.add_enabled(n > 0, egui::Button::new(text(Type::Body, reset_label))).named(reset_label).clicked() {
                             reset_confirms = true;
                         }
                         ui.label(text(Type::Caption, trn!("{n} silenced this session", "{n} silenced this session", n)));
@@ -910,7 +920,7 @@ fn licenses(app: &mut App, ctx: &egui::Context) {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 for (title, body) in NOTICES {
                     egui::CollapsingHeader::new(crate::i18n::t(title)).id_salt(("notice", *title)).default_open(*title == "NOTICE").show(ui, |ui| {
-                        ui.add(egui::Label::new(text(Type::Path, *body)).wrap());
+                        ui.add(egui::Label::new(crate::theme::text_logical(Type::Path, *body)).wrap());
                     });
                 }
             });
@@ -1205,7 +1215,8 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
                                         });
                                     }
                                     if capture == Some(KeyCapture { id: a.id, replace: None }) {
-                                        ui.add(egui::Button::new(text(Type::Key, tr!("Press keys…")).color(T.on_fill)).fill(T.accent));
+                                        let press_label = tr!("Press keys…");
+                                        ui.add(egui::Button::new(text(Type::Key, press_label).color(T.on_fill)).fill(T.accent)).named(press_label);
                                     } else if keys.len() < crate::keymap::MAX_KEYS {
                                         let (tip, a11y_name) = if keys.is_empty() {
                                             (tr!("Add a shortcut"), tr!("Add a shortcut for {action}", action = name))
@@ -1287,4 +1298,24 @@ fn shortcut_sheet(app: &mut App, ctx: &egui::Context) {
     }
     ctx.data_mut(|d| d.insert_temp(state_id, st));
     app.show_shortcuts = open;
+}
+
+/// Returns the logical label for the "System language ({name})" picker entry; epaint's UAX #9
+/// handles mixed LTR/RTL runs directly.
+fn system_choice_label(sys_name: &str) -> String {
+    tr!("System language ({name})", name = sys_name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::system_choice_label;
+
+    #[test]
+    fn system_choice_label_preserves_logical_rtl_name() {
+        let prev = crate::i18n::code();
+        crate::i18n::set_language("en");
+        let label = system_choice_label("עברית");
+        crate::i18n::set_language(prev);
+        assert_eq!(label, "System language (עברית)");
+    }
 }
