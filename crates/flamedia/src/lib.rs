@@ -259,17 +259,19 @@ fn straight(c: u8, a: u8) -> u8 {
     }
 }
 
-/// How a raw sound payload is laid out: always signed 16-bit little-endian PCM.
+/// How a raw sound payload is laid out: unsigned 8-bit or signed 16-bit little-endian PCM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SoundFormat {
     /// Samples a second.
     pub rate: u32,
     /// 1 (mono) or 2 (stereo, interleaved left, right).
     pub channels: u16,
+    /// Sample width in bits: 8 (unsigned PCM) or 16 (signed little-endian PCM).
+    pub bits: u8,
 }
 
 impl SoundFormat {
-    /// From a `DOMSoundItem`'s `format`: `"44kHz 16bit Stereo"`, `"22kHz 16bit Mono"`, …
+    /// From a `DOMSoundItem`'s `format`: `"44kHz 16bit Stereo"`, `"22kHz 8bit Mono"`, …
     pub fn from_xfl(format: &str) -> Result<SoundFormat, DatError> {
         let unknown = || DatError::Unsupported(format!("a sound format of \"{}\"", format.chars().take(64).collect::<String>()));
         let mut words = format.split_whitespace();
@@ -283,48 +285,45 @@ impl SoundFormat {
             "44" => 44_100,
             _ => return Err(unknown()),
         };
-        match bits.to_ascii_lowercase().as_str() {
-            "16bit" => {}
-            "8bit" => return Err(DatError::Unsupported("8-bit sound data".into())),
+        let bits = match bits.to_ascii_lowercase().as_str() {
+            "16bit" => 16,
+            "8bit" => 8,
             _ => return Err(unknown()),
-        }
+        };
         let channels = match channels.to_ascii_lowercase().as_str() {
             "mono" => 1,
             "stereo" => 2,
             _ => return Err(unknown()),
         };
-        Ok(SoundFormat { rate, channels })
+        Ok(SoundFormat { rate, channels, bits })
     }
 
     /// From the format byte of a legacy `.fla`'s `CMediaSound` record, read like SWF's sound
     /// format bits: codec in the high nibble (0, raw), rate index in bits 2–3, 16-bit in bit 1,
-    /// stereo in bit 0. `0F` is 44.1 kHz 16-bit stereo and `0E` the same in mono (the only two
-    /// observed).
+    /// stereo in bit 0.
     pub fn from_legacy(byte: u8) -> Result<SoundFormat, DatError> {
         let codec = byte >> 4;
         if codec != 0 {
             return Err(DatError::Unsupported(format!("compressed sound data (codec {codec})")));
         }
-        if byte & 0b10 == 0 {
-            return Err(DatError::Unsupported("8-bit sound data".into()));
-        }
+        let bits = if byte & 0b10 == 0 { 8 } else { 16 };
         let rate = match (byte >> 2) & 0b11 {
             0 => 5_512,
             1 => 11_025,
             2 => 22_050,
             _ => 44_100,
         };
-        Ok(SoundFormat { rate, channels: if byte & 1 == 1 { 2 } else { 1 } })
+        Ok(SoundFormat { rate, channels: if byte & 1 == 1 { 2 } else { 1 }, bits })
     }
 }
 
-/// A raw sound payload, checked: whole frames of 16-bit samples, within the limits.
+/// A raw sound payload, checked: whole frames of 8-bit or 16-bit samples, within the limits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RawSound<'a> {
     pub format: SoundFormat,
     /// Length in frames (samples per channel).
     pub frames: u64,
-    /// The payload: signed 16-bit little-endian samples, interleaved.
+    /// The payload: unsigned 8-bit or signed 16-bit little-endian samples, interleaved.
     pub pcm: &'a [u8],
 }
 
@@ -334,7 +333,12 @@ pub fn decode_sound(data: &[u8], format: SoundFormat, sample_count: Option<u64>)
     if !(1..=2).contains(&format.channels) {
         return Err(DatError::Unsupported(format!("{} sound channels", format.channels)));
     }
-    let frame_bytes = u64::from(format.channels) * 2;
+    let bytes_per_sample: u64 = match format.bits {
+        8 => 1,
+        16 => 2,
+        b => return Err(DatError::Unsupported(format!("{b}-bit sound data"))),
+    };
+    let frame_bytes = u64::from(format.channels) * bytes_per_sample;
     let len = data.len() as u64;
     if let Some(n) = sample_count {
         let expected = n.saturating_mul(frame_bytes);
@@ -356,16 +360,27 @@ pub fn decode_sound(data: &[u8], format: SoundFormat, sample_count: Option<u64>)
 }
 
 impl RawSound<'_> {
-    /// The samples, interleaved.
-    pub fn samples(&self) -> impl Iterator<Item = i16> + '_ {
-        self.pcm.as_chunks::<2>().0.iter().map(|s| i16::from_le_bytes(*s))
+    /// The samples, interleaved as signed 16-bit PCM.
+    pub fn samples(&self) -> Vec<i16> {
+        if self.format.bits == 8 {
+            self.pcm.iter().map(|&b| (i16::from(b) - 128) << 8).collect()
+        } else {
+            self.pcm.as_chunks::<2>().0.iter().map(|s| i16::from_le_bytes(*s)).collect()
+        }
     }
 
-    /// The sound as a 16-bit PCM WAV file (the payload is already WAV's sample layout, so this
-    /// is lossless). `None` only past WAV's 4 GB limit, which [`MAX_SOUND_SAMPLES`] rules out.
+    /// The sound as a 16-bit PCM WAV file (8-bit unsigned samples are widened losslessly to
+    /// 16-bit signed PCM). `None` only past WAV's 4 GB limit, which [`MAX_SOUND_SAMPLES`] rules out.
     pub fn to_wav(&self) -> Option<Vec<u8>> {
         let mut wav = craft_audio::wav_stream::header(self.format.rate, self.format.channels, craft_audio::wav_stream::Bits::Int16, self.frames)?;
-        wav.extend_from_slice(self.pcm);
+        if self.format.bits == 8 {
+            wav.reserve(self.pcm.len() * 2);
+            for &b in self.pcm {
+                wav.extend_from_slice(&((i16::from(b) - 128) << 8).to_le_bytes());
+            }
+        } else {
+            wav.extend_from_slice(self.pcm);
+        }
         Some(wav)
     }
 }
