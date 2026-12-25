@@ -288,41 +288,22 @@ pub fn shortcut_label_for(os: Os, s: &str, glyphs: bool) -> String {
 
 // ----- portable mode (ADR 0094) -----------------------------------------------------------------
 
-/// The file that makes a copy of AniCraft portable (ADR 0094): next to the program, above `bin/`
-/// in the Linux tar.gz, next to `AniCraft.app` on macOS, or next to the `.AppImage`. The Windows
-/// zip and the Linux tar.gz ship with it. Its contents don't matter.
-pub const PORTABLE_MARKER: &str = "anicraft-portable";
-/// The folder beside the marker where a portable copy keeps everything it would otherwise keep
-/// in the user's settings folder.
-pub const PORTABLE_DATA: &str = "data";
+pub use anicraft_engine::install::{PORTABLE_DATA, PORTABLE_MARKER};
 
-/// The folder holding the portable marker for a program at `exe`, if this copy is portable: the
-/// program's folder; the folder above it when that is the tar.gz's `bin/`; on macOS the folder
-/// holding the `.app` (writing inside the bundle would break its signature); for an AppImage the
-/// folder holding the `.AppImage` file (`appimage`, from `$APPIMAGE`), since the running image is
-/// a read-only mount that goes away. Pure, so each layout is tested with made-up paths.
+fn install_os(os: Os) -> anicraft_engine::install::Os {
+    match os {
+        Os::Mac => anicraft_engine::install::Os::Mac,
+        Os::Windows => anicraft_engine::install::Os::Windows,
+        Os::Linux => anicraft_engine::install::Os::Linux,
+        Os::Web => anicraft_engine::install::Os::Web,
+        Os::Other => anicraft_engine::install::Os::Other,
+    }
+}
+
+/// The folder holding the portable marker for a program at `exe`, if this copy is portable (ADR
+/// 0094). See [`anicraft_engine::install::portable_root_for`].
 pub fn portable_root_for(os: Os, exe: &Path, appimage: Option<&Path>, is_file: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
-    if os == Os::Web {
-        return None;
-    }
-    let mut candidates: Vec<&Path> = Vec::new();
-    match appimage.filter(|a| unix_absolute(a) && matches!(os, Os::Linux | Os::Other)) {
-        Some(a) => candidates.extend(a.parent()),
-        None => {
-            let dir = exe.parent()?;
-            let bundle = (os == Os::Mac && dir.ends_with("Contents/MacOS")).then(|| dir.parent().and_then(Path::parent)).flatten();
-            match bundle.filter(|b| b.extension().is_some_and(|e| e.eq_ignore_ascii_case("app"))) {
-                Some(app) => candidates.extend(app.parent()),
-                None => {
-                    candidates.push(dir);
-                    if dir.file_name().is_some_and(|n| n == "bin") {
-                        candidates.extend(dir.parent());
-                    }
-                }
-            }
-        }
-    }
-    candidates.into_iter().find(|d| is_file(&d.join(PORTABLE_MARKER))).map(Path::to_path_buf)
+    anicraft_engine::install::portable_root_for(install_os(os), exe, appimage, is_file)
 }
 
 /// Where this copy keeps its data, decided once at start.
@@ -342,21 +323,14 @@ pub struct Placement {
 /// Whether `dir` can be made and written to (a small probe file, removed again).
 #[cfg(not(target_arch = "wasm32"))]
 fn writable(dir: &Path) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let probe = dir.join(".anicraft-write-test");
-    std::fs::write(&probe, b"").map_err(|e| e.to_string())?;
-    let _ = std::fs::remove_file(&probe);
-    Ok(())
+    anicraft_engine::install::writable(dir)
 }
 
 /// The placement for a marker folder (`root`, from [`portable_root_for`]), given whether its
 /// data folder can be written.
 pub fn placement_for(root: Option<&Path>, can_write: &dyn Fn(&Path) -> Result<(), String>) -> Placement {
-    let Some(data) = root.map(|r| r.join(PORTABLE_DATA)) else { return Placement::default() };
-    match can_write(&data) {
-        Ok(()) => Placement { portable: Some(data), unwritable: None, profile: None },
-        Err(e) => Placement { portable: None, unwritable: Some((data, e)), profile: None },
-    }
+    let p = anicraft_engine::install::placement_for(root, can_write);
+    Placement { portable: p.portable, unwritable: p.unwritable, profile: None }
 }
 
 /// This copy's placement (portable or installed), decided once: the one switch every folder
@@ -407,20 +381,10 @@ pub fn data_home() -> Option<PathBuf> {
     data_home_for(&|k| std::env::var_os(k).filter(|v| !v.is_empty()).map(PathBuf::from))
 }
 
-/// The user's settings folder on `os`, from the environment `env`: %APPDATA%\AniCraft,
-/// ~/Library/Application Support/AniCraft, or $XDG_CONFIG_HOME/anicraft (default
-/// ~/.config/anicraft). A portable copy's data folder (`portable`) wins over all of them.
+/// The user's settings folder on `os`, from the environment `env`. A portable copy's data folder
+/// (`portable`) wins. See [`anicraft_engine::install::config_dir_for`].
 pub fn config_dir_for(os: Os, portable: Option<&Path>, env: &dyn Fn(&str) -> Option<PathBuf>) -> Option<PathBuf> {
-    if let Some(p) = portable {
-        return Some(p.to_path_buf());
-    }
-    match os {
-        Os::Windows => env("APPDATA").map(|p| p.join("AniCraft")),
-        Os::Mac => env("HOME").map(|p| p.join("Library").join("Application Support").join("AniCraft")), // i18n-exempt: folder names
-        // A web page has no folders: settings go to browser storage (`load_settings`).
-        Os::Web => None,
-        Os::Linux | Os::Other => env("XDG_CONFIG_HOME").or_else(|| env("HOME").map(|h| h.join(".config"))).map(|p| p.join("anicraft")),
-    }
+    anicraft_engine::install::config_dir_for(install_os(os), portable, env)
 }
 
 /// Where preferences, autosave, logs, plug-ins, templates and thumbnails live: the portable data
