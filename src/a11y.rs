@@ -457,7 +457,13 @@ mod tests {
         };
         let names = ["New layer", "New folder above the active layer (several selected layers go into it)", "Delete layer", "Move layer up", "Move layer down"];
         let rects = names.map(|name| bounds(name, Role::Button));
-        let right = bounds("Scroll the timeline", Role::ScrollBar).x0;
+        // The frame bar's Auto Keyframe toggle (#766) sits 4 pt in from the layer column's right edge,
+        // on the same row as the layer buttons; without it, the scroll track starts there.
+        let auto_key = t.nodes.iter().map(|(_, node)| node).filter(|node| node.role() == Role::Button && node.label().is_some_and(|label| label.starts_with("Auto Keyframe")));
+        let right = match auto_key.filter_map(|node| node.bounds()).find(|b| (b.y0 - rects[0].y0).abs() < 1.0) {
+            Some(auto_key) => auto_key.x0 - 4.0,
+            None => bounds("Scroll the timeline", Role::ScrollBar).x0,
+        };
         let left = right - f64::from(min_width);
         for (name, rect) in names.into_iter().zip(rects) {
             assert!(rect.width() >= f64::from(crate::theme::TARGET) && rect.height() >= f64::from(crate::theme::TARGET), "{name} is too small: {rect:?}");

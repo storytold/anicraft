@@ -140,8 +140,11 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let stage = s.doc.stage;
     // On a held frame (inside a keyframe's span, no tween) the edit lands on that keyframe, as
-    // any edit does: say so, so a caller keying the camera over time sees it was not keyed here.
-    let held = s.timeline().layer(id).and_then(|l| l.keyframe_at(frame)).filter(|k| k.start != frame && k.tween.is_none() && k.motion.is_none()).map(|k| (k.start, k.end().saturating_sub(1)));
+    // any edit does, unless Auto Keyframe inserts one here: say so when it does not.
+    let auto_key = s.auto_keyframe && s.timeline().layers.iter().enumerate().find(|(_, l)| l.id == id).is_some_and(|(i, l)| l.visible && !s.timeline().hidden_by_folder(i));
+    let held = (!auto_key)
+        .then(|| s.timeline().layer(id).and_then(|l| l.keyframe_at(frame)).filter(|k| k.start != frame && k.tween.is_none() && k.motion.is_none()).map(|k| (k.start, k.end().saturating_sub(1))))
+        .flatten();
     // A camera is created on a keyframe that has none (a blank camera keyframe is at rest).
     // (Its id is taken only when it is used, so a no-op leaves the document unchanged.)
     let fresh = ElementId(s.doc.next_id.max(1));
