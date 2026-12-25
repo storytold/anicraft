@@ -52,12 +52,21 @@ pub const FALLBACK_FAMILIES: &[&str] = &[
 /// Most fallback faces one block draws with; clusters past it stay in their run's face.
 pub const MAX_FALLBACK_FACES: usize = 16;
 
-/// Most characters one layout searches every installed face for (after the list): each search
-/// opens up to [`crate::MAX_FALLBACK_SEARCH`] faces once, and its answer is remembered.
+/// Most uncovered characters one layout searches every installed face for (after the list):
+/// each search opens up to [`crate::MAX_FALLBACK_SEARCH`] faces once, and its answer is
+/// remembered.
 pub(crate) const MAX_WIDE_SEARCHES: usize = 16;
+
+/// Most style-upgrade wide searches one layout runs for characters already covered by a
+/// wide-search face of another weight or slant, bounded separately from [`MAX_WIDE_SEARCHES`]
+/// so style upgrades cannot starve coverage discovery for later uncovered characters.
+pub(crate) const MAX_STYLE_SEARCHES: usize = 16;
 
 /// Most answers of the wide search remembered.
 const MAX_REMEMBERED: usize = 4096;
+
+/// [`Fonts::style_rank`] for a face that matches both requested weight and slant.
+pub(crate) const EXACT_STYLE: u8 = 3;
 
 /// Whether a character is drawn: not a space, a line break or another control, and not an
 /// invisible format character (joiners, direction marks and embeddings, variation selectors,
@@ -135,22 +144,45 @@ impl Fonts {
         out
     }
 
-    /// Any installed face with a glyph for `c`: regular faces in family order (so the answer is
-    /// the same from run to run), found once and remembered. `None` when no face has it.
-    pub(crate) fn any_face_with(&self, c: char) -> Option<fontdb::ID> {
+    /// Any installed face with a glyph for `c`, matching `bold` and `italic` within the family
+    /// that has it: regular upright faces are searched in family order (so the chosen family is
+    /// the same from run to run), then that family's face closest to the requested weight and
+    /// slant is used (falling back to the regular face when the family lacks it or that face
+    /// doesn't map `c`). Found once per `(c, bold, italic)` and remembered; `None` when no face
+    /// has `c`.
+    pub(crate) fn any_face_with(&self, c: char, bold: bool, italic: bool) -> Option<fontdb::ID> {
         if let Ok(known) = self.wide.lock()
-            && let Some(found) = known.get(&c)
+            && let Some(found) = known.get(&(c, bold, italic))
         {
             return *found;
         }
         let regular = |f: &&fontdb::FaceInfo| f.style == fontdb::Style::Normal && (300..=500).contains(&f.weight.0);
         let mut faces: Vec<(&str, fontdb::ID)> = self.db.faces().filter(regular).filter_map(|f| f.families.first().map(|(n, _)| (n.as_str(), f.id))).filter(|(n, _)| !n.starts_with('.')).collect();
         faces.sort_unstable_by(|a, b| a.0.cmp(b.0));
-        let found = faces.into_iter().take(crate::MAX_FALLBACK_SEARCH).map(|(_, id)| id).find(|id| self.db.with_face_data(*id, |data, index| skrifa::FontRef::from_index(data, index).is_ok_and(|f| f.charmap().map(c).is_some() && f.outline_glyphs().format().is_some())).unwrap_or(false));
-        if let Ok(mut known) = self.wide.lock()
-            && known.len() < MAX_REMEMBERED
-        {
-            known.insert(c, found);
+        let has_outline = |id: fontdb::ID| {
+            self.db.with_face_data(id, |data, index| skrifa::FontRef::from_index(data, index).is_ok_and(|f| f.charmap().map(c).is_some() && f.outline_glyphs().format().is_some())).unwrap_or(false)
+        };
+        let regular_match = faces.into_iter().take(crate::MAX_FALLBACK_SEARCH).find(|(_, id)| has_outline(*id));
+        let query_in = |family: &str, id: fontdb::ID, b: bool, i: bool| {
+            let q = fontdb::Query {
+                families: &[fontdb::Family::Name(family)],
+                weight: if b { fontdb::Weight::BOLD } else { fontdb::Weight::NORMAL },
+                stretch: fontdb::Stretch::Normal,
+                style: if i { fontdb::Style::Italic } else { fontdb::Style::Normal },
+            };
+            self.db.query(&q).filter(|styled| *styled == id || has_outline(*styled)).unwrap_or(id)
+        };
+        let found = regular_match.map(|(family, id)| query_in(family, id, bold, italic));
+        let reg_found = (bold || italic).then(|| regular_match.map(|(family, id)| query_in(family, id, false, false)));
+        if let Ok(mut known) = self.wide.lock() {
+            if known.len() < MAX_REMEMBERED {
+                known.insert((c, bold, italic), found);
+            }
+            if let Some(reg) = reg_found
+                && known.len() < MAX_REMEMBERED
+            {
+                known.entry((c, false, false)).or_insert(reg);
+            }
         }
         found
     }
@@ -176,6 +208,16 @@ impl Fonts {
     /// A face's family name.
     pub(crate) fn family_of(&self, id: fontdb::ID) -> String {
         self.db.face(id).and_then(|f| f.families.first().map(|(n, _)| n.clone())).unwrap_or_default()
+    }
+
+    /// How closely face `id` matches `bold` and `italic` ([`EXACT_STYLE`] when both match, `0`
+    /// when neither does; slant ranks above weight, as `fontdb::Database::query` does).
+    pub(crate) fn style_rank(&self, id: fontdb::ID, bold: bool, italic: bool) -> u8 {
+        self.db.face(id).map_or(0, |f| {
+            let bold_ok = (f.weight.0 >= 600) == bold;
+            let italic_ok = (f.style != fontdb::Style::Normal) == italic;
+            u8::from(italic_ok) * 2 + u8::from(bold_ok)
+        })
     }
 }
 
