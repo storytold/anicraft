@@ -4913,6 +4913,7 @@ impl App {
                         self.frame_sel = Some(timeline::FrameSel { anchor: (a.id, 0), head: (b.id, last) });
                         self.timeline_focus = true;
                         self.run("timeline.goto", json!({"frame": 0}));
+                        timeline::select_frame_art(self);
                     }
                 }
                 "view.hide_panels" => self.toggle_hide_panels(),

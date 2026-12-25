@@ -480,7 +480,7 @@ pub fn invoke(app: &mut App, id: &str) -> bool {
 
 /// Takes what a command selected at the playhead as the multi-frame selection (each element on
 /// its layer's keyframe there), and lets go of the playhead's selection.
-fn adopt_selection(app: &mut App) {
+pub fn adopt_selection(app: &mut App) {
     let frame = app.s.frame;
     let picked: Vec<FrameItem> = app.s.selected_elements().iter().filter_map(|(l, e)| app.s.timeline().layer(*l).and_then(|x| x.keyframe_at(frame)).map(|k| FrameItem { layer: *l, frame: k.start, element: e.id })).collect();
     app.s.selection.clear();
