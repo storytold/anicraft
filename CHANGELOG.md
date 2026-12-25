@@ -137,6 +137,11 @@
     Create keyframe, the loop mode, a size slider and a pin. The arrow keys move through the
     frames and Enter picks. `library.symbol_frames` lists a symbol's frames a page at a time,
     and `element.set_loop` takes `keyframe: true`.
+* **Animated stickers (.tgs) from the Lottie export** (#756, reported by henok-ts): a Lottie
+  export or Publish output whose name ends in `.tgs` is written as an animated sticker, the
+  Lottie marked and gzipped. Every sticker rule it breaks (512 × 512, 60 fps, at most 3 seconds
+  and 64 KB, and the content a sticker can't hold) is reported at once and nothing is written;
+  the rules nothing can check are named after the export.
 * **Lottie export includes placed bitmaps** (#755, reported by henok-ts): imported images and
   other placed bitmaps become image layers with embedded PNG assets, keeping their tweens,
   opacity and masks. Bitmap fills are still named in the export report.
