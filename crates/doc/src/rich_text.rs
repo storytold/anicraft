@@ -282,9 +282,9 @@ impl TextBlock {
     }
 
     /// Sets the outline from pieces in their colours and links (one after another), keeping
-    /// no fills when there is one piece in the block's colour without a link.
+    /// no fills when there is one piece in the block's own colour and link.
     pub fn set_outline(&mut self, pieces: Vec<(Rgba, String, Path)>) {
-        let single = matches!(pieces.as_slice(), [(c, u, _)] if *c == self.color && u.is_empty()) || pieces.is_empty();
+        let single = matches!(pieces.as_slice(), [(c, u, _)] if *c == self.color && *u == self.url) || pieces.is_empty();
         let mut outline = Path::new();
         let mut fills = Vec::with_capacity(pieces.len());
         for (color, url, p) in pieces {
