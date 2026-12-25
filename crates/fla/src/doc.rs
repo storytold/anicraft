@@ -1002,6 +1002,29 @@ fn pages(contents: &[u8]) -> Result<Vec<Page>, ImportError> {
         // On from where the label ends as stored (its UTF-16 units, not its UTF-8 length).
         from = name_end + after_name + end;
     }
+    // Subsequent scenes in a multi-scene legacy .fla reference the CDocumentPage class by its
+    // MFC class tag (`01 80 17` + stream name `"Page <n>"` / `"P <n> …"` + `ff fe ff` label).
+    if !out.is_empty() {
+        let mut seen: std::collections::HashSet<String> = out.iter().map(|p| p.stream.clone()).collect();
+        let mut i = from;
+        while i + STREAM_NAME_PREFIX.len() + 2 <= contents.len() {
+            if contents.get(i..i + 2) == Some(&STREAM_NAME_PREFIX[..])
+                && contents.get(i + 2) == Some(&0x17)
+                && let Some((stream, after)) = marked_string(contents, i + 2, 0x17)
+                && (stream.starts_with("Page ") || stream.starts_with("P "))
+                && !seen.contains(&stream)
+            {
+                let to = (after + 64).min(contents.len());
+                if let Some((label, end)) = (after..to).find_map(|j| after_marker(contents, j)) {
+                    seen.insert(stream.clone());
+                    out.push(Page { stream, label });
+                    i = end;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
     Ok(out)
 }
 
