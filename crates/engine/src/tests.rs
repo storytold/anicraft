@@ -294,6 +294,47 @@ fn rotate_flip_and_free_transform() {
     assert!(s.execute("modify.transform", &json!({"a": 1e6, "b": 0, "c": 0, "d": 1e6, "e": 0, "f": 0})).is_err(), "absurd scale");
 }
 
+/// #675: Flip Horizontal mirrors in place as negative Scale X (rotation stays), and writing
+/// those Properties values back does not hide or squash the object.
+#[test]
+fn flip_horizontal_keeps_the_object_and_negates_scale_x() {
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 100, "y": 100, "w": 200, "h": 80, "object": true}));
+    let b0 = s.selection_bounds();
+    run(&mut s, "modify.flip_h", json!({}));
+    let b1 = s.selection_bounds();
+    assert!((b1.center().x - b0.center().x).abs() < 0.5 && (b1.center().y - b0.center().y).abs() < 0.5, "stays on stage: {b0:?} vs {b1:?}");
+    assert!((b1.width() - b0.width()).abs() < 0.5 && (b1.height() - b0.height()).abs() < 0.5, "same size: {b0:?} vs {b1:?}");
+    let t1 = s.visible_elements()[0].transform;
+    let d = t1.decompose().signed_scale();
+    assert!(d.sx < 0.0 && d.sy > 0.0 && d.rotation.abs() < 0.02, "Flip H is Scale X −100 %, not a half-turn: {d:?}");
+    assert!((d.sx + 1.0).abs() < 1e-4 && (d.sy - 1.0).abs() < 1e-4);
+    assert!(!anicraft_doc::evaluate(&s.doc, 0).items.is_empty());
+    // The Scale row sends the values it shows; that must not unflip or squash to 1 %.
+    run(&mut s, "element.set_transform", json!({"sx": d.sx, "sy": d.sy}));
+    let t2 = s.visible_elements()[0].transform;
+    assert!((t2.m[0] - t1.m[0]).abs() < 1e-4 && (t2.m[3] - t1.m[3]).abs() < 1e-4, "writing Scale back leaves the flip: {t1:?} vs {t2:?}");
+    let b2 = s.selection_bounds();
+    assert!((b2.center().x - b0.center().x).abs() < 0.5 && (b2.width() - b0.width()).abs() < 0.5, "still there: {b0:?} vs {b2:?}");
+}
+
+/// #675: Flip Vertical is negative Scale Y, and Properties can keep a typed negative scale.
+#[test]
+fn flip_vertical_and_a_typed_negative_scale_keep_the_object() {
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 40, "y": 50, "w": 120, "h": 60, "object": true}));
+    let b0 = s.selection_bounds();
+    run(&mut s, "modify.flip_v", json!({}));
+    let b1 = s.selection_bounds();
+    assert!((b1.center().x - b0.center().x).abs() < 0.5 && (b1.center().y - b0.center().y).abs() < 0.5, "{b0:?} vs {b1:?}");
+    let d = s.visible_elements()[0].transform.decompose().signed_scale();
+    assert!((d.sx - 1.0).abs() < 1e-4 && (d.sy + 1.0).abs() < 1e-4 && d.rotation.abs() < 0.02, "{d:?}");
+    run(&mut s, "element.set_transform", json!({"sx": -1.5, "sy": 1.0}));
+    let d = s.visible_elements()[0].transform.decompose().signed_scale();
+    assert!((d.sx + 1.5).abs() < 1e-4 && (d.sy - 1.0).abs() < 1e-4 && d.rotation.abs() < 0.02, "negative Scale X sticks: {d:?}");
+    assert!(!s.selection_bounds().is_empty());
+}
+
 #[test]
 fn align_and_distribute() {
     let mut s = Session::default();

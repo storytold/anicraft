@@ -1356,7 +1356,7 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
         instance_events(app, ui, events);
     }
     {
-        let d = e.transform.decompose();
+        let d = e.transform.decompose().signed_scale();
         let (mut x, mut y, mut sx, mut sy, mut rot) = (d.tx, d.ty, d.sx * 100.0, d.sy * 100.0, d.rotation.to_degrees());
         if many {
             // Several elements: where their combined box is, as in Animate; a change moves them
@@ -1398,8 +1398,10 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
         }
         row(ui, tr!("Scale"), |ui| {
             let (sx0, sy0) = (sx, sy);
-            // Negative is a mirror (Flip). Only edits are clamped: a scale merely shown is never
-            // rewritten (#116). The engine refuses a scale too near zero.
+            // Negative is a mirror (Flip). The values come from signed_scale (#675): a
+            // horizontal flip is Scale X −100 %, not rotation 180° with Scale Y flipped.
+            // Only edits are clamped: a scale merely shown is never rewritten (#116). The
+            // engine refuses a scale too near zero.
             // Whole percentages without a decimal ("100 %"), so both fields, the lock and the
             // mixed mark fit beside the label at the dock's default width.
             let percent = |v: f64, _: std::ops::RangeInclusive<usize>| if (v - v.round()).abs() < 0.05 { format!("{v:.0}") } else { format!("{v:.1}") };
@@ -4574,6 +4576,49 @@ mod tests {
 
     fn transform(app: &App) -> Affine {
         app.s.visible_elements().first().map(|e| e.transform).unwrap_or_default()
+    }
+
+    /// #675: Flip Horizontal shows Scale X negative and rotation 0 in Properties (not a
+    /// half-turn with Scale Y 1 %), the object stays on stage, and the Scale fields accept a
+    /// negative value.
+    #[test]
+    fn flip_horizontal_shows_negative_scale_x_and_stays_on_stage() {
+        use egui::accesskit::Role;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Properties);
+        app.run("draw.rect", json!({"x": 100, "y": 100, "w": 200, "h": 80, "object": true}));
+        let screen = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 940.0))), ..Default::default() };
+        let tree = |ctx: &egui::Context, app: &mut App| {
+            let mut out = ctx.run_ui(screen(), |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("the accessibility tree")
+        };
+        let field = |t: &egui::accesskit::TreeUpdate, label: &str| -> Option<(Role, Option<f64>, Option<f64>)> {
+            t.nodes.iter().map(|(_, n)| n).find(|n| n.label().is_some_and(|l| l.starts_with(label))).map(|n| (n.role(), n.numeric_value(), n.min_numeric_value()))
+        };
+        let _ = tree(&ctx, &mut app);
+        let _ = tree(&ctx, &mut app);
+        let b0 = app.s.selection_bounds();
+        app.run("modify.flip_h", json!({}));
+        let _ = tree(&ctx, &mut app);
+        let t = tree(&ctx, &mut app);
+        let b1 = app.s.selection_bounds();
+        assert!((b1.center().x - b0.center().x).abs() < 0.5 && (b1.width() - b0.width()).abs() < 0.5, "still on stage: {b0:?} vs {b1:?}");
+        let (sx_role, sx, sx_min) = field(&t, "Scale width").expect("Scale width");
+        let sy = field(&t, "Scale height").and_then(|n| n.1);
+        let rot = field(&t, "Rotation").and_then(|n| n.1);
+        assert_eq!(sx, Some(-100.0), "Flip H is Scale X −100 %");
+        assert_eq!(sy, Some(100.0), "Scale Y stays 100 %");
+        assert!(rot.is_some_and(|v| v.abs() < 0.5), "rotation stays 0, got {rot:?}");
+        assert!(sx_min.is_some_and(|m| m < 0.0), "Scale accepts negative values, min {sx_min:?}");
+        assert_eq!(sx_role, Role::SpinButton);
+        live_move(&mut app, tr_noop!("Scale"), "element.set_transform", json!({"sx": -1.5, "sy": 1.0}));
+        app.s.end_gesture();
+        let t = tree(&ctx, &mut app);
+        assert_eq!(field(&t, "Scale width").and_then(|n| n.1), Some(-150.0), "a typed negative Scale X is kept");
+        assert!((app.s.selection_bounds().width() - b0.width() * 1.5).abs() < 1.0);
     }
 
     /// #116: the Scale fields show a flipped (negative) or very large scale as it is. Showing
