@@ -362,3 +362,86 @@ fn assert_native_playback(window: &eframe::egui_wgpu::RenderState, renderer: &Ar
     assert_pose(&mut app, 2, 2);
     assert_pose(&mut app, 0, 0);
 }
+
+/// The playback fixture with its whole timeline inside a graphic symbol, open in place: the same
+/// poses at the same places as on the stage.
+fn open_symbol_fixture(pasteboard: bool, transparent: bool) -> (egui::Context, App) {
+    use anicraft_engine::doc::{Element, ElementId, ElementKind, Keyframe, Layer, LayerId, LoopMode, Symbol, SymbolId, SymbolKind};
+
+    let (ctx, mut app) = playback_app(pasteboard, transparent);
+    let doc = &mut app.s.doc;
+    let (symbol, element, layer) = (SymbolId(doc.alloc_id()), ElementId(doc.alloc_id()), LayerId(doc.alloc_id()));
+    let timeline = doc.timeline(0).clone();
+    doc.library.push(Arc::new(Symbol { id: symbol, name: "Everything".into(), kind: SymbolKind::Graphic, linkage: None, scale_grid_kept: None, scale_grid: None, timeline }));
+    let mut key = Keyframe::new(0, 1);
+    key.elements.push(Arc::new(Element {
+        id: element,
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: Default::default(),
+        kind: ElementKind::Symbol { symbol, loop_mode: LoopMode::Loop, first_frame: 0, blend: Default::default(), filters: Vec::new(), events: Vec::new(), pivot: None },
+    }));
+    let mut only = Layer::new(layer, "Everything");
+    only.keyframes.push(Arc::new(key));
+    doc.timeline_mut(0).layers = vec![Arc::new(only)];
+    app.s.execute("symbol.edit", &json!({"id": element.0})).unwrap();
+    assert!(app.s.edit_view().is_some_and(|v| v.in_place), "open in place");
+    app.s.set_frame(0);
+    (ctx, app)
+}
+
+/// Pictures the service holds of the tiles on the stage, added to `images`.
+fn collect_images(app: &App, images: &mut Vec<Arc<FrameImage>>) {
+    let service = app.stage_cache.service.as_ref().unwrap();
+    images.extend(app.stage_cache.tiles.iter().filter_map(|tile| service.cached(tile.key)));
+}
+
+#[test]
+fn playback_inside_an_open_symbol_holds_the_last_whole_frame() {
+    for (pasteboard, transparent) in [(false, false), (true, false), (false, true)] {
+        let (ctx, mut app) = open_symbol_fixture(pasteboard, transparent);
+        app.stage_cache.service = Some(RenderService::without_thread(CACHE_BYTES));
+        let first = paint_stage(&ctx, &mut app);
+        let mut images = Vec::new();
+        collect_images(&app, &mut images);
+        assert_eq!(painted_frames(&app, &first, &images), [Some(0), Some(0)]);
+
+        // The next frames come from a worker that has drawn nothing yet.
+        app.stage_cache.service = Some(RenderService::new(CACHE_BYTES, None));
+        for pose in 1..=2 {
+            app.s.set_frame(pose);
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                let out = paint_stage(&ctx, &mut app);
+                collect_images(&app, &mut images);
+                let shown = painted_frames(&app, &out, &images);
+                if shown == [Some(pose), Some(pose)] {
+                    break;
+                }
+                assert_eq!(shown, [Some(pose - 1), Some(pose - 1)], "the stage must not go blank between frames (pasteboard={pasteboard}, transparent={transparent})");
+                assert!(std::time::Instant::now() < deadline, "frame {pose} never came");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+    }
+}
+
+#[test]
+fn playback_inside_an_open_symbol_draws_the_next_frames_ahead() {
+    let (ctx, mut app) = open_symbol_fixture(false, false);
+    app.stage_cache.service = Some(RenderService::new(CACHE_BYTES, None));
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    paint_stage(&ctx, &mut app);
+    while app.stage_cache.service.as_ref().unwrap().busy() || app.stage_cache.ready.0 < app.stage_cache.ready.1 {
+        assert!(std::time::Instant::now() < deadline, "the worker never rested");
+        std::thread::sleep(Duration::from_millis(2));
+        paint_stage(&ctx, &mut app);
+    }
+    let mut images = Vec::new();
+    for pose in [1, 2, 0] {
+        app.s.set_frame(pose);
+        let out = paint_stage(&ctx, &mut app);
+        collect_images(&app, &mut images);
+        assert_eq!(painted_frames(&app, &out, &images), [Some(pose), Some(pose)], "frame {pose} was ready when the playhead got there");
+    }
+}

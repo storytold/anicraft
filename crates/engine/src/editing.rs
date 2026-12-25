@@ -163,6 +163,9 @@ pub struct EditView {
     pub in_place: bool,
 }
 
+/// Pictures of an open symbol a session keeps: the playhead's and those playback draws ahead.
+const KEEP_PICTURES: usize = 16;
+
 /// What the stage draws: a document, the movie frame of it to render, and a state id for caching
 /// the picture (equal ids, equal pictures).
 #[derive(Clone)]
@@ -170,6 +173,9 @@ pub struct StagePicture {
     pub doc: Document,
     pub frame: u32,
     pub state: StateId,
+    /// The same wherever the playhead is while nothing else changes: `state` on the stage, and
+    /// apart from it with a symbol open, whose every frame is a picture (and a `state`) of its own.
+    pub run: StateId,
     /// The open symbol in front, when one is open: onion skin and Edit Multiple Frames compose
     /// its own frames (ADR 0051).
     pub front: Option<Arc<Front>>,
@@ -276,46 +282,56 @@ impl Session {
     /// What the stage draws (ADR 0045): the document at the playhead; while a symbol is open, its
     /// timeline at its playhead where its instance stands, over the timelines it sits in dimmed.
     pub fn stage_picture(&self) -> Arc<StagePicture> {
+        self.stage_picture_at(self.frame)
+    }
+
+    /// [`Session::stage_picture`] with the playhead at `playhead` (playback draws the frames to
+    /// come ahead of it).
+    pub fn stage_picture_at(&self, playhead: u32) -> Arc<StagePicture> {
         let Some(view) = self.edit_view() else {
             // The stage picture is a movie frame (`stage_start + frame`), and a playhead moved
             // past the scene's last frame would otherwise land in the next scene (#305): the
             // editor shows the active scene alone, at its last frame.
             let scene = self.scene.min(self.doc.scenes.len().saturating_sub(1));
             let last = self.doc.timeline(scene).frame_count().saturating_sub(1);
-            let frame = self.doc.scene_start(scene).saturating_add(self.frame.min(last));
+            let frame = self.doc.scene_start(scene).saturating_add(playhead.min(last));
             let Some(preview) = self.paint_preview else {
-                return Arc::new(StagePicture { doc: self.doc.clone(), frame, state: self.state, front: None });
+                return Arc::new(StagePicture { doc: self.doc.clone(), frame, state: self.state, run: self.state, front: None });
             };
             // A swatch under the pointer (#436): this picture alone, keyed apart from the
             // document's states (counted up from 1) and the same for the same preview.
             let mut doc = self.doc.clone();
-            self.apply_paint_preview(&mut doc, preview);
+            self.apply_paint_preview(&mut doc, preview, playhead);
             let mut h = std::collections::hash_map::DefaultHasher::new();
             self.state.hash(&mut h);
             preview.hash_into(&mut h);
-            return Arc::new(StagePicture { doc, frame, state: h.finish() | 1 << 63, front: None });
+            let state = h.finish() | 1 << 63;
+            return Arc::new(StagePicture { doc, frame, state, run: state, front: None });
         };
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (self.state, self.scene, self.frame).hash(&mut h);
+        (self.state, self.scene).hash(&mut h);
         for l in &self.editing {
             (l.open, l.instance, l.frame, l.transform.m.map(f32::to_bits)).hash(&mut h);
         }
-        let hit = self.hit_overlay();
-        hit.map(|(c, a)| [c.r, c.g, c.b, c.a, a].map(f32::to_bits)).hash(&mut h);
         if let Some(p) = self.paint_preview {
             p.hash_into(&mut h);
         }
-        let key = h.finish();
-        if let Some((k, pic)) = &*self.picture_cache.borrow()
-            && *k == key
-        {
+        // The hit area's colour is the run's (a theme may change it while playing); whether it
+        // shows depends on the frame.
+        self.hit_area.map(|(c, a)| [c.r, c.g, c.b, c.a, a].map(f32::to_bits)).hash(&mut h);
+        // Apart from document states (counted up from 1), and the same for the same picture.
+        let run = h.finish() | 1 << 63;
+        let hit = self.hit_overlay_at(playhead);
+        (playhead, hit.is_some()).hash(&mut h);
+        let state = h.finish() | 1 << 63;
+        if let Some(pic) = self.picture_cache.borrow().iter().find(|pic| pic.state == state) {
             return pic.clone();
         }
         // The document as the stage shows it: with the swatch under the pointer (#436).
         let base = match self.paint_preview {
             Some(p) => {
                 let mut d = self.doc.clone();
-                self.apply_paint_preview(&mut d, p);
+                self.apply_paint_preview(&mut d, p, playhead);
                 std::borrow::Cow::Owned(d)
             }
             None => std::borrow::Cow::Borrowed(&self.doc),
@@ -331,8 +347,8 @@ impl Session {
             let frame = anicraft_doc::player::hit_frame(open.frame_count());
             tl.layers.push(placed(&mut doc, hit_timeline(&open), at, frame, ColorEffect::Advanced(hit_tint(tint, alpha))));
         }
-        let layer = placed(&mut doc, open.clone(), at, self.frame, ColorEffect::default());
-        let mut front = Front { layer: layer.id, timeline: open, frame: self.frame, at, parent: None };
+        let layer = placed(&mut doc, open.clone(), at, playhead, ColorEffect::default());
+        let mut front = Front { layer: layer.id, timeline: open, frame: playhead, at, parent: None };
         tl.layers.push(layer);
         // Around it, dimmed: each timeline below, without the instance opened from it.
         if view.in_place {
@@ -351,9 +367,12 @@ impl Session {
         }
         let front = Arc::new(front);
         *doc.timeline_mut(self.scene) = tl;
-        // Apart from document states (counted up from 1), and the same for the same picture.
-        let pic = Arc::new(StagePicture { frame: doc.scene_start(self.scene), doc, state: key | 1 << 63, front: Some(front) });
-        self.picture_cache.replace(Some((key, pic.clone())));
+        let pic = Arc::new(StagePicture { frame: doc.scene_start(self.scene), doc, state, run, front: Some(front) });
+        let mut cache = self.picture_cache.borrow_mut();
+        // Only the newest pictures of what is on screen: an edit's old ones would never be asked for.
+        cache.retain(|p| p.run == run);
+        cache.truncate(KEEP_PICTURES - 1);
+        cache.push_front(pic.clone());
         pic
     }
 }
@@ -363,10 +382,14 @@ impl Session {
     /// button is open and its playhead is on another frame than the one that answers the
     /// pointer (the Hit frame, or Up when it has none), and [`Session::hit_area`] is set.
     pub fn hit_overlay(&self) -> Option<(anicraft_doc::Rgba, f32)> {
+        self.hit_overlay_at(self.frame)
+    }
+
+    fn hit_overlay_at(&self, playhead: u32) -> Option<(anicraft_doc::Rgba, f32)> {
         let (tint, alpha) = self.hit_area?;
         let sym = self.editing_symbol().and_then(|id| self.doc.symbol(id))?;
         let frame = anicraft_doc::player::hit_frame(sym.timeline.frame_count());
-        (sym.kind == SymbolKind::Button && self.frame != frame && alpha.is_finite() && alpha > 0.0).then_some((tint, alpha.min(1.0)))
+        (sym.kind == SymbolKind::Button && playhead != frame && alpha.is_finite() && alpha > 0.0).then_some((tint, alpha.min(1.0)))
     }
 }
 

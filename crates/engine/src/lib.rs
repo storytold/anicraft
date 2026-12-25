@@ -498,8 +498,8 @@ pub struct Session {
     /// The colour of the swatch under the pointer, shown on the stage alone (#436): view state,
     /// never in the document or its undo history ([`paint_preview`]).
     pub paint_preview: Option<paint_preview::PaintPreview>,
-    /// The last picture of an open symbol in place, by its key (ADR 0045).
-    picture_cache: RefCell<Option<(u64, Arc<editing::StagePicture>)>>,
+    /// The newest pictures of an open symbol in place, newest first (ADR 0045).
+    picture_cache: RefCell<std::collections::VecDeque<Arc<editing::StagePicture>>>,
     /// A publish this session runs: its Cancel and frame count, which exports check (ADR 0060).
     pub job: Option<Arc<publish::Control>>,
     /// An import the editor prepared on another thread (ADR 0116): `file.import_video` asked
@@ -649,7 +649,7 @@ impl Session {
             gesture_cut: None,
             hit_area: None,
             paint_preview: None,
-            picture_cache: RefCell::new(None),
+            picture_cache: RefCell::default(),
             job: None,
             staged_video: None,
             staged_stroke: None,
@@ -790,7 +790,7 @@ impl Session {
     /// open symbol in place): a document put aside while another is shown keeps none (ADR 0112).
     pub fn drop_caches(&self) {
         self.dl_cache.replace(None);
-        self.picture_cache.replace(None);
+        self.picture_cache.take();
     }
 
     /// Takes over from `from` what belongs to the editor rather than to one document (ADR

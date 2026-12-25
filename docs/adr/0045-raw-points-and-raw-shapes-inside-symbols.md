@@ -149,6 +149,9 @@ nothing was copied.
 
 * `panic_hunt_every_command` also starts inside an open symbol with raw drawings, and renders
   the stage picture.
+* Playback inside an open symbol works as on the stage (added later): each of its frames is a
+  picture, and a state id, of its own, so `StagePicture::run` names what they share. The stage
+  holds the last whole frame by it, keeps their tiles in one set and draws the next frames ahead.
 * Not in this slice:
   * in-place editing of rotated, skewed or flipped instances (they open upright, alone);
   * the parent symbol's frame moving with the open one (a nested graphic shows the frame it

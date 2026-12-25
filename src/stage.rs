@@ -17,6 +17,7 @@
 use crate::app::{App, Drag, Tool, XfKind};
 use crate::prefs::RenderMode;
 use crate::theme::{T, to_color32};
+use anicraft_engine::editing::StagePicture;
 use anicraft_engine::geom::{Affine, Vec2};
 use anicraft_engine::render::View;
 use anicraft_engine::render_service::{FrameImage, FrameJob, RenderService, make_job_for};
@@ -61,7 +62,8 @@ struct TileTex {
 
 #[derive(PartialEq)]
 struct PlaybackView {
-    state: anicraft_engine::StateId,
+    /// [`StagePicture::run`]: playing on doesn't change it.
+    run: anicraft_engine::StateId,
     scene: usize,
     raster: u64,
     scale: f32,
@@ -73,13 +75,13 @@ struct PlaybackView {
 
 struct Playback {
     view: PlaybackView,
-    /// The frame still being filled while the playhead advances.
-    pending: Option<u32>,
+    /// The picture still being filled while the playhead advances.
+    pending: Option<std::sync::Arc<StagePicture>>,
     presented: Option<PresentedFrame>,
 }
 
 struct PresentedFrame {
-    frame: u32,
+    picture: std::sync::Arc<StagePicture>,
     keys: Vec<u64>,
 }
 
@@ -1304,12 +1306,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // Reference videos (ADR 0116): their pictures for this frame, on the stage alone. The
         // ones not decoded yet are on their way, and bring a repaint.
         let reference = crate::video_import::stage_frames(app, ui.ctx(), &pic.doc, pic.frame, true);
-        let job_for_frame = |t: &TileSpec, frame, reference| {
-            make_job_for(raster, state, &pic.doc, frame, t.view, onion)
+        let job_for = |t: &TileSpec, pic: &StagePicture, reference| {
+            make_job_for(raster, pic.state, &pic.doc, pic.frame, t.view, onion).in_run(pic.run)
                 .through_camera(preview).inside(pic.front.clone()).with_reference(reference).with_ghost(ghost.clone()).dim_around(focus.clone())
         };
         let tile_job = |t: &TileSpec| {
-            let mut job = job_for_frame(t, pic.frame, reference.clone());
+            let mut job = job_for(t, &pic, reference.clone());
             if let Some(bounds) = array_tiles {
                 job.key = bounds.key(&job, t.rect, z.recip(), dim, &array_instances);
             }
@@ -1318,12 +1320,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let mut jobs: Vec<(TileSpec, FrameJob)> = visible.into_iter().map(|t| { let j = tile_job(&t); (t, j) }).collect();
         let playing = app.playing && !array_active;
         let mut playback = (!array_active && onion.is_none()).then(|| {
-            let view = PlaybackView { state, scene: app.s.scene, raster, scale: z, viewport: px, camera: preview, pasteboard, grid_under };
+            let view = PlaybackView { run: pic.run, scene: app.s.scene, raster, scale: z, viewport: px, camera: preview, pasteboard, grid_under };
             app.stage_cache.playback.take().filter(|p| p.view == view)
                 .unwrap_or(Playback { view, pending: None, presented: None })
         });
-        let mut target_frame = pic.frame;
-        if playing && let Some(pending) = playback.as_ref().and_then(|p| p.pending).filter(|f| *f != pic.frame) {
+        let mut target = pic.clone();
+        if playing && let Some(pending) = playback.as_ref().and_then(|p| p.pending.clone()).filter(|p| (p.state, p.frame) != (pic.state, pic.frame)) {
             // Give the previous request time to finish even if the clock has moved on. A
             // complete playhead frame from look-ahead can still take priority immediately.
             let playhead_ready = jobs.iter().all(|(_, job)| {
@@ -1331,11 +1333,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     || app.stage_cache.service.as_ref().and_then(|svc| svc.cached(job.key)).is_some_and(|img| img.error.is_none())
             });
             if !playhead_ready {
-                target_frame = pending;
-                let reference = anicraft_engine::video::shown(&app.video, &pic.doc, pending, false).frames;
+                let reference = anicraft_engine::video::shown(&app.video, &pending.doc, pending.frame, false).frames;
                 for (spec, job) in &mut jobs {
-                    *job = job_for_frame(spec, pending, reference.clone());
+                    *job = job_for(spec, &pending, reference.clone());
                 }
+                target = pending;
             }
         }
         let allow_filtered = app.prefs.render_mode == RenderMode::Auto && !app.playing
@@ -1387,7 +1389,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // when they were cheap last time. Pans, zooms, playback and heavy scenes go to the
             // background worker as one batch; older tiles cover the gap meanwhile.
             // The very first picture has nothing older to stand in for it, so it counts too.
-            let edited = app.stage_cache.shown_state != Some(state) || app.stage_cache.shown_ghost != ghost_id;
+            let edited = app.stage_cache.shown_state != Some(target.state) || app.stage_cache.shown_ghost != ghost_id;
             let immediate = !app.playing
                 && edited
                 && match app.prefs.render_mode {
@@ -1399,7 +1401,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // Moving around the picture already on screen (a pan, a zoom come to rest): with
             // no render thread the tiles come a few a frame, nearest the centre first, so the
             // frame stays short. An edit or another frame is one whole picture, drawn at once.
-            let moving = app.stage_cache.shown_state == Some(state) && app.stage_cache.shown_frame == Some(target_frame) && app.stage_cache.shown_ghost == ghost_id;
+            let moving = app.stage_cache.shown_state == Some(target.state) && app.stage_cache.shown_frame == Some(target.frame) && app.stage_cache.shown_ghost == ghost_id;
             let started = web_time::Instant::now();
             let results: Vec<Option<std::sync::Arc<FrameImage>>> = if immediate {
                 svc.render_now_batch(batch).into_iter().map(Some).collect()
@@ -1455,9 +1457,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.stage_cache.tiles.retain(|tile| !tile.array || (array_active && (keys.contains(&tile.key) || placeholders.contains(&tile.key))));
         app.stage_cache.ready = (ready, keys.len());
         if ready == keys.len() {
-            app.stage_cache.shown_state = Some(state);
+            app.stage_cache.shown_state = Some(target.state);
             app.stage_cache.shown_ghost = ghost_id;
-            app.stage_cache.shown_frame = Some(target_frame);
+            app.stage_cache.shown_frame = Some(target.frame);
             // Prune obsolete textures once the view is whole. An Array edit can reuse
             // a tile keyed by its contents even when that tile belongs to an older set.
             if let Some(set) = set {
@@ -1472,7 +1474,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // during playback, the next frames' visible tiles.
         if let Some(svc) = app.stage_cache.service.as_ref().filter(|_| !zooming) {
             let mut ahead: Vec<FrameJob> = Vec::new();
-            if app.playing && !editing {
+            if playing && editing {
+                // Each frame of an open symbol is a picture of its own.
+                let n = app.s.frame_count().max(1);
+                // Without a render thread (the browser) nothing would draw them.
+                let frames = if svc.has_thread() { LOOKAHEAD.min(n - 1) } else { 0 };
+                for d in 1..=frames {
+                    let next = app.s.stage_picture_at((frame + d) % n);
+                    let then = anicraft_engine::video::shown(&app.video, &next.doc, next.frame, false).frames;
+                    ahead.extend(jobs.iter().map(|(t, _)| job_for(t, &next, then.clone())));
+                }
+            } else if app.playing && !editing {
                 let n = app.s.frame_count().max(1);
                 for d in 1..=LOOKAHEAD.min(n - 1) {
                     let f = (frame + d) % n;
@@ -1497,15 +1509,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let whole = !keys.is_empty() && ready == keys.len();
         if playing {
             let presented = if whole {
-                Some((target_frame, keys.as_slice()))
+                Some((target.frame, keys.as_slice()))
             } else {
                 playback.as_ref().and_then(|p| p.presented.as_ref()).filter(|prior| {
                     // Reference frames can finish decoding independently of the document state.
-                    let reference = anicraft_engine::video::shown(&app.video, &pic.doc, prior.frame, false).frames;
+                    let reference = anicraft_engine::video::shown(&app.video, &prior.picture.doc, prior.picture.frame, false).frames;
                     prior.keys.len() == keys.len()
-                        && jobs.iter().zip(&prior.keys).all(|((spec, _), key)| job_for_frame(spec, prior.frame, reference.clone()).key == *key)
-                        && prior.keys.iter().all(|key| app.stage_cache.tiles.iter().any(|t| t.key == *key && t.frame == prior.frame))
-                }).map(|p| (p.frame, p.keys.as_slice()))
+                        && jobs.iter().zip(&prior.keys).all(|((spec, _), key)| job_for(spec, &prior.picture, reference.clone()).key == *key)
+                        && prior.keys.iter().all(|key| app.stage_cache.tiles.iter().any(|t| t.key == *key && t.frame == prior.picture.frame))
+                }).map(|p| (p.picture.frame, p.keys.as_slice()))
             };
             if let Some((frame, paint_keys)) = presented {
                 for t in app.stage_cache.tiles.iter().filter(|t| t.frame == frame && paint_keys.contains(&t.key)) {
@@ -1579,9 +1591,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         if let Some(playback) = &mut playback {
-            playback.pending = (playing && !whole && !render_failed && !zooming).then_some(target_frame);
+            playback.pending = (playing && !whole && !render_failed && !zooming).then(|| target.clone());
             if whole {
-                playback.presented = Some(PresentedFrame { frame: target_frame, keys });
+                playback.presented = Some(PresentedFrame { picture: target, keys });
             }
         }
         app.stage_cache.playback = playback;
