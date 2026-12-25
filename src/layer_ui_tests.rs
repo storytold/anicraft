@@ -398,8 +398,8 @@ fn the_movie_explorer_list_reaches_the_bottom_of_its_pane() {
 fn the_fill_and_stroke_squares_open_their_colour_pickers() {
     for (square, corner, picker) in [("Fill colour", 1.0, "Fill colour picker"), ("Stroke colour", 0.0, "Colour picker")] {
         let (mut app, ctx) = opened_with_tree();
-        // A window tall enough to show the squares under the last tool.
-        let tall = 1400.0;
+        // A window tall enough to show the squares under the last tool (each new tool adds a row).
+        let tall = 1500.0;
         let mut nodes = Vec::new();
         for _ in 0..3 {
             nodes = nodes_after(&ctx, &mut app, tall, Vec::new());

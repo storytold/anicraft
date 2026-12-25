@@ -41,6 +41,7 @@ pub(crate) fn tool_icon(tool: Tool) -> Icon {
         Tool::Warp => Icon::Warp,
         Tool::Hand => Icon::Hand,
         Tool::Zoom => Icon::Zoom,
+        Tool::TimeScrub => Icon::TimeScrub,
     }
 }
 
