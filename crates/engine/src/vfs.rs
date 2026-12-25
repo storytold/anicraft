@@ -317,6 +317,47 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     mem(|m| m.remove_file(path)).unwrap_or_else(|| std::fs::remove_file(path))
 }
 
+/// Whether folder `dir` already holds exported frames with extension `ext`
+/// (`frame_00001.<ext>`), which exporting a sequence there would replace. Like [`exists`], this
+/// only asks whether files are there, so automation may ask it of the write root as well as the
+/// read roots; it answers about these names alone, so it lists nothing. Every entry is looked
+/// at, however many there are.
+pub(crate) fn holds_frames(dir: &Path, ext: &str) -> bool {
+    if check(dir, Access::Probe).is_err() {
+        return false;
+    }
+    let frame = |n: &str| is_frame_name(n, ext);
+    match mem(|m| m.list(dir, usize::MAX).iter().any(|p| p.file_name().is_some_and(|n| frame(&n.to_string_lossy())))) {
+        Some(found) => found,
+        None => match std::fs::read_dir(dir) {
+            // An entry that can't be read may be a frame: ask.
+            Ok(mut rd) => rd.any(|e| e.map_or(true, |e| frame(&e.file_name().to_string_lossy()))),
+            // No folder yet: nothing to replace.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+            // A folder that can be written but not read may hold frames: ask.
+            Err(_) => dir.is_dir(),
+        },
+    }
+}
+
+/// Whether `name` is named like an exported frame with extension `ext` (`frame_` and any digits,
+/// `frame_00001.<ext>`), in any case: Windows and macOS see `FRAME_00001.JPG` as the same file.
+pub(crate) fn is_frame_name(name: &str, ext: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    let number = n.strip_prefix("frame_").and_then(|r| r.strip_suffix(&ext.to_ascii_lowercase())).and_then(|r| r.strip_suffix('.'));
+    number.is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// The frame number in `name`, if it is one a sequence's export writes with extension `ext`:
+/// `frame_` and the number from 1, padded to at least five digits (`frame_00001.<ext>`,
+/// `frame_123456.<ext>`), in any case. Unlike for [`is_frame_name`], `frame_1.<ext>` is not one.
+pub(crate) fn exported_frame_number(name: &str, ext: &str) -> Option<u64> {
+    let n = name.to_ascii_lowercase();
+    let digits = n.strip_prefix("frame_")?.strip_suffix(&ext.to_ascii_lowercase())?.strip_suffix('.')?;
+    let number = digits.parse::<u64>().ok()?;
+    (number >= 1 && format!("{number:05}") == digits).then_some(number)
+}
+
 /// The entries of folder `dir`, at most `limit` (none if it can't be read).
 pub fn list(dir: &Path, limit: usize) -> Vec<PathBuf> {
     if check(dir, Access::Read).is_err() {
@@ -387,6 +428,29 @@ impl io::Write for Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exported_frame_names_are_the_ones_the_export_writes() {
+        let names = [
+            ("frame_00001.png", 1),
+            ("FRAME_00001.PNG", 1),
+            ("frame_99999.png", 99_999),
+            ("frame_100000.png", 100_000),
+            ("frame_123456.png", 123_456),
+        ];
+        for (name, number) in names {
+            assert_eq!(exported_frame_number(name, "png"), Some(number), "{name}");
+        }
+        let long = format!("frame_{}.png", "9".repeat(25));
+        let not =
+            ["frame_1.png", "frame_00000.png", "frame_0.png", "frame_000001.png", "frame_+0001.png", "frame_.png", "frame_png", "frame_00001..png"];
+        for name in not.iter().copied().chain([long.as_str(), "frame_\u{ff10}\u{ff10}\u{ff10}01.png"]) {
+            assert_eq!(exported_frame_number(name, "png"), None, "{name}");
+        }
+        assert_eq!(exported_frame_number("frame_00001.jpg", "png"), None);
+        // The probe for frames to replace still takes any digits.
+        assert!(is_frame_name("frame_1.png", "png"));
+    }
 
     #[test]
     fn temp_files_are_created_exclusively() {

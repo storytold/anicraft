@@ -196,6 +196,182 @@ fn publish_writes_every_format_and_reports_once() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// #925: the JPEG image and sequence publish with their own scale and quality.
+#[test]
+fn publish_writes_jpeg_image_and_sequence_with_their_options() {
+    let (mut s, dir) = saved("jpeg");
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "enabled": true, "scale": 0.1, "to": 1, "quality": 40}));
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg", "enabled": true, "scale": 0.2, "frame": 1}));
+    assert!(s.execute("publish.settings_set", &json!({"format": "jpeg", "quality": 0})).is_err(), "quality is 1 to 100");
+    let v = run(&mut s, "file.publish", json!({"formats": ["jpeg_sequence", "jpeg"]}));
+    assert_eq!(v["published"].as_u64(), Some(2), "{v}");
+    let size = |path: &Path| craft_image_codecs::decode_as(craft_image_codecs::Format::Jpeg, &std::fs::read(path).unwrap()).unwrap().dimensions();
+    let (small, large) = (anicraft_render::View::stage(&s.doc, 0.1), anicraft_render::View::stage(&s.doc, 0.2));
+    assert_eq!(size(&dir.join("walk.jpg")), (large.width, large.height), "the image's scale");
+    let frames = dir.join("walk_jpeg_frames");
+    let names: Vec<String> = std::fs::read_dir(&frames).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names.len(), 2, "frames 1 and 2: {names:?}");
+    for n in &names {
+        assert!(n.starts_with("frame_") && n.ends_with(".jpg"), "{n}");
+        assert_eq!(size(&frames.join(n)), (small.width, small.height), "the sequence's scale");
+    }
+    // The sequence's quality 40 is a smaller file than the default for the same frame.
+    let default = dir.join("default.jpg");
+    run(&mut s, "file.export_jpeg", json!({"path": default.display().to_string(), "frame": 0, "scale": 0.1}));
+    let len = |p: &Path| std::fs::metadata(p).unwrap().len();
+    assert!(len(&frames.join("frame_00001.jpg")) < len(&default), "the sequence's quality");
+    // Another session asks before replacing the frames.
+    run(&mut s, "file.save", json!({}));
+    let mut t = Session::default();
+    run(&mut t, "file.open", json!({"path": dir.join("walk.anicraft").display().to_string()}));
+    assert!(t.confirmation("file.publish", &json!({"formats": ["jpeg_sequence"]})).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What one format published doesn't let another replace files without asking: a JPEG sequence
+/// sharing the PNG sequence's folder asks before it replaces JPEG frames already there (#925).
+#[test]
+fn a_published_png_sequence_doesnt_let_a_jpeg_sequence_replace_frames_unasked() {
+    let (mut s, dir) = saved("owned");
+    run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "enabled": true, "scale": 0.1, "to": 0}));
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "output": "{name}_frames", "scale": 0.1, "to": 0}));
+    run(&mut s, "file.publish", json!({"formats": ["png_sequence"]}));
+    let frames = dir.join("walk_frames");
+    assert!(frames.join("frame_00001.png").is_file());
+    assert!(s.confirmation("file.publish", &json!({"formats": ["png_sequence"]})).is_none(), "its own frames");
+    std::fs::write(frames.join("frame_00001.jpg"), [0u8; 4]).unwrap();
+    assert!(s.confirmation("file.publish", &json!({"formats": ["jpeg_sequence"]})).is_some(), "JPEG frames it didn't write");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A PNG and a JPEG sequence may share a folder: their frames don't collide. A still named like
+/// one of the sequence's frames does.
+#[test]
+fn sequences_of_two_formats_share_a_folder_and_a_still_cant_take_a_frame_name() {
+    let (mut s, dir) = saved("share");
+    run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "enabled": true, "scale": 0.1, "to": 0}));
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "enabled": true, "output": "{name}_frames", "scale": 0.1, "to": 0}));
+    let v = run(&mut s, "file.publish", json!({"formats": ["png_sequence", "jpeg_sequence"]}));
+    assert_eq!(v["published"].as_u64(), Some(2), "{v}");
+    let frames = dir.join("walk_frames");
+    assert!(frames.join("frame_00001.png").is_file() && frames.join("frame_00001.jpg").is_file());
+    run(&mut s, "publish.settings_set", json!({"format": "png", "enabled": true, "output": "{name}_frames/FRAME_00001.PNG"}));
+    let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "png"], "confirm": true})).unwrap_err();
+    assert!(e.to_string().contains("would both use"), "{e}");
+    // A still beside the frames, not named like one, doesn't collide.
+    run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}_frames/frame_cover.png"}));
+    assert!(s.execute("file.publish", &json!({"formats": ["png_sequence", "png"], "confirm": true})).is_ok());
+    // Nor may a still take the sequence's folder name.
+    run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "output": "{name}.png"}));
+    run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}.png"}));
+    let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "png"], "confirm": true})).unwrap_err();
+    assert!(e.to_string().contains("would both use"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A still clashes with a sequence only under a name the export writes (`frame_00001.png`, not
+/// `frame_1.png`), and a sequence's folder can't be another sequence's frame file.
+#[test]
+fn only_names_the_export_writes_clash_with_a_sequence() {
+    let (mut s, dir) = saved("names");
+    run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "enabled": true, "scale": 0.1, "to": 0}));
+    run(&mut s, "publish.settings_set", json!({"format": "png", "enabled": true, "output": "{name}_frames/frame_1.png"}));
+    let v = run(&mut s, "file.publish", json!({"formats": ["png_sequence", "png"], "confirm": true}));
+    assert_eq!(v["published"].as_u64(), Some(2), "{v}");
+    let frames = dir.join("walk_frames");
+    assert!(frames.join("frame_1.png").is_file() && frames.join("frame_00001.png").is_file());
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "output": "{name}_frames/frame_00001.png", "scale": 0.1, "to": 0}));
+    let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "jpeg_sequence"], "confirm": true})).unwrap_err();
+    assert!(e.to_string().contains("would both use"), "{e}");
+    // The other way round: the PNG sequence's folder is a JPEG frame.
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "output": "{name}_frames"}));
+    run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "output": "{name}_frames/frame_00001.jpg"}));
+    let e = s.execute("file.publish", &json!({"formats": ["png_sequence", "jpeg_sequence"], "confirm": true})).unwrap_err();
+    assert!(e.to_string().contains("would both use"), "{e}");
+    // A still in a folder that another format writes as a file.
+    run(&mut s, "publish.settings_set", json!({"format": "gif", "enabled": true, "output": "{name}_x.gif"}));
+    run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}_x.gif/a.png"}));
+    let e = s.execute("file.publish", &json!({"formats": ["gif", "png"], "confirm": true})).unwrap_err();
+    assert!(e.to_string().contains("would both use"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A still may take the name of a frame outside the sequence's range, before it or after it, as
+/// long as the range doesn't reach it.
+#[test]
+fn a_still_may_take_a_frame_name_outside_the_sequences_range() {
+    let (mut s, dir) = saved("range");
+    assert!(s.doc.frame_count() >= 3);
+    let both = json!({"formats": ["png_sequence", "png"], "confirm": true});
+    run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "enabled": true, "scale": 0.1, "from": 1, "to": 1}));
+    let frames = dir.join("walk_frames");
+    // A file already there under the still's name asks before it is replaced.
+    run(&mut s, "publish.settings_set", json!({"format": "png", "enabled": true, "output": "{name}_frames/frame_00003.png"}));
+    let ask = json!({"formats": ["png_sequence", "png"]});
+    assert!(s.confirmation("file.publish", &ask).is_none(), "nothing there yet");
+    std::fs::create_dir_all(&frames).unwrap();
+    std::fs::write(frames.join("frame_00003.png"), b"someone else's").unwrap();
+    assert!(s.confirmation("file.publish", &ask).is_some(), "someone else's frame 3 would be replaced");
+    std::fs::remove_dir_all(&frames).unwrap();
+    for still in ["frame_00001.png", "frame_00003.png", "frame_00500.png"] {
+        run(&mut s, "publish.settings_set", json!({"format": "png", "enabled": true, "output": format!("{{name}}_frames/{still}")}));
+        let v = run(&mut s, "file.publish", both.clone());
+        assert_eq!(v["published"].as_u64(), Some(2), "{still}: {v}");
+        assert!(frames.join(still).is_file() && frames.join("frame_00002.png").is_file(), "{still}");
+    }
+    // The range reaches the still: from its first frame, from its last, and with no range set.
+    run(&mut s, "publish.settings_set", json!({"format": "png", "output": "{name}_frames/frame_00002.png"}));
+    for (from, to) in [(json!(1), json!(1)), (json!(0), json!(1)), (json!(1), json!(2)), (Value::Null, Value::Null)] {
+        run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "from": from, "to": to}));
+        let e = s.execute("file.publish", &both).unwrap_err();
+        assert!(e.to_string().contains("would both use"), "{from} to {to}: {e}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// What a still published records can't stand for a sequence's frames, even when the still's
+/// name is the literal `frame_*.jpg` (a valid name outside Windows).
+#[cfg(unix)]
+#[test]
+fn a_still_named_like_the_frames_doesnt_let_a_sequence_replace_them_unasked() {
+    let (mut s, dir) = saved("star");
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg", "enabled": true, "output": "{name}_frames/frame_*.jpg", "scale": 0.1}));
+    run(&mut s, "file.publish", json!({"formats": ["jpeg"]}));
+    let frames = dir.join("walk_frames");
+    assert!(frames.join("frame_*.jpg").is_file());
+    std::fs::write(frames.join("frame_00001.jpg"), [0u8; 4]).unwrap();
+    run(&mut s, "publish.settings_set", json!({"format": "jpeg_sequence", "output": "{name}_frames", "scale": 0.1, "to": 0}));
+    assert!(s.confirmation("file.publish", &json!({"formats": ["jpeg_sequence"]})).is_some());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Frames are found whatever the case of their names (Windows and macOS see `FRAME_00001.JPG`
+/// as the file the export writes), and a folder that can't be listed may hold frames.
+#[test]
+fn a_sequence_asks_about_frames_in_any_case_and_in_a_folder_it_cant_list() {
+    let dir = temp("case");
+    let frames = dir.join("frames");
+    std::fs::create_dir_all(&frames).unwrap();
+    std::fs::write(frames.join("FRAME_00001.JPG"), [0u8; 4]).unwrap();
+    let s = Session::default();
+    let ask = |d: &Path| s.confirmation("file.export_jpeg_sequence", &json!({"dir": d.display().to_string()})).is_some();
+    assert!(ask(&frames), "upper case frames");
+    assert!(!ask(&dir.join("none")), "no folder yet");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hidden = dir.join("hidden");
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let listable = std::fs::read_dir(&hidden).is_ok();
+        let asked = ask(&hidden);
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Running as root, the folder can be listed anyway, and it is empty.
+        assert!(asked || listable, "a folder it can write but not list");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn one_failing_format_doesnt_stop_the_others() {
     let (mut s, dir) = saved("fail");

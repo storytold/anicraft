@@ -34,7 +34,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Publish Settings",
             menu: "",
             shortcut: None,
-            params: "{profile? (a whole profile, as publish.settings_get returns it), format? (html | gif | apng | webp | video | lottie | sprite_sheet | png_sequence | png | svg | audio), enabled?, output? (relative to the document's folder; {name} is the document's name), and that format's options: title, sound, fit (html); from, to, scale, loop (gif); from, to, scale, loop (true, false or how many times it plays; 0: forever), background (apng, webp); from, to, scale, audio (video); from, to, background (lottie); from, to, scale, columns, padding, background (sprite_sheet); from, to, scale, background (png_sequence); frame, scale, background (png); frame (svg); from, to, rate, bits (audio). from/to/frame are movie frames, null for the movie's ends}",
+            params: "{profile? (a whole profile, as publish.settings_get returns it), format? (html | gif | apng | webp | video | lottie | sprite_sheet | png_sequence | png | jpeg_sequence | jpeg | svg | audio), enabled?, output? (relative to the document's folder; {name} is the document's name), and that format's options: title, sound, fit (html); from, to, scale, loop (gif); from, to, scale, loop (true, false or how many times it plays; 0: forever), background (apng, webp); from, to, scale, audio (video); from, to, background (lottie); from, to, scale, columns, padding, background (sprite_sheet); from, to, scale, background (png_sequence); frame, scale, background (png); from, to, scale, quality (1 to 100) (jpeg_sequence); frame, scale, quality (jpeg); frame (svg); from, to, rate, bits (audio). from/to/frame are movie frames, null for the movie's ends}",
             mutates: true,
             run: settings_set,
         },
@@ -150,11 +150,13 @@ pub struct Step {
     pub format: PublishFormat,
     pub command: &'static str,
     pub params: Value,
-    /// The files (or, for the PNG sequence, the folder) it writes.
+    /// The files (or, for a sequence, the folder) it writes.
     pub outputs: Vec<PathBuf>,
     /// The scene the export runs in (one-frame formats), and frames it makes (0: not counted).
     pub scene: usize,
     pub frames: u64,
+    /// The number in a sequence's first file name (`frame_00001` is 1).
+    pub first: u64,
     /// Why it won't run here, when it won't.
     pub skip: Option<String>,
 }
@@ -188,6 +190,12 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
         let path_s = out.display().to_string();
         let mut p = Map::new();
         let (mut scene, mut skip) = (0, None);
+        let first = match f {
+            PublishFormat::PngSequence => prof.png_sequence.range.from,
+            PublishFormat::JpegSequence => prof.jpeg_sequence.range.from,
+            _ => None,
+        };
+        let first = u64::from(first.unwrap_or(0).min(last)) + 1;
         let (command, frames, outputs) = match f {
             PublishFormat::Html => {
                 let h = &prof.html;
@@ -259,6 +267,21 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
                 p.insert("background".into(), json!(prof.png.background));
                 ("file.export_png", 1, vec![out])
             }
+            PublishFormat::JpegSequence => {
+                let q = &prof.jpeg_sequence;
+                let n = range_params(&mut p, q.range, last);
+                p.insert("scale".into(), json!(q.scale));
+                p.insert("quality".into(), json!(q.quality));
+                ("file.export_jpeg_sequence", n, vec![out])
+            }
+            PublishFormat::Jpeg => {
+                let (sc, local) = doc.locate(prof.jpeg.frame.min(last));
+                scene = sc;
+                p.insert("frame".into(), json!(local));
+                p.insert("scale".into(), json!(prof.jpeg.scale));
+                p.insert("quality".into(), json!(prof.jpeg.quality));
+                ("file.export_jpeg", 1, vec![out])
+            }
             PublishFormat::Svg => {
                 let (sc, local) = doc.locate(prof.svg.frame.min(last));
                 scene = sc;
@@ -276,37 +299,89 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
                 ("file.export_audio", 0, vec![out])
             }
         };
-        let key = if f == PublishFormat::PngSequence { "dir" } else { "path" };
+        let key = if f.is_sequence() { "dir" } else { "path" };
         p.insert(key.into(), json!(path_s));
         // Publish's own confirmation covers replacing files (`existing`).
         p.insert("confirm".into(), json!(true));
-        // Two formats writing one file would leave only the second (names compared as the
-        // case-insensitive file systems of Windows and macOS see them).
-        let same = |a: &Path, b: &Path| a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase();
-        if let Some(other) = steps.iter().find(|s| s.outputs.iter().any(|o| outputs.iter().any(|n| same(o, n)))) {
-            return Err(format!("{} and {} would both write {}: give one of them another output name", other.format.label(), f.label(), rel.display()));
+        let step = Step { format: f, command, params: Value::Object(p), outputs, scene, frames, first, skip };
+        // Two formats writing one file would leave only the second.
+        if let Some(other) = steps.iter().find(|s| s.collides(&step)) {
+            return Err(format!("{} and {} would both use {}: give one of them another output name", other.format.label(), f.label(), rel.display()));
         }
-        steps.push(Step { format: f, command, params: Value::Object(p), outputs, scene, frames, skip });
+        steps.push(step);
     }
     Ok(steps)
 }
 
-/// Files already there that publishing `steps` would replace (a PNG sequence's folder when it
-/// holds exported frames), leaving out those this session published itself.
+impl Step {
+    /// Whether running both would write one file twice, or a file where the other needs a folder.
+    /// A PNG and a JPEG sequence may share a folder: their frames don't collide.
+    fn collides(&self, other: &Step) -> bool {
+        self.outputs.iter().any(|a| {
+            other.outputs.iter().any(|b| {
+                let same = match (self.format.frame_extension(), other.format.frame_extension()) {
+                    // Two sequences of one format: the same folder, whatever their frames.
+                    (Some(x), Some(y)) => x == y && same_path(a, b),
+                    (Some(_), None) => self.writes(a, b),
+                    (None, _) => other.writes(b, a),
+                };
+                same || self.folders(a).any(|d| other.writes(b, d)) || other.folders(b).any(|d| self.writes(a, d))
+            })
+        })
+    }
+
+    /// Whether writing `output` writes the file `p`: a sequence writes only the frames in its
+    /// range, under the names its export makes.
+    fn writes(&self, output: &Path, p: &Path) -> bool {
+        let Some(ext) = self.format.frame_extension() else { return same_path(output, p) };
+        let number = p.file_name().and_then(|n| crate::vfs::exported_frame_number(&n.to_string_lossy(), ext));
+        p.parent().is_some_and(|d| same_path(d, output)) && number.is_some_and(|n| (self.first..self.first + self.frames).contains(&n))
+    }
+
+    /// The folders `output` needs: a file's, or a sequence's own, and each folder they are in.
+    fn folders<'a>(&self, output: &'a Path) -> std::path::Ancestors<'a> {
+        match self.format.frame_extension() {
+            Some(_) => output.ancestors(),
+            None => output.parent().unwrap_or(Path::new("")).ancestors(),
+        }
+    }
+}
+
+/// What one format writes: a file, or a folder's frames with one extension
+/// (`frame_00001.<ext>` and on). [`Session::published`] records these.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Output {
+    File(PathBuf),
+    Frames { dir: PathBuf, ext: &'static str },
+}
+
+/// Whether `a` and `b` name one file on the case-insensitive file systems of Windows and macOS.
+/// An empty path is never a file.
+fn same_path(a: &Path, b: &Path) -> bool {
+    !a.as_os_str().is_empty() && a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+}
+
+/// What `format` writing to `output` (a file, or a sequence's folder) writes. A PNG and a JPEG
+/// sequence may share a folder, and each replaces only its own frames.
+pub fn owned(format: PublishFormat, output: &Path) -> Output {
+    match format.frame_extension() {
+        Some(ext) => Output::Frames { dir: output.to_path_buf(), ext },
+        None => Output::File(output.to_path_buf()),
+    }
+}
+
+/// Files already there that publishing `steps` would replace (a sequence's folder when it holds
+/// exported frames of its format), leaving out those this session published itself.
 pub fn existing(s: &Session, steps: &[Step]) -> Vec<PathBuf> {
     let mut v = Vec::new();
     for st in steps.iter().filter(|st| st.skip.is_none()) {
         for o in &st.outputs {
-            if s.published.contains(o) {
+            if s.published.contains(&owned(st.format, o)) {
                 continue;
             }
-            let there = if st.format == PublishFormat::PngSequence {
-                crate::vfs::list(o, 10_000).iter().any(|e| {
-                    let n = e.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
-                    n.starts_with("frame_") && n.ends_with(".png")
-                })
-            } else {
-                crate::vfs::exists(o)
+            let there = match st.format.frame_extension() {
+                Some(ext) => crate::vfs::holds_frames(o, ext),
+                None => crate::vfs::exists(o),
             };
             if there {
                 v.push(o.clone());
@@ -323,7 +398,7 @@ pub fn formats_param(p: &Value) -> Result<Option<Vec<PublishFormat>>> {
         Some(Value::Array(list)) => list
             .iter()
             .take(64)
-            .map(|v| v.as_str().and_then(PublishFormat::from_key).ok_or_else(|| EngineError::Param(format!("unknown format {v} (html, gif, apng, webp, video, lottie, sprite_sheet, png_sequence, png, svg or audio)"))))
+            .map(|v| v.as_str().and_then(PublishFormat::from_key).ok_or_else(|| EngineError::Param(format!("unknown format {v} (html, gif, apng, webp, video, lottie, sprite_sheet, png_sequence, png, jpeg_sequence, jpeg, svg or audio)"))))
             .collect::<Result<Vec<_>>>()
             .map(Some),
         Some(_) => Err(EngineError::Param("param 'formats' must be a list of format names".into())),
@@ -392,6 +467,10 @@ impl Report {
     }
     pub fn files(&self) -> Vec<PathBuf> {
         self.outcomes.iter().flat_map(|o| o.files.iter().cloned()).collect()
+    }
+    /// What the session records as published by this run ([`owned`]).
+    pub fn owned(&self) -> Vec<Output> {
+        self.outcomes.iter().flat_map(|o| o.files.iter().map(|f| owned(o.format, f))).collect()
     }
     /// One sentence per format with something to say (left out, skipped, failed), in order.
     pub fn summary(&self) -> String {
@@ -475,7 +554,7 @@ impl Publisher {
         self.control.begin(st.frames);
         // Folders below the document's are made as needed.
         for o in &st.outputs {
-            let dir = if st.format == PublishFormat::PngSequence { Some(o.as_path()) } else { o.parent() };
+            let dir = if st.format.is_sequence() { Some(o.as_path()) } else { o.parent() };
             if let Some(d) = dir.filter(|d| !d.as_os_str().is_empty())
                 && let Err(e) = crate::vfs::create_dir_all(d)
             {
@@ -495,7 +574,7 @@ impl Publisher {
             }
             Err(EngineError::Cancelled) => {
                 out.status = Status::Cancelled;
-                out.message = if st.format == PublishFormat::PngSequence { "stopped part-way (the frames written so far are kept)".into() } else { "stopped before it was written".into() };
+                out.message = if st.format.is_sequence() { "stopped part-way (the frames written so far are kept)".into() } else { "stopped before it was written".into() };
             }
             Err(e) => {
                 out.status = Status::Failed;
@@ -524,7 +603,7 @@ fn publish_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let mut job = Publisher::new(s.doc.clone(), s.path.clone(), steps, control);
     job.run_all();
     let report = job.report();
-    s.published.extend(report.files());
+    s.published.extend(report.owned());
     Ok(report.to_json())
 }
 
@@ -568,6 +647,8 @@ fn option_keys(f: PublishFormat) -> &'static [&'static str] {
         PublishFormat::SpriteSheet => &["from", "to", "scale", "columns", "padding", "background"],
         PublishFormat::PngSequence => &["from", "to", "scale", "background"],
         PublishFormat::Png => &["frame", "scale", "background"],
+        PublishFormat::JpegSequence => &["from", "to", "scale", "quality"],
+        PublishFormat::Jpeg => &["frame", "scale", "quality"],
         PublishFormat::Svg => &["frame"],
         PublishFormat::Audio => &["from", "to", "rate", "bits"],
     }
@@ -603,6 +684,13 @@ fn set_scale(v: &mut f32, p: &Value) -> Result<()> {
             return Err(EngineError::Param(format!("param 'scale' must be in (0, {MAX_PUBLISH_SCALE}]")));
         }
         *v = x;
+    }
+    Ok(())
+}
+
+fn set_quality(v: &mut u8, p: &Value) -> Result<()> {
+    if p.get("quality").is_some() {
+        *v = crate::cmds_file::quality_param(p)?;
     }
     Ok(())
 }
@@ -696,6 +784,18 @@ fn apply(prof: &mut PublishProfile, f: PublishFormat, p: &Value) -> Result<()> {
             set_scale(&mut prof.png.scale, p)?;
             set_bool(&mut prof.png.background, p, "background")?;
         }
+        PublishFormat::JpegSequence => {
+            set_range(&mut prof.jpeg_sequence.range, p)?;
+            set_scale(&mut prof.jpeg_sequence.scale, p)?;
+            set_quality(&mut prof.jpeg_sequence.quality, p)?;
+        }
+        PublishFormat::Jpeg => {
+            if let Some(fr) = opt_u32(p, "frame")? {
+                prof.jpeg.frame = fr.min(crate::MAX_FRAME);
+            }
+            set_scale(&mut prof.jpeg.scale, p)?;
+            set_quality(&mut prof.jpeg.quality, p)?;
+        }
         PublishFormat::Svg => {
             if let Some(fr) = opt_u32(p, "frame")? {
                 prof.svg.frame = fr.min(crate::MAX_FRAME);
@@ -732,7 +832,7 @@ fn settings_set(s: &mut Session, p: &Value) -> Result<Value> {
     };
     match opt_str(p, "format")? {
         Some(k) => {
-            let f = PublishFormat::from_key(k).ok_or_else(|| EngineError::Param(format!("unknown format '{k}' (html, gif, apng, webp, video, lottie, sprite_sheet, png_sequence, png, svg or audio)")))?;
+            let f = PublishFormat::from_key(k).ok_or_else(|| EngineError::Param(format!("unknown format '{k}' (html, gif, apng, webp, video, lottie, sprite_sheet, png_sequence, png, jpeg_sequence, jpeg, svg or audio)")))?;
             apply(&mut prof, f, p)?;
         }
         None if p.get("profile").is_none_or(Value::is_null) && p.as_object().is_some_and(|o| o.keys().any(|k| k != "confirm" && k != "profile")) => {

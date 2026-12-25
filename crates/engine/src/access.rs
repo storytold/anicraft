@@ -34,8 +34,9 @@ pub enum Access {
     Read,
     /// Create, replace, rename or delete: inside the write root.
     Write,
-    /// Ask whether it exists or how large it is: inside either (a command asks before it
-    /// replaces a file, so the write root's files must be visible that far).
+    /// Ask whether it exists or how large it is, or whether a folder holds exported frames:
+    /// inside either (a command asks before it replaces a file, so the write root's files must
+    /// be visible that far).
     Probe,
 }
 
@@ -341,10 +342,12 @@ pub const PATH_PARAMS: &[(&str, &[(&str, Access)])] = &[
     ("layer.set_video", &[("path", Read), ("ffmpeg", Read)]),
     ("file.drop", &[("path", Read), ("paths", Read)]),
     ("file.export_png", &[("path", Write)]),
+    ("file.export_jpeg", &[("path", Write)]),
     ("file.export_svg", &[("path", Write)]),
     ("file.export_video", &[("path", Write), ("ffmpeg", Read)]),
     ("file.export_sprite_sheet", &[("path", Write)]),
     ("file.export_png_sequence", &[("dir", Write)]),
+    ("file.export_jpeg_sequence", &[("dir", Write)]),
     ("file.export_svg_sequence", &[("dir", Write)]),
     ("file.export_gif", &[("path", Write)]),
     ("file.export_apng", &[("path", Write)]),

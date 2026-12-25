@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* **JPEG image and JPEG sequence** (#925, backlog P-036). **File › Export › Export Frame as
+  JPEG…** and **Export JPEG Sequence…** (`file.export_jpeg`, `file.export_jpeg_sequence`, and
+  `export --format jpeg` or `jpeg-sequence` in the CLI) write frames as smaller files, with a
+  **Quality** from 1 to 100 (90 by default). JPEG has no transparency, so the stage colour is
+  always behind the artwork. Both are also in Publish Settings.
+
 ## 0.4.0 (2026-12-19)
 
 * Brush strokes respond to shared tablet pressure on Windows, macOS, X11, Xwayland,

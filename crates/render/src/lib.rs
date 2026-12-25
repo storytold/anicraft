@@ -32,6 +32,8 @@ pub enum RenderError {
     TooLarge(u32, u32),
     #[error("PNG encoding failed: {0}")]
     Png(String),
+    #[error("JPEG encoding failed: {0}")]
+    Jpeg(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -84,6 +86,25 @@ impl Pixmap {
         encode_png(self.width, self.height, &self.to_rgba8())
     }
 
+    /// Encodes the pixmap as a JPEG of `quality` (1 to 100). JPEG has no alpha, so whatever is
+    /// not opaque is flattened onto `matte` (taken as opaque): drawing on a background is not
+    /// enough, as an Erase blend clears pixels back to transparent after it.
+    pub fn encode_jpeg(&self, quality: u8, matte: Rgba) -> Result<Vec<u8>, RenderError> {
+        let m = premultiply(matte.with_alpha(1.0));
+        let q = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        // Premultiplied colour over an opaque matte: the pixel plus the matte where it lets
+        // the matte through.
+        let rgb: Vec<u8> = self
+            .data
+            .iter()
+            .flat_map(|p| {
+                let through = 1.0 - p[3].clamp(0.0, 1.0);
+                [q(p[0] + m[0] * through), q(p[1] + m[1] * through), q(p[2] + m[2] * through)]
+            })
+            .collect();
+        encode_jpeg(self.width, self.height, rgb, quality)
+    }
+
     pub fn pixel(&self, x: u32, y: u32) -> Option<Premul> {
         if x >= self.width || y >= self.height {
             return None;
@@ -98,6 +119,14 @@ pub fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, Rende
         .map_err(|e| RenderError::Png(e.to_string()))?;
     craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default())
         .map_err(|e| RenderError::Png(e.to_string()))
+}
+
+/// Encodes 8-bit RGB as a JPEG of `quality` (1 to 100).
+pub fn encode_jpeg(width: u32, height: u32, rgb: Vec<u8>, quality: u8) -> Result<Vec<u8>, RenderError> {
+    let img = craft_image_codecs::Image::from_u8(width, height, craft_image_codecs::ChannelLayout::Rgb, rgb)
+        .map_err(|e| RenderError::Jpeg(e.to_string()))?;
+    let opts = craft_image_codecs::EncodeOptions { jpeg_quality: quality.clamp(1, 100), ..Default::default() };
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Jpeg, &opts).map_err(|e| RenderError::Jpeg(e.to_string()))
 }
 
 /// Where and how to draw.
@@ -1846,3 +1875,26 @@ mod tests {
 #[cfg(test)]
 #[path = "warp_tests.rs"]
 mod warp_tests;
+
+#[cfg(test)]
+mod jpeg_tests {
+    use super::*;
+
+    /// A JPEG has no alpha: what isn't opaque is flattened onto the matte, not onto black, so an
+    /// Erase blend that cleared the stage colour shows the stage colour again (#925).
+    #[test]
+    fn a_jpeg_flattens_what_isnt_opaque_onto_the_matte() {
+        let mut pm = Pixmap::new(16, 16).unwrap();
+        // The top half red at half alpha; the bottom half clear.
+        pm.data[..128].fill(premultiply(Rgba { r: 1.0, g: 0.0, b: 0.0, a: 0.5 }));
+        let jpeg = pm.encode_jpeg(100, Rgba { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }).unwrap();
+        let rgba = craft_image_codecs::decode_as(craft_image_codecs::Format::Jpeg, &jpeg).unwrap().to_rgba8();
+        let at = |x: usize, y: usize| {
+            let i = (y * 16 + x) * 4;
+            [rgba[i], rgba[i + 1], rgba[i + 2]]
+        };
+        let near = |got: [u8; 3], want: [u8; 3]| got.iter().zip(want).all(|(g, w)| g.abs_diff(w) <= 8);
+        assert!(near(at(8, 12), [0, 0, 255]), "clear shows the matte: {:?}", at(8, 12));
+        assert!(near(at(8, 3), [128, 0, 128]), "half red over the matte: {:?}", at(8, 3));
+    }
+}
