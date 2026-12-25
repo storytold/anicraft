@@ -8,7 +8,7 @@
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session};
 use anicraft_doc::library::{MAX_FOLDER_DEPTH, MAX_FOLDERS};
-use anicraft_doc::{BitmapId, ElementKind, FolderId, Layer, LayerId, LibraryEntry, LibraryFolder, LibraryItem, Paint, SoundId, Symbol, SymbolId, SymbolKind, Timeline};
+use anicraft_doc::{BitmapId, ElementId, ElementKind, FolderId, Layer, LayerId, LibraryEntry, LibraryFolder, LibraryItem, Paint, SoundId, Symbol, SymbolId, SymbolKind, Timeline};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -470,17 +470,17 @@ fn swap_symbol(s: &mut Session, p: &Value) -> Result<Value> {
     if crate::editing::would_nest(s, to) {
         return Err(EngineError::State("a symbol can't be placed inside itself".into()));
     }
-    let mut swapped = 0;
-    for e in s.selected_elements_mut()? {
+    let mut seen: HashSet<ElementId> = HashSet::new();
+    for e in s.selected_props_mut()? {
         if let ElementKind::Symbol { symbol, .. } = &mut e.kind {
             *symbol = to;
-            swapped += 1;
+            seen.insert(e.id);
         }
     }
-    if swapped == 0 {
+    if seen.is_empty() {
         return Err(EngineError::State("select a symbol instance to swap".into()));
     }
-    Ok(json!({"swapped": swapped, "symbol": to.0}))
+    Ok(json!({"swapped": seen.len(), "symbol": to.0}))
 }
 
 /// Swap Bitmap (ADR 0053), as Animate's Properties offer on a bitmap. A bitmap placed from the

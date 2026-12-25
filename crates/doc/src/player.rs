@@ -18,7 +18,7 @@ use crate::actions::as3::ir::{Base, Function, ListenEvent, Place, Prop, Value};
 use crate::actions::as3::run::{self, Stop, World};
 use crate::actions::as3::{Compiled, Decls, Problem};
 use crate::actions::{Action, ButtonEvent, EventHandler, FrameRef, FrameScript, PluginScript, Property, Seg, Target};
-use crate::eval::{Play, Work, evaluate_shown, evaluate_symbol, guide_walk};
+use crate::eval::{Play, Work, evaluate_shown, evaluate_symbol, graphic_start, guide_walk};
 use crate::field::{Changed, Edit, Editor, FieldLook, FieldState, chars, fit, scroll_to_caret};
 use crate::html_text::{self, RichStyles};
 use crate::sound::Started;
@@ -643,7 +643,7 @@ fn walk(doc: &Document, st: &PlayerState, tl: &Timeline, frame: u32, parent: usi
             let e: &Element = set.as_ref().unwrap_or(el);
             let len = sym.timeline.frame_count();
             let (kind, local) = match sym.kind {
-                SymbolKind::Graphic => (NodeKind::Graphic, loop_mode.local_frame(frame.saturating_sub(kf_start), *first_frame, len)),
+                SymbolKind::Graphic => (NodeKind::Graphic, loop_mode.local_frame(frame.saturating_sub(graphic_start(layer, frame, kf_start, el.id, *symbol)), *first_frame, len)),
                 SymbolKind::MovieClip => (NodeKind::MovieClip, st.clip_frame(&path, len)),
                 SymbolKind::Button => (NodeKind::Button, st.button_frame(&path, len)),
             };
