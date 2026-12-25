@@ -229,3 +229,26 @@ fn eases_survive_the_file_round_trip() {
     assert_eq!((c.points().len(), c.points()[1].at.y, c.points()[1].h_in.x), (3, -anicraft_doc::MAX_EASE_Y, 0.0));
     let _ = CustomEase::linear();
 }
+
+#[test]
+fn set_easing_over_a_frame_selection_eases_every_tween_in_it() {
+    let mut s = tweened();
+    let first = s.layer;
+    run(&mut s, "layer.new", json!({}));
+    let second = s.layer;
+    run(&mut s, "timeline.goto", json!({"frame": 0}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10}));
+    run(&mut s, "timeline.goto", json!({"frame": 10}));
+    run(&mut s, "timeline.insert_keyframe", json!({}));
+    run(&mut s, "timeline.create_tween", json!({"frame": 0}));
+    let easing_of = |s: &Session, id| {
+        let l = s.timeline().layer(id).expect("layer");
+        l.keyframes.first().and_then(|k| k.tween.as_ref()).map(|t| t.easing.clone()).expect("a tween")
+    };
+    let v = run(&mut s, "timeline.set_easing", json!({"easing": "BackOut", "layers": [first.0, second.0], "frame": 0, "count": 3}));
+    assert_eq!(v["tweens"], 2);
+    assert_eq!(easing_of(&s, first), Easing::BackOut);
+    assert_eq!(easing_of(&s, second), Easing::BackOut);
+    // A selection with no tween in it is an error, as a single empty cell is.
+    assert!(s.execute("timeline.set_easing", &json!({"easing": "Linear", "layers": [first.0], "frame": 20, "count": 2})).is_err());
+}

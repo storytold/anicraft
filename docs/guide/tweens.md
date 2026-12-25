@@ -63,6 +63,9 @@ for a classic or shape tween in either of these places:
 * **Properties › Frame › Ease**, which also shows a small picture of the curve (click it to
   edit the curve).
 
+With frames selected on the timeline, across one layer or several, the ease (and a Classic
+Ease's **Strength**) goes to every tween the selection touches.
+
 The menu holds:
 
 * **No Ease**: a steady pace.
