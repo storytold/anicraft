@@ -3841,7 +3841,10 @@ impl App {
 
     /// Any modal (prompt, confirmation, close guard) is open: global shortcuts pause.
     pub fn modal_open(&self) -> bool {
-        self.array_quit_pending || self.array_panel.timeline_modal_open() || self.document_modal_open()
+        self.array_quit_pending
+            || self.array_panel.timeline_modal_open()
+            || self.document_modal_open()
+            || (platform::OS == platform::Os::Mac && self.show_prefs && self.shot.is_none())
     }
 
     pub(crate) fn document_modal_open(&self) -> bool {
@@ -5284,6 +5287,9 @@ impl eframe::App for App {
             tablet.raw_input_hook(ctx, raw);
             embed_viewports_for_pen(ctx, &mut self.pen_embedded, tablet.wayland_reader_started(), tablet.sample().is_some());
         }
+        if self.show_prefs {
+            crate::windows::guard_settings(ctx, raw);
+        }
         let Some(at) = self.shot_click.get() else { return };
         // Press, release, then scroll what opened to its end (a menu's last items).
         self.shot_step += 1;
@@ -5471,6 +5477,9 @@ impl App {
                 platform::push_request(r);
                 continue;
             }
+            if platform::OS == platform::Os::Mac {
+                self.show_prefs = false;
+            }
             // Nor a document while a question is open (the overwrite one after Save As, say).
             if self.modal_open() && matches!(r, platform::SystemRequest::Open(_)) {
                 platform::push_request(r);
@@ -5479,6 +5488,8 @@ impl App {
             self.system_request(r);
         }
         let native_close = !self.allow_close && self.shot.is_none() && ctx.input(|i| i.viewport().close_requested());
+        let settings = self.show_prefs && crate::windows::settings_open(&ctx);
+        let native_close = crate::windows::allow_close(&ctx, native_close, settings);
         let close_guarded = native_close && self.guard_native_close(&ctx);
         if self.glyph_check {
             // Fonts installed last frame are live now: can they draw the macOS key symbols?
