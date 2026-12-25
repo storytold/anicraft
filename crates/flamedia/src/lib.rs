@@ -5,7 +5,7 @@
 //!
 //! * a zip/XFL `.fla` keeps them as `bin/<name>.dat`, named by a `DOMBitmapItem`'s
 //!   `bitmapDataHRef` or a `DOMSoundItem`'s `soundDataHRef`;
-//! * a legacy (Flash 8–CS4, compound binary) `.fla` keeps them as the streams `Media <n>` or
+//! * a legacy (Flash 4 to CS4, compound binary) `.fla` keeps them as the streams `Media <n>` or
 //!   `M <n> <stamp>`, byte for byte the same as the twin's `bin/*.dat`.
 //!
 //! Clean room: the layouts below were worked out by observation only, comparing the payloads
@@ -20,12 +20,13 @@
 //! | size | field |
 //! |---|---|
 //! | 1 | `03`, the payload kind |
-//! | 1 | pixel format: `05` is 32-bit A,R,G,B (the only one seen) |
-//! | 2 | bytes per row (`width × 4` in every sample) |
+//! | 1 | pixel format: `05` is 32-bit A,R,G,B; `03` is one byte a pixel, an index into a palette |
+//! | 2 | bytes per row (`width × 4`; `03`: the width rounded up to a multiple of 4) |
 //! | 2 | width, pixels |
 //! | 2 | height, pixels |
 //! | 4 × 4 | the frame in twips (i32): left, right, top, bottom |
 //! | 1 | has alpha (`00`/`01`) |
+//! | 2 + 4 × n | format `03` only: a palette of n colours (u16, then A,R,G,B each) |
 //! | 1 | compressed (`01`: zlib follows) |
 //! | … | chunks of `u16 length` + that many bytes; a `u16 0` ends them |
 //!
@@ -34,7 +35,10 @@
 //! by alpha. [`DatBitmap::rgba`] is straight (not premultiplied) RGBA8, as AniCraft's document
 //! model keeps pixels.
 //!
-//! Only format `05`, compressed, has been observed. Other pixel formats, uncompressed rows and
+//! Format `03` was found in documents of Flash MX and MX 2004 (GIF and grey JPEG artwork; every
+//! index within its palette, the inflated size exact). An index past the palette draws nothing.
+//!
+//! Only formats `03` and `05`, compressed, have been observed. Other pixel formats, uncompressed rows and
 //! JPEG-backed items are refused with [`DatError::Unsupported`] rather than guessed at (a JPEG
 //! payload starts `FF D8` and is not this format at all: [`decode_bitmap`] answers
 //! [`DatError::NotBitmap`] and a JPEG reader takes it). Without the alpha flag the first byte of
@@ -69,7 +73,14 @@ pub const MAX_SOUND_SAMPLES: u64 = 64 * 1024 * 1024;
 pub const BITMAP_KIND: u8 = 0x03;
 /// The pixel format byte of 32-bit A,R,G,B.
 pub const FORMAT_ARGB32: u8 = 0x05;
-/// Bytes before a bitmap's first chunk.
+/// The pixel format byte of 8-bit palette indices.
+pub const FORMAT_INDEXED8: u8 = 0x03;
+/// Most colours a palette of 8-bit indices holds.
+const MAX_PALETTE: usize = 256;
+/// Most bytes a row may hold past its pixels. Rows seen so far are padded to a multiple of 4; the
+/// margin is for a wider alignment. Without a limit, a tiny image could inflate to megabytes.
+const MAX_ROW_PADDING: usize = 15;
+/// Bytes before a bitmap's first chunk (without a palette).
 pub const BITMAP_HEADER_LEN: usize = 26;
 
 /// Why a payload doesn't decode.
@@ -84,8 +95,9 @@ pub enum DatError {
     /// A variant that hasn't been observed, so isn't guessed at.
     #[error("{0}, which AniCraft doesn't read yet")]
     Unsupported(String),
-    /// A width or height of 0, or over [`MAX_EDGE`]; or rows narrower than their pixels.
-    #[error("the image is empty, larger than 8192 px a side, or its rows are too short")]
+    /// A width or height of 0, or over [`MAX_EDGE`]; or rows narrower than their pixels, or
+    /// far longer.
+    #[error("the image is empty, larger than 8192 px a side, or its rows don't fit its width")]
     BadSize,
     /// Over [`MAX_SOUND_SAMPLES`].
     #[error("longer than AniCraft plays")]
@@ -113,7 +125,7 @@ pub struct Frame {
 /// A bitmap payload's header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BitmapHeader {
-    /// The pixel format byte ([`FORMAT_ARGB32`]).
+    /// The pixel format byte ([`FORMAT_ARGB32`], [`FORMAT_INDEXED8`]).
     pub format: u8,
     pub row_bytes: u16,
     pub width: u16,
@@ -187,10 +199,11 @@ pub fn is_bitmap(data: &[u8]) -> bool {
 
 /// Reads a bitmap payload's header, without its pixels.
 pub fn bitmap_header(data: &[u8]) -> Result<BitmapHeader, DatError> {
-    read_header(&mut Cursor { data, at: 0 })
+    read_header(&mut Cursor { data, at: 0 }).map(|(h, _)| h)
 }
 
-fn read_header(c: &mut Cursor<'_>) -> Result<BitmapHeader, DatError> {
+/// The header, and the palette inside it (empty but for [`FORMAT_INDEXED8`]).
+fn read_header<'a>(c: &mut Cursor<'a>) -> Result<(BitmapHeader, &'a [[u8; 4]]), DatError> {
     if c.u8()? != BITMAP_KIND {
         return Err(DatError::NotBitmap);
     }
@@ -198,15 +211,24 @@ fn read_header(c: &mut Cursor<'_>) -> Result<BitmapHeader, DatError> {
     let (row_bytes, width, height) = (c.u16()?, c.u16()?, c.u16()?);
     let frame = Frame { left: c.i32()?, right: c.i32()?, top: c.i32()?, bottom: c.i32()? };
     let has_alpha = c.flag("has-alpha")?;
+    let palette = if format == FORMAT_INDEXED8 {
+        let n = usize::from(c.u16()?);
+        if n > MAX_PALETTE {
+            return Err(DatError::Damaged("a palette of more colours than its pixels can name"));
+        }
+        c.take(n * 4)?.as_chunks::<4>().0
+    } else {
+        &[]
+    };
     let compressed = c.flag("compression")?;
-    Ok(BitmapHeader { format, row_bytes, width, height, frame, has_alpha, compressed })
+    Ok((BitmapHeader { format, row_bytes, width, height, frame, has_alpha, compressed }, palette))
 }
 
 /// Decodes a bitmap payload into straight-alpha RGBA8 pixels.
 pub fn decode_bitmap(data: &[u8]) -> Result<DatBitmap, DatError> {
     let mut c = Cursor { data, at: 0 };
-    let h = read_header(&mut c)?;
-    if h.format != FORMAT_ARGB32 {
+    let (h, palette) = read_header(&mut c)?;
+    if !matches!(h.format, FORMAT_ARGB32 | FORMAT_INDEXED8) {
         return Err(DatError::Unsupported(format!("bitmap pixel format {}", h.format)));
     }
     if !h.compressed {
@@ -214,8 +236,8 @@ pub fn decode_bitmap(data: &[u8]) -> Result<DatBitmap, DatError> {
     }
     let (width, height) = (u32::from(h.width), u32::from(h.height));
     let row = usize::from(h.row_bytes);
-    let pixels_row = usize::from(h.width) * 4;
-    if width == 0 || height == 0 || width > MAX_EDGE || height > MAX_EDGE || row < pixels_row {
+    let pixels_row = usize::from(h.width) * if h.format == FORMAT_INDEXED8 { 1 } else { 4 };
+    if width == 0 || height == 0 || width > MAX_EDGE || height > MAX_EDGE || row < pixels_row || row - pixels_row > MAX_ROW_PADDING {
         return Err(DatError::BadSize);
     }
     let expected = row.checked_mul(usize::from(h.height)).filter(|n| *n <= MAX_PIXEL_BYTES).ok_or(DatError::BadSize)?;
@@ -238,15 +260,21 @@ pub fn decode_bitmap(data: &[u8]) -> Result<DatBitmap, DatError> {
     }
     let mut rgba = Vec::with_capacity(usize::from(h.width) * usize::from(h.height) * 4);
     for line in raw.chunks_exact(row) {
-        for &[a, r, g, b] in line.as_chunks::<4>().0.iter().take(usize::from(h.width)) {
-            if !h.has_alpha {
-                rgba.extend_from_slice(&[r, g, b, 255]);
-            } else {
-                rgba.extend_from_slice(&[straight(r, a), straight(g, a), straight(b, a), a]);
+        let line = line.get(..pixels_row).unwrap_or_default();
+        if h.format == FORMAT_INDEXED8 {
+            for &i in line {
+                rgba.extend(palette.get(usize::from(i)).map_or([0; 4], |&c| rgba_of(c, h.has_alpha)));
             }
+        } else {
+            rgba.extend(line.as_chunks::<4>().0.iter().flat_map(|&c| rgba_of(c, h.has_alpha)));
         }
     }
     Ok(DatBitmap { width, height, frame: h.frame, has_alpha: h.has_alpha, rgba })
+}
+
+/// One stored A,R,G,B colour as straight RGBA (opaque in an image without alpha).
+fn rgba_of([a, r, g, b]: [u8; 4], has_alpha: bool) -> [u8; 4] {
+    if has_alpha { [straight(r, a), straight(g, a), straight(b, a), a] } else { [r, g, b, 255] }
 }
 
 /// A colour channel premultiplied by `a`, made straight (rounded; clamped, since damaged data

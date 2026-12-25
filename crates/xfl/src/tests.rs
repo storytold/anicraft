@@ -561,12 +561,12 @@ fn bitmaps_come_across_when_their_image_is_png_or_jpeg() {
         // A .fla may hold only the data file; a PNG or JPEG there is used as it is.
         ("bin/M 2 2.dat".to_string(), png_2x1()),
         // Animate's own layout in a pixel format not yet seen: reported, not guessed.
-        ("bin/M 3 3.dat".to_string(), [3u8, 3].into_iter().chain([0u8; 24]).collect()),
+        ("bin/M 3 3.dat".to_string(), [3u8, 4].into_iter().chain([0u8; 24]).collect()),
     ]);
     let read = |p: &str| -> Result<Option<Vec<u8>>, XflError> { Ok(files.get(p).cloned()) };
     let (doc, report) = import_with(&read).unwrap();
     assert_eq!(doc.bitmaps.iter().map(|b| (b.name.as_str(), b.width, b.height)).collect::<Vec<_>>(), [("photo.png", 2, 1), ("packed.png", 2, 1)]);
-    assert_eq!(report.names.get("bitmaps in Animate's own format AniCraft can't decode"), Some(&vec!["private.jpg: bitmap pixel format 3, which AniCraft doesn't read yet".to_string()]));
+    assert_eq!(report.names.get("bitmaps in Animate's own format AniCraft can't decode"), Some(&vec!["private.jpg: bitmap pixel format 4, which AniCraft doesn't read yet".to_string()]));
     assert_eq!(report.skipped.get("missing bitmap files"), Some(&1));
     assert_eq!(report.skipped.get("instances of missing bitmaps"), Some(&1));
     assert_eq!(report.skipped.get("bitmap fills of missing bitmaps"), Some(&1));
@@ -1259,6 +1259,7 @@ fn bitmaps_in_animates_own_data_share_one_pixel_budget() {
     <DOMBitmapItem name="first.png" bitmapDataHRef="M 2 2.dat"/>
     <DOMBitmapItem name="second.png" bitmapDataHRef="M 3 3.dat"/>
     <DOMBitmapItem name="junk.png" bitmapDataHRef="M 4 4.dat"/>
+    <DOMBitmapItem name="palette.png" bitmapDataHRef="M 6 6.dat"/>
     <DOMBitmapItem name="dot.png" bitmapDataHRef="M 5 5.dat"/>
   </media>
 </DOMDocument>"##;
@@ -1266,8 +1267,12 @@ fn bitmaps_in_animates_own_data_share_one_pixel_budget() {
     // A bitmap header whose pixels are not zlib at all: it would be reported as damaged if it
     // were inflated.
     let junk: Vec<u8> = square[..26].iter().copied().chain([3, 0, 1, 2, 3, 0, 0]).collect();
+    // The same for a bitmap of up to 256 colours, whose header holds its palette (an empty one).
+    let mut palette: Vec<u8> = junk[..25].iter().copied().chain([0, 0]).chain(junk[25..].iter().copied()).collect();
+    palette[1] = anicraft_flamedia::FORMAT_INDEXED8;
     let files: HashMap<String, Vec<u8>> = HashMap::from([
         ("DOMDocument.xml".to_string(), doc.as_bytes().to_vec()),
+        ("bin/M 6 6.dat".to_string(), palette),
         ("bin/M 1 1.dat".to_string(), square[..square.len() - 3].to_vec()),
         ("bin/M 2 2.dat".to_string(), square.clone()),
         ("bin/M 3 3.dat".to_string(), square.clone()),
@@ -1279,12 +1284,12 @@ fn bitmaps_in_animates_own_data_share_one_pixel_budget() {
     const BAD: &str = "bitmaps in Animate's own format AniCraft can't decode";
 
     // Room for one 2 x 2 image (4 pixels) and one 1 x 1. The cut one fails and costs
-    // nothing; the second square and the junk are refused from their headers, never inflated;
+    // nothing; the second square and both junks are refused from their headers, never inflated;
     // the dot after them still fits.
     let (doc, report) = crate::import::import_with_bitmap_budget(&read, 5).unwrap();
     assert_eq!(doc.bitmaps.iter().map(|b| (b.name.as_str(), b.width, b.height)).collect::<Vec<_>>(), [("first.png", 2, 2), ("dot.png", 1, 1)]);
-    assert_eq!(report.names.get(OVER), Some(&vec!["second.png: 2 × 2 px".to_string(), "junk.png: 2 × 2 px".to_string()]));
-    assert_eq!(report.skipped.get(OVER), Some(&2));
+    assert_eq!(report.names.get(OVER), Some(&vec!["second.png: 2 × 2 px".to_string(), "junk.png: 2 × 2 px".to_string(), "palette.png: 2 × 2 px".to_string()]));
+    assert_eq!(report.skipped.get(OVER), Some(&3));
     assert_eq!(report.names.get(BAD), Some(&vec!["cut.png: the data is cut short".to_string()]));
 
     // With the full budget all three good ones come across, and the junk is damaged: so above,
@@ -1292,10 +1297,8 @@ fn bitmaps_in_animates_own_data_share_one_pixel_budget() {
     let (doc, report) = import_with(&read).unwrap();
     assert_eq!(doc.bitmaps.iter().map(|b| b.name.as_str()).collect::<Vec<_>>(), ["first.png", "second.png", "dot.png"]);
     assert_eq!(report.skipped.get(OVER), None);
-    assert_eq!(
-        report.names.get(BAD),
-        Some(&vec!["cut.png: the data is cut short".to_string(), "junk.png: damaged data: the pixel data doesn't inflate".to_string()])
-    );
+    let damaged = |name: &str| format!("{name}: damaged data: the pixel data doesn't inflate");
+    assert_eq!(report.names.get(BAD), Some(&vec!["cut.png: the data is cut short".to_string(), damaged("junk.png"), damaged("palette.png")]));
 }
 
 #[test]

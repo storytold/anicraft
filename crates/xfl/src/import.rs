@@ -1111,7 +1111,7 @@ impl<'a> Builder<'a> {
                     // what is left of the budget before anything is inflated. A header the
                     // decoder refuses anyway (an unseen variant, a bad size) is left to say why.
                     let decodable = |h: &anicraft_flamedia::BitmapHeader| {
-                        h.format == anicraft_flamedia::FORMAT_ARGB32 && h.compressed && h.width > 0 && h.height > 0 && u32::from(h.width.max(h.height)) <= anicraft_flamedia::MAX_EDGE
+                        matches!(h.format, anicraft_flamedia::FORMAT_ARGB32 | anicraft_flamedia::FORMAT_INDEXED8) && h.compressed && h.width > 0 && h.height > 0 && u32::from(h.width.max(h.height)) <= anicraft_flamedia::MAX_EDGE
                     };
                     if let Some(h) = anicraft_flamedia::bitmap_header(&bytes).ok().filter(decodable)
                         && self.bitmap_pixels.saturating_add(u64::from(h.width) * u64::from(h.height)) > self.bitmap_pixel_budget
