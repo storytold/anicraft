@@ -330,6 +330,11 @@ pub fn pick_layers(app: &mut App, params: serde_json::Value) {
 /// (#1025): once per click or drag, when it ends.
 pub fn select_frame_art(app: &mut App) {
     let Some(sel) = app.frame_sel else { return };
+    // Points picked with Subselection go too, or Delete would take them and not the artwork.
+    app.points.clear();
+    app.raw_anchors.clear();
+    app.raw_ends.clear();
+    app.motion_anchors.clear();
     let ids: Vec<u64> = sel.layers(&app.s.timeline().layers).iter().map(|l| l.0).collect();
     if app.run("edit.select_all", json!({"layers": ids})).is_some() && crate::onion::editing(app) {
         // Edit Multiple Frames has a selection of its own.
@@ -3028,6 +3033,33 @@ mod tests {
         select_frame_art(&mut app);
         assert!(app.s.selection.is_empty());
         assert_eq!(app.onion_ui.sel.iter().map(|i| (i.layer, i.frame)).collect::<Vec<_>>(), [(app.s.layer, 0)]);
+    }
+
+    /// #1025: points picked with Subselection are let go when a frame click selects the artwork, so
+    /// Delete takes the artwork and not only those points. For raw shapes and drawing objects.
+    #[test]
+    fn delete_after_a_frame_click_takes_the_artwork_not_points_picked_before() {
+        for object in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+            app.show_panel(crate::dock::Panel::Timeline);
+            app.run("draw.rect", json!({"x": 100, "y": 100, "w": 40, "h": 40, "object": object}));
+            app.run("edit.select_all", json!({}));
+            app.tool = crate::app::Tool::Subselect;
+            settle(&ctx, &mut app);
+            if object {
+                app.points = app.s.selected_elements().iter().map(|(_, e)| (e.id, 0, anicraft_engine::geom::edit::ANCHOR)).collect();
+            } else {
+                app.raw_anchors = vec![anicraft_engine::geom::Vec2::new(100.0, 100.0)];
+            }
+            settle(&ctx, &mut app);
+            assert_eq!(app.points.len() + app.raw_anchors.len(), 1, "a point is picked (object: {object})");
+            let Some((cells, x0, cell_w, scroll)) = ctx.data(|d| d.get_temp::<(egui::Rect, f32, f32, f32)>(egui::Id::unique("tl_geometry"))) else { panic!("the timeline drew") };
+            click(&ctx, &mut app, pos2(x0 + (0.5 - scroll) * cell_w, cells.center().y), Modifiers::NONE);
+            let delete = Event::Key { key: egui::Key::Delete, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            frame(&ctx, &mut app, vec![delete], Modifiers::NONE);
+            assert!(app.s.elements_on(app.s.layer).is_empty(), "all of the artwork is gone (object: {object})");
+        }
     }
 
     /// #529: the header's View Only the Active Layer toggle leaves the active layer's row alone
