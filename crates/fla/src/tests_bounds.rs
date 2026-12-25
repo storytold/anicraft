@@ -290,8 +290,15 @@ fn oracle_fill_path(rec: &ShapeRecord, style: u16) -> Path {
     }
     let mut used = vec![false; segs.len()];
     let mut path = Path::new();
-    for (first, start) in segs.iter().enumerate() {
-        if used[first] || key(start.from) == key(start.to) {
+    // Unused segments leaving a vertex, less those arriving: above 0 after a gap.
+    let leaving = |used: &[bool], v: (i64, i64)| -> i64 {
+        let unused = || segs.iter().zip(used).filter(|(_, u)| !**u).map(|(s, _)| s);
+        unused().filter(|s| key(s.from) == v).count() as i64 - unused().filter(|s| key(s.to) == v).count() as i64
+    };
+    // Starts after a gap first, then everything else, both in order.
+    for (gaps_first, first) in (0..segs.len()).map(|i| (true, i)).chain((0..segs.len()).map(|i| (false, i))) {
+        let start = &segs[first];
+        if used[first] || key(start.from) == key(start.to) || (gaps_first && leaving(&used, key(start.from)) <= 0) {
             continue;
         }
         path.move_to(start.from);
@@ -389,6 +396,35 @@ fn the_indexed_shape_rebuild_matches_the_scanning_one() {
         }
         assert_eq!(shapes_of(&rec), oracle_shapes(&rec), "seed {seed}");
     }
+}
+
+#[test]
+fn a_small_gap_in_an_outline_costs_only_the_gap() {
+    // A 10 px square whose left side stops 1 px short, listed from halfway round: traced from
+    // there it would close straight across the square, twice.
+    let at = [(10.0, 10.0), (0.0, 10.0), (0.0, 1.0), (0.0, 0.0), (10.0, 0.0), (10.0, 10.0)].map(|(x, y)| Vec2::new(x, y));
+    let mut rec = crowded_shape(0, 0);
+    for i in [0, 1, 3, 4] {
+        rec.edges.push(Edge { stroke: 0, fill_left: 0, fill_right: 1, seg: Seg { from: at[i], ctrl: None, to: at[i + 1] } });
+    }
+    let shapes = rec.shapes();
+    assert_eq!(shapes.len(), 1);
+    for (x, y) in [(1.0, 1.5), (9.0, 1.0), (5.0, 5.0), (1.0, 9.0), (9.0, 9.0)] {
+        assert!(shapes[0].path.contains(Vec2::new(x, y), &Affine::IDENTITY, anicraft_geom::FillRule::EvenOdd), "({x}, {y}) is filled");
+    }
+}
+
+#[test]
+fn two_shapes_whose_open_sides_face_each_other_stay_apart() {
+    // Two 10 px squares 2 px apart, each missing the side towards the other.
+    let mut rec = crowded_shape(0, 0);
+    for side in [[(10.0, 10.0), (0.0, 10.0), (0.0, 0.0), (10.0, 0.0)], [(12.0, 0.0), (22.0, 0.0), (22.0, 10.0), (12.0, 10.0)]] {
+        let at = side.map(|(x, y)| Vec2::new(x, y));
+        rec.edges.extend((0..3).map(|i| Edge { stroke: 0, fill_left: 0, fill_right: 1, seg: Seg { from: at[i], ctrl: None, to: at[i + 1] } }));
+    }
+    let shapes = rec.shapes();
+    let filled = |x: f32| shapes.iter().any(|s| s.path.contains(Vec2::new(x, 5.0), &Affine::IDENTITY, anicraft_geom::FillRule::EvenOdd));
+    assert_eq!([5.0, 11.0, 17.0].map(filled), [true, false, true]);
 }
 
 #[test]

@@ -166,58 +166,82 @@ pub(crate) fn collect_fill_segs(edges: &[Edge]) -> (HashMap<u32, Vec<Seg>>, usiz
 /// their start: part of the outline is missing there, and the loop is closed straight across
 /// the gap.
 ///
+/// Where an outline has a gap, more segments leave the vertex after it than arrive there. Those
+/// start first, so a loop goes from one side of the gap to the other and closing it bridges only
+/// the gap; begun anywhere else, it would close straight across the shape.
+///
 /// Each step takes the first unused segment that starts where the last ended. A per-vertex
 /// cursor walks that vertex's list: a segment's used flag only ever goes from false to true,
 /// so the cursor advances past used entries and never moves back.
 pub(crate) fn region_from_segs(segs: &[Seg]) -> (Path, usize) {
-    let mut by_start: HashMap<(i64, i64), (Vec<usize>, usize)> = HashMap::new();
+    let mut by_start: ByStart = HashMap::new();
+    let mut unmatched: HashMap<(i64, i64), i64> = HashMap::new(); // segments leaving less arriving
     for (i, s) in segs.iter().enumerate() {
         // Zero-length segments carry no area and would confuse the chaining.
         if key(s.from) != key(s.to) {
             by_start.entry(key(s.from)).or_default().0.push(i);
+            *unmatched.entry(key(s.from)).or_default() += 1;
+            *unmatched.entry(key(s.to)).or_default() -= 1;
         }
     }
     let mut used = vec![false; segs.len()];
     let mut path = Path::new();
     let mut gaps = 0;
-    for first in 0..segs.len() {
-        if used.get(first).copied().unwrap_or(true) || segs.get(first).is_some_and(|s| key(s.from) == key(s.to)) {
-            continue;
-        }
-        let Some(&start) = segs.get(first) else { continue };
-        path.move_to(start.from);
-        let mut at = first;
-        let mut closed = false;
-        while let Some(s) = segs.get(at).copied() {
-            if let Some(u) = used.get_mut(at) {
-                *u = true;
+    for gaps_first in [true, false] {
+        for (first, start) in segs.iter().enumerate() {
+            if used.get(first).copied().unwrap_or(true) || key(start.from) == key(start.to) {
+                continue;
             }
-            push_seg(&mut path, &s);
-            if key(s.to) == key(start.from) {
-                closed = true;
-                break;
+            if gaps_first && unmatched.get(&key(start.from)).is_none_or(|&n| n <= 0) {
+                continue;
             }
-            let next = by_start.get_mut(&key(s.to)).and_then(|(list, head)| {
-                while list.get(*head).is_some_and(|&j| {
-                    #[cfg(test)]
-                    SUCCESSOR_LOOKS.with(|c| c.set(c.get().saturating_add(1)));
-                    used.get(j).copied().unwrap_or(true)
-                }) {
-                    *head += 1;
+            if !fill_loop(segs, first, &mut by_start, &mut used, &mut path) {
+                gaps += 1;
+                if let Some(n) = unmatched.get_mut(&key(start.from)) {
+                    *n -= 1;
                 }
-                list.get(*head).copied()
-            });
-            match next {
-                Some(j) => at = j,
-                None => break,
             }
         }
-        if !closed {
-            gaps += 1;
-        }
-        path.close();
     }
     (path, gaps)
+}
+
+/// The segments that leave each vertex, and how many of them are known to be used.
+type ByStart = HashMap<(i64, i64), (Vec<usize>, usize)>;
+
+/// One loop of [`region_from_segs`] from segment `first`, added to `path` and closed: whether it
+/// came back to its start by itself.
+fn fill_loop(segs: &[Seg], first: usize, by_start: &mut ByStart, used: &mut [bool], path: &mut Path) -> bool {
+    let Some(start) = segs.get(first) else { return true };
+    path.move_to(start.from);
+    let mut at = first;
+    let mut closed = false;
+    while let Some(s) = segs.get(at) {
+        if let Some(u) = used.get_mut(at) {
+            *u = true;
+        }
+        push_seg(path, s);
+        if key(s.to) == key(start.from) {
+            closed = true;
+            break;
+        }
+        let next = by_start.get_mut(&key(s.to)).and_then(|(list, head)| {
+            while list.get(*head).is_some_and(|&j| {
+                #[cfg(test)]
+                SUCCESSOR_LOOKS.with(|c| c.set(c.get().saturating_add(1)));
+                used.get(j).copied().unwrap_or(true)
+            }) {
+                *head += 1;
+            }
+            list.get(*head).copied()
+        });
+        match next {
+            Some(j) => at = j,
+            None => break,
+        }
+    }
+    path.close();
+    closed
 }
 
 /// [`fill_path`], and how many of its loops don't come back to their start: part of the outline
@@ -336,11 +360,17 @@ mod tests {
         let mut used = vec![false; segs.len()];
         let mut path = Path::new();
         let mut gaps = 0;
-        for first in 0..segs.len() {
-            if used.get(first).copied().unwrap_or(true) || segs.get(first).is_some_and(|s| key(s.from) == key(s.to)) {
+        // Unused segments leaving a vertex, less those arriving: above 0 after a gap.
+        let leaving = |used: &[bool], v: (i64, i64)| -> i64 {
+            let unused = || segs.iter().zip(used).filter(|(_, u)| !**u).map(|(s, _)| s);
+            unused().filter(|s| key(s.from) == v).count() as i64 - unused().filter(|s| key(s.to) == v).count() as i64
+        };
+        // Starts after a gap first, then everything else, both in order.
+        for (gaps_first, first) in (0..segs.len()).map(|i| (true, i)).chain((0..segs.len()).map(|i| (false, i))) {
+            let start = segs[first];
+            if used[first] || key(start.from) == key(start.to) || (gaps_first && leaving(&used, key(start.from)) <= 0) {
                 continue;
             }
-            let Some(&start) = segs.get(first) else { continue };
             path.move_to(start.from);
             let mut at = first;
             let mut closed = false;
@@ -498,5 +528,27 @@ mod tests {
         assert_eq!(loops.len(), n);
         assert!(loops.iter().all(|p| p.closed));
         assert!(looks <= 2 * n, "successor lookup is linear in the hub size ({looks} looks for {n} pairs), not quadratic");
+    }
+
+    #[test]
+    fn a_small_gap_in_an_outline_costs_only_the_gap() {
+        // A 10 px square whose left side stops 1 px short, listed from halfway round: traced from
+        // there it would close straight across the square, twice.
+        let edges = [Edge { fill_left: 0, fill_right: 1, stroke: 0, segs: parse("!200 200|0 200|0 20!0 0|200 0|200 200") }];
+        let (p, gaps) = fill_region(&edges, 1);
+        assert_eq!(gaps, 1, "one gap, bridged once");
+        for (x, y) in [(1.0, 1.5), (9.0, 1.0), (5.0, 5.0), (1.0, 9.0), (9.0, 9.0)] {
+            assert!(p.contains(Vec2::new(x, y), &anicraft_geom::Affine::IDENTITY, anicraft_geom::FillRule::EvenOdd), "({x}, {y}) is filled");
+        }
+    }
+
+    #[test]
+    fn two_shapes_whose_open_sides_face_each_other_stay_apart() {
+        // Two 10 px squares 2 px apart, each missing the side towards the other.
+        let edges = [Edge { fill_left: 0, fill_right: 1, stroke: 0, segs: parse("!200 200|0 200|0 0|200 0!240 0|440 0|440 200|240 200") }];
+        let (p, gaps) = fill_region(&edges, 1);
+        assert_eq!(gaps, 2);
+        let filled = |x: f32| p.contains(Vec2::new(x, 5.0), &anicraft_geom::Affine::IDENTITY, anicraft_geom::FillRule::EvenOdd);
+        assert_eq!([5.0, 11.0, 17.0].map(filled), [true, false, true]);
     }
 }
