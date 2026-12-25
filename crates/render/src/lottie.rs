@@ -37,7 +37,7 @@
 //! circles; and draw-order changes that one fixed layer order can't show.
 
 use crate::lottie_keys::{Eases, Key as Kf, Out, Series, fit};
-use anicraft_doc::{BitmapId, DisplayItem, Document, Paint, Rgba, base64_encode, evaluate};
+use anicraft_doc::{BitmapId, DisplayItem, Document, Paint, Rgba, RunOriginCache, base64_encode, evaluate_with_run_origins};
 use anicraft_geom::{Affine, FillRule, Path, PathCmd, Vec2};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -580,9 +580,10 @@ pub fn to_lottie_keyed(doc: &Document, name: &str, from: u32, to: u32, backgroun
     let mut open: HashMap<Key, usize> = HashMap::new();
     let mut edges: HashSet<(usize, usize)> = HashSet::new();
     let to = to.max(from);
+    let run_origins = RunOriginCache::new(doc);
     for f in from..=to {
         let t = f - from;
-        let full = evaluate(doc, f);
+        let full = evaluate_with_run_origins(doc, f, &run_origins);
         // Variable-width strokes become filled outlines, as the renderer draws them.
         let dl = crate::stroke::outline_variable_strokes(&full);
         // Mask artwork per clip, in stage space.
@@ -1387,6 +1388,7 @@ fn bake(s: &mut Sample) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anicraft_doc::evaluate;
     use anicraft_doc::sample;
 
     fn parse(e: &LottieExport) -> Value {

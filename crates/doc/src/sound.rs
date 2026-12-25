@@ -8,7 +8,7 @@
 //! come from it. [`trigger`] does the same for the interactive player (Test Movie), one frame
 //! at a time.
 
-use crate::{Document, ElementKind, Keyframe, Layer, LayerKind, LoopMode, MAX_SYMBOL_DEPTH, SymbolId, SymbolKind, Timeline, instance_start};
+use crate::{Document, ElementKind, Keyframe, Layer, LayerKind, LoopMode, MAX_SYMBOL_DEPTH, RunOrigins, SymbolId, SymbolKind, Timeline};
 use anicraft_audio::{AudioError, EnvPoint, Envelope, Format, Pcm, Peaks, Voice, VoiceKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -554,6 +554,7 @@ impl<'a> Layout<'a> {
         let hi = if st.advancing { st.l0.saturating_add(st.n) } else { st.l0.saturating_add(1) };
         for layer in tl.layers.iter().filter(|l| !matches!(l.kind, LayerKind::Guide | LayerKind::Folder | LayerKind::Camera)) {
             let gain = st.gain * layer.sound_gain();
+            let run_origins = std::cell::RefCell::new(RunOrigins::new());
             let first = layer.keyframes.partition_point(|k| u64::from(k.end()) <= st.l0);
             for k in layer.keyframes.iter().skip(first).take_while(|k| u64::from(k.start) < hi) {
                 if let Some(fs) = &k.sound {
@@ -562,7 +563,7 @@ impl<'a> Layout<'a> {
                 // (A symbol inside a group plays as if it were on the group's layer, ADR 0073.)
                 for el in crate::expand_groups(&k.elements).iter() {
                     if matches!(&el.kind, ElementKind::Symbol { symbol, .. } if self.sounding.contains(symbol)) {
-                        self.instance(layer, k, el, st, gain, depth);
+                        self.instance(layer, &run_origins, k, el, st, gain, depth);
                     }
                 }
             }
@@ -596,7 +597,16 @@ impl<'a> Layout<'a> {
     /// graphic keeps step with this timeline (loop mode and first frame apply); a movie clip
     /// plays its own on a loop from when the instance appeared, as the stage shows it.
     #[allow(clippy::too_many_arguments)]
-    fn instance(&mut self, layer: &Layer, k: &Keyframe, el: &crate::Element, st: Stretch, gain: f32, depth: usize) {
+    fn instance(
+        &mut self,
+        layer: &Layer,
+        run_origins: &std::cell::RefCell<RunOrigins>,
+        k: &Keyframe,
+        el: &crate::Element,
+        st: Stretch,
+        gain: f32,
+        depth: usize,
+    ) {
         let ElementKind::Symbol { symbol, loop_mode, first_frame, .. } = &el.kind else { return };
         let Some(sym) = self.doc.symbol(*symbol) else { return };
         let tl = &sym.timeline;
@@ -609,7 +619,9 @@ impl<'a> Layout<'a> {
             let p = st.l0;
             let lf = match sym.kind {
                 SymbolKind::Graphic => u64::from(loop_mode.local_frame(frame32(p.saturating_sub(start)), *first_frame, frame32(len))),
-                SymbolKind::MovieClip => p.saturating_sub(u64::from(instance_start(layer, frame32(p), el.id, *symbol))) % len,
+                SymbolKind::MovieClip => {
+                    p.saturating_sub(u64::from(run_origins.borrow_mut().instance_start_at(layer, frame32(p), el.id, *symbol))) % len
+                }
                 SymbolKind::Button => return,
             };
             self.timeline(tl, child(lf, st.n, false, st.enters, st.g0), depth + 1);
@@ -641,7 +653,7 @@ impl<'a> Layout<'a> {
                 // Carried on across keyframes that hold the same instance: it plays on from where
                 // it appeared, and each frame it reaches is entered (unless this stretch joins
                 // mid-way).
-                let s0 = u64::from(instance_start(layer, frame32(pa), el.id, *symbol)).min(pa);
+                let s0 = u64::from(run_origins.borrow_mut().instance_start_at(layer, frame32(pa), el.id, *symbol)).min(pa);
                 let enters = enters || pa == s0;
                 self.looped(tl, g, (pa - s0) % len, n, len, enters, gain, depth);
             }
