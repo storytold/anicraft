@@ -733,8 +733,9 @@ fn interpolate(a: &Element, b: &Element, pr: Progress, morph: bool, hints: &[(an
         }
         // An instance tweens its filters: pairwise when both keyframes have the same kinds in
         // the same order, else as Animate pairs them, a filter without a partner fading in or
-        // out (ADR 0099).
-        (ElementKind::Symbol { symbol: s1, filters: fa, .. }, ElementKind::Symbol { symbol: s2, filters: fb, .. }) if s1 == s2 => {
+        // out (ADR 0099). The next keyframe may show another symbol (a walk that ends standing):
+        // the first one's goes all the way, and the other takes over on its keyframe.
+        (ElementKind::Symbol { filters: fa, .. }, ElementKind::Symbol { filters: fb, .. }) => {
             let mut k = a.kind.clone();
             if let (ElementKind::Symbol { filters, .. }, Some(lerped)) = (&mut k, crate::filter::lerp_filters(fa, fb, pr.filters)) {
                 *filters = lerped;
@@ -781,10 +782,18 @@ fn interpolate(a: &Element, b: &Element, pr: Progress, morph: bool, hints: &[(an
     // point travels from where the first keyframe has it to where the next does, and the
     // instance is placed round it. (A keyframe without one takes the other's.) Without a
     // point this is the registration point, as above.
-    let pivot = match (a.pivot().or(b.pivot()), b.pivot().or(a.pivot())) {
-        (Some(pa), Some(pb)) => {
+    // Two symbols each have their own space: a point of one says nothing about the other, so
+    // the registration point stands in, and the point stays put on the symbol that is drawn.
+    let swapped = matches!((&a.kind, &b.kind), (ElementKind::Symbol { symbol: x, .. }, ElementKind::Symbol { symbol: y, .. }) if x != y);
+    let ends = match (a.pivot(), b.pivot()) {
+        (None, None) => None,
+        (pa, pb) if swapped => Some((pa.unwrap_or_default(), pb.unwrap_or_default())),
+        (pa, pb) => pa.or(pb).zip(pb.or(pa)),
+    };
+    let pivot = match ends {
+        Some((pa, pb)) => {
             let (qa, qb) = (a.transform.apply(pa), b.transform.apply(pb));
-            let (q, p) = (qa + (qb - qa) * pr.position, pa + (pb - pa) * pr.position);
+            let (q, p) = (qa + (qb - qa) * pr.position, if swapped { pa } else { pa + (pb - pa) * pr.position });
             let about = Affine { m: [transform.m[0], transform.m[1], transform.m[2], transform.m[3], 0.0, 0.0] };
             let o = about.apply(p);
             let placed = Affine::translate(q.x - o.x, q.y - o.y).mul(&about);
@@ -793,13 +802,16 @@ fn interpolate(a: &Element, b: &Element, pr: Progress, morph: bool, hints: &[(an
             }
             Some(p)
         }
-        _ => None,
+        None => None,
     };
     if let Some((g, orient)) = guide {
         transform = follow(g, orient, &a.transform, &b.transform, pr.position, transform);
     }
     let mut el = Element { id: a.id, name: a.name.clone(), transform, color: a.color.lerp(&b.color, pr.color), kind };
-    if pivot.is_some() {
+    if swapped {
+        // The registration point only stood in: the drawn symbol keeps what it has, or none.
+        el.set_pivot(a.pivot());
+    } else if pivot.is_some() {
         el.set_pivot(pivot);
     }
     Some(el)
