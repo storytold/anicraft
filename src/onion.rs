@@ -532,6 +532,10 @@ pub fn context_menu(app: &mut App, ui: &mut egui::Ui) {
     for id in ["edit.undo", "edit.redo"] {
         crate::menus::cmd_item(app, ui, id);
     }
+    if !selected {
+        ui.separator();
+        crate::menus::cmd_item(app, ui, "doc.set_stage");
+    }
 }
 
 /// A press on the stage with Edit Multiple Frames on: on artwork, select it (unless it is) and

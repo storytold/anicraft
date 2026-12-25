@@ -1199,6 +1199,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             for id in ["edit.undo", "edit.redo"] {
                 crate::menus::cmd_item(app, ui, id);
             }
+            ui.separator();
+            // Modify › Document Settings, as Animate's "Document..." here (#1023).
+            crate::menus::cmd_item(app, ui, "doc.set_stage");
         } else {
             for id in ["edit.cut", "edit.copy", "edit.paste", "edit.duplicate", "edit.delete"] {
                 crate::menus::cmd_item(app, ui, id);
@@ -6564,6 +6567,50 @@ mod pointer_tests {
                 assert_eq!(app.s.selection.len(), 1);
             }
         }
+    }
+
+    /// #1023: the menu of an empty spot offers Document Settings; artwork keeps its own menu.
+    #[test]
+    fn right_clicking_the_empty_stage_offers_document_settings() {
+        let (mut app, ctx, at) = scene();
+        ctx.enable_accesskit();
+        let mut t = 1.0;
+        let mut frame = |app: &mut App, events: Vec<Event>| {
+            t += 0.1;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), time: Some(t), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let secondary = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        // The middle of the menu item whose name starts with `name`.
+        let find = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], name: &str| {
+            let item = nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with(name)));
+            item.and_then(|(_, n)| n.bounds()).map(|b| pos2((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5))
+        };
+
+        // On the rectangle's fill: the selection's menu, without it.
+        let p = at(200.0, 160.0);
+        frame(&mut app, vec![Event::PointerMoved(p)]);
+        frame(&mut app, vec![secondary(p, true)]);
+        frame(&mut app, vec![secondary(p, false)]);
+        let nodes = frame(&mut app, Vec::new());
+        assert!(find(&nodes, "Cut").is_some(), "the artwork's menu is open");
+        assert!(find(&nodes, "Document Settings").is_none());
+        frame(&mut app, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        frame(&mut app, Vec::new());
+
+        let p = at(450.0, 350.0);
+        frame(&mut app, vec![Event::PointerMoved(p)]);
+        frame(&mut app, vec![secondary(p, true)]);
+        frame(&mut app, vec![secondary(p, false)]);
+        let nodes = frame(&mut app, Vec::new());
+        let item = find(&nodes, "Document Settings").expect("the empty stage's menu has Document Settings");
+        assert!(app.doc_settings.is_none());
+        frame(&mut app, vec![Event::PointerMoved(item)]);
+        frame(&mut app, vec![button(item, true)]);
+        frame(&mut app, vec![button(item, false)]);
+        assert!(app.doc_settings.is_some(), "choosing it opens the dialog");
     }
 
     /// #343 (P-017): the first click that takes one piece of raw artwork with others joined to it
