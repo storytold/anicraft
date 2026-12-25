@@ -651,6 +651,67 @@ fn bitmaps_and_sounds_are_embedded_once() {
 }
 
 #[test]
+fn adpcm_wav_is_reencoded_to_pcm_for_html_export() {
+    // Minimal 2-block mono 4-bit IMA ADPCM WAV (format tag 0x0011, 242 samples at 8 kHz).
+    const BLOCK_ALIGN: usize = 64;
+    const SAMPLES_PER_BLOCK: usize = (BLOCK_ALIGN - 4) * 2 + 1;
+    let mut data = Vec::with_capacity(2 * BLOCK_ALIGN);
+    for init in [6000i16, -6000i16] {
+        data.extend_from_slice(&init.to_le_bytes());
+        data.push(16); // step index
+        data.push(0);
+        data.extend(std::iter::repeat_n(0x91u8, BLOCK_ALIGN - 4));
+    }
+    let total = (2 * SAMPLES_PER_BLOCK) as u32;
+    let avg = 8000u32 * BLOCK_ALIGN as u32 / SAMPLES_PER_BLOCK as u32;
+    let riff_size = (4 + (8 + 20) + (8 + 4) + (8 + data.len())) as u32;
+    let mut adpcm = Vec::with_capacity(riff_size as usize + 8);
+    adpcm.extend_from_slice(b"RIFF");
+    adpcm.extend_from_slice(&riff_size.to_le_bytes());
+    adpcm.extend_from_slice(b"WAVE");
+    adpcm.extend_from_slice(b"fmt ");
+    adpcm.extend_from_slice(&20u32.to_le_bytes());
+    adpcm.extend_from_slice(&0x0011u16.to_le_bytes());
+    adpcm.extend_from_slice(&1u16.to_le_bytes());
+    adpcm.extend_from_slice(&8000u32.to_le_bytes());
+    adpcm.extend_from_slice(&avg.to_le_bytes());
+    adpcm.extend_from_slice(&(BLOCK_ALIGN as u16).to_le_bytes());
+    adpcm.extend_from_slice(&4u16.to_le_bytes());
+    adpcm.extend_from_slice(&2u16.to_le_bytes());
+    adpcm.extend_from_slice(&(SAMPLES_PER_BLOCK as u16).to_le_bytes());
+    adpcm.extend_from_slice(b"fact");
+    adpcm.extend_from_slice(&4u32.to_le_bytes());
+    adpcm.extend_from_slice(&total.to_le_bytes());
+    adpcm.extend_from_slice(b"data");
+    adpcm.extend_from_slice(&(data.len() as u32).to_le_bytes());
+    adpcm.extend_from_slice(&data);
+    assert!(!anicraft_doc::audio::wav::is_plain_pcm(&adpcm));
+
+    let plain = anicraft_doc::audio::wav::encode(8000, 1, &[0.25; 40], anicraft_doc::audio::wav::Bits::Int16);
+    assert!(anicraft_doc::audio::wav::is_plain_pcm(&plain));
+
+    let mut doc = Document::default();
+    doc.sounds.push(Arc::new(anicraft_doc::Sound::from_data(anicraft_doc::SoundId(60), "adpcm.wav", adpcm).unwrap()));
+    doc.sounds.push(Arc::new(anicraft_doc::Sound::from_data(anicraft_doc::SoundId(61), "plain.wav", plain.clone()).unwrap()));
+    let mut k0 = Keyframe::new(0, 1);
+    k0.sound = Some(anicraft_doc::FrameSound::new(anicraft_doc::SoundId(60)));
+    let mut k1 = Keyframe::new(1, 1);
+    k1.sound = Some(anicraft_doc::FrameSound::new(anicraft_doc::SoundId(61)));
+    Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframes = vec![Arc::new(k0), Arc::new(k1)];
+
+    let m = movie(&doc, &HtmlOptions::default());
+    assert_eq!(m.json["sounds"][0]["mime"], "audio/wav");
+    let embedded_adpcm = anicraft_doc::base64_decode(m.json["sounds"][0]["data"].as_str().unwrap()).unwrap();
+    assert!(anicraft_doc::audio::wav::is_plain_pcm(&embedded_adpcm), "non-PCM WAV must be re-encoded to plain PCM for browsers");
+    let decoded = anicraft_doc::audio::decode(&embedded_adpcm).unwrap();
+    assert_eq!((decoded.rate, decoded.channels, decoded.frames()), (8000, 1, 242));
+    assert!(decoded.samples.iter().any(|s| s.abs() > 0.1));
+
+    let embedded_plain = anicraft_doc::base64_decode(m.json["sounds"][1]["data"].as_str().unwrap()).unwrap();
+    assert_eq!(embedded_plain, plain, "plain PCM WAV passes through unchanged");
+}
+
+#[test]
 fn sounds_carry_their_envelopes_and_volumes_and_start_in_graphics_and_clips_as_in_the_player() {
     use anicraft_doc::{FrameSound, Keyframe, Layer, LayerId, SoundEffect, SoundId, SoundSync, Symbol, SymbolId, SymbolKind, Timeline};
     let mut doc = Document::default();
