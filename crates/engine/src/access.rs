@@ -337,6 +337,7 @@ pub const PATH_PARAMS: &[(&str, &[(&str, Access)])] = &[
     ("file.import", &[("path", Read)]),
     ("file.import_to_library", &[("path", Read)]),
     ("file.import_video", &[("path", Read), ("ffmpeg", Read)]),
+    ("file.import_image_sequence", &[("path", Read), ("paths", Read)]),
     ("file.video_info", &[("path", Read), ("ffmpeg", Read)]),
     ("layer.set_video", &[("path", Read), ("ffmpeg", Read)]),
     ("file.drop", &[("path", Read), ("paths", Read)]),

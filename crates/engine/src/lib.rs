@@ -91,6 +91,7 @@ pub mod publish;
 pub mod vfs;
 pub mod video;
 mod cmds_video;
+pub mod cmds_sequence;
 
 use anicraft_doc::{DisplayList, Document, Element, ElementId, ElementKind, Keyframe, Layer, LayerId, LayerKind, evaluate_scene};
 #[cfg(test)]
@@ -223,6 +224,7 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_symbol_layers::specs());
     v.extend(cmds_audio_keys::specs());
     v.extend(cmds_video::specs());
+    v.extend(cmds_sequence::specs());
     v.extend(cmds_actions::specs());
     v.extend(cmds_script::specs());
     v.extend(cmds_macro::specs());
@@ -265,7 +267,7 @@ pub use cmds_layer::LAYER_COLORS;
 /// The command namespaces that change a timeline's layers and frames, refused while a group is
 /// open for editing (ADR 0073): a group is one layer and one frame. A name ending in `.` is a
 /// namespace, any other one command.
-const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "modify.distribute_to_keyframes", "modify.break_apart_to_layers", "modify.layers_to_symbol", "sound.place", "sound.split", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear"];
+const GROUP_REFUSES: &[&str] = &["timeline.", "layer.", "camera.", "bone.", "motion.", "tween.", "frames.", "modify.distribute_to_keyframes", "modify.break_apart_to_layers", "modify.layers_to_symbol", "sound.place", "sound.split", "sound.to_keyframes", "sound.lip_sync", "script.set", "script.clear", "file.import_video", "file.import_image_sequence"];
 
 /// Last addressable frame (0-based); about 70 minutes at 24 fps.
 pub const MAX_FRAME: u32 = anicraft_doc::MAX_FRAME;
@@ -505,6 +507,8 @@ pub struct Session {
     /// An import the editor prepared on another thread (ADR 0116): `file.import_video` asked
     /// for the same thing takes it instead of decoding again. Never in the document.
     pub staged_video: Option<video::Prepared>,
+    /// An image sequence the editor read on another thread, for `file.import_image_sequence`.
+    pub staged_sequence: Option<cmds_sequence::Prepared>,
     /// A Brush stroke's outline the editor traced on another thread (ADR 0129): `draw.brush`
     /// asked for the same stroke takes it instead of tracing again. Never in the document.
     pub staged_stroke: Option<cmds_brush::PreparedStroke>,
@@ -652,6 +656,7 @@ impl Session {
             picture_cache: RefCell::new(None),
             job: None,
             staged_video: None,
+            staged_sequence: None,
             staged_stroke: None,
             published: std::collections::BTreeSet::new(),
             recent: cmds_recent::RecentFiles::default(),
@@ -1555,6 +1560,8 @@ mod frame_ops_tests;
 mod tests_audio_keys;
 #[cfg(test)]
 mod video_tests;
+#[cfg(test)]
+mod sequence_tests;
 #[cfg(test)]
 mod hint_tests;
 #[cfg(test)]

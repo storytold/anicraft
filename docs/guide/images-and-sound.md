@@ -164,6 +164,29 @@ In the Library, select a sound to see its waveform with a play button. Drag it o
 put it on the active layer's keyframe, or use **Place on Timeline**. Deleting a sound that
 keyframes use asks first, and you can undo it.
 
+## Importing an image sequence
+
+A numbered run of pictures (`walk0001.png`, `walk0002.png`, …), such as an animation rendered
+in a 3D program, can come in as frames to draw over.
+
+1. Move the playhead to the frame where the sequence should start.
+2. Choose **File › Import › Import Image Sequence…** and pick any one picture of the run.
+
+The pictures in the same folder with the same name and extension come with it, in number order
+(2 before 10, with or without leading zeros). Each gets its own keyframe on a new layer named
+after the sequence, at its own size in the middle of the stage, and they are kept in a Library
+folder. If numbers are missing, the pictures that are there are imported one after another and
+AniCraft says how many are missing. PNG, JPEG, BMP, WebP and GIF pictures work (first frame only
+for animated files).
+
+One import takes at most 2000 pictures, 1 GB of decoded pictures and the room left on the
+timeline; the rest is left out, and AniCraft says so. **Cancel** in the progress window leaves
+the document as it was, and the whole import is one undo step.
+
+A script or an agent can use `file.import_image_sequence` with `step` (one picture every few
+frames) or `paths` (the pictures themselves). A web browser hands over only the picked file, so
+use the desktop app for this.
+
 ## Importing video
 
 Use video as reference: trace over film (rotoscoping), or keep footage under your drawing to

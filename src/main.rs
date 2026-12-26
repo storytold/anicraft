@@ -121,6 +121,7 @@ mod startup;
 mod templates;
 mod test_movie;
 mod video_import;
+mod sequence_import;
 mod theme;
 mod theme_file;
 mod timeline;
@@ -839,6 +840,8 @@ mod retime_ui_tests;
 mod layer_ui_tests;
 #[cfg(test)]
 mod video_import_tests;
+#[cfg(test)]
+mod sequence_import_tests;
 #[cfg(test)]
 mod parenting_ui_tests;
 #[cfg(test)]

@@ -328,6 +328,16 @@ pub fn list(dir: &Path, limit: usize) -> Vec<PathBuf> {
     }
 }
 
+/// [`list`], failing where the folder or one of its entries can't be read, for a caller to
+/// which a partial listing would pass for the whole one.
+pub fn list_all(dir: &Path, limit: usize) -> io::Result<Vec<PathBuf>> {
+    check(dir, Access::Read)?;
+    match mem(|m| m.list(dir, limit)) {
+        Some(l) => Ok(l),
+        None => std::fs::read_dir(dir)?.take(limit).map(|e| e.map(|e| e.path())).collect(),
+    }
+}
+
 /// A file being written in pieces: buffered to the disk, or collected and stored on
 /// [`Writer::finish`] in memory. Dropped unfinished, nothing reaches memory.
 pub enum Writer {

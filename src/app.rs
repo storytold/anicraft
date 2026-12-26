@@ -683,6 +683,8 @@ pub struct App {
     pub publish: crate::publish_panel::PublishState,
     /// File › Import › Import Video while its window is open (ADR 0116).
     pub video_import: Option<crate::video_import::VideoImport>,
+    /// An image sequence being read, with its progress window (P-037).
+    pub sequence_import: Option<crate::sequence_import::SequenceImport>,
     /// The reference videos' pictures for the stage: decoded on demand, within a memory budget.
     pub video: anicraft_engine::video::Cache,
     /// Why a reference video can't be shown, as last said in the status bar (said once).
@@ -1052,6 +1054,7 @@ impl App {
             find: Default::default(),
             publish: Default::default(),
             video_import: None,
+            sequence_import: None,
             video: Default::default(),
             video_failed: None,
             explorer: Default::default(),
@@ -3845,7 +3848,7 @@ impl App {
     }
 
     pub(crate) fn document_modal_open(&self) -> bool {
-        self.prompt.is_some() || self.convert.is_some() || self.new_symbol.is_some() || self.shape_dialog.is_some() || self.trace.is_some() || self.doc_settings.is_some() || self.audio_keys.is_some() || self.confirm.is_some() || self.tabs.asking() || self.plugin_dialog.is_some() || self.templates.save.is_some() || self.video_import.is_some()
+        self.prompt.is_some() || self.convert.is_some() || self.new_symbol.is_some() || self.shape_dialog.is_some() || self.trace.is_some() || self.doc_settings.is_some() || self.audio_keys.is_some() || self.confirm.is_some() || self.tabs.asking() || self.plugin_dialog.is_some() || self.templates.save.is_some() || self.video_import.is_some() || self.sequence_import.is_some()
     }
 
     /// The single entry point for user-initiated commands: asks first when the engine says the
@@ -3911,6 +3914,12 @@ impl App {
                 crate::video_import::open(self, PathBuf::from(path));
                 return None;
             }
+        }
+        if id == "file.import_image_sequence" && self.s.staged_sequence.is_none() && !platform::WEB && params.as_object().is_some_and(|o| o.len() == 1 && o.contains_key("path")) {
+            // From the menu, with only the file chosen: the pictures are read on another
+            // thread, with progress and Cancel.
+            crate::sequence_import::start(self, params);
+            return None;
         }
         let selected = self.s.selection.len();
         // A browser's autosaved copy opens as a file (ADR 0036): it is a restore all the same.
@@ -4046,6 +4055,23 @@ impl App {
                 if let Some(note) = v["note"].as_str() {
                     said.push(' ');
                     said.push_str(&crate::i18n::t_dyn(note));
+                }
+                self.status_ok(said);
+            }
+            "file.import_image_sequence" => {
+                // From the start screen's menus: the document with the new layer is what to see.
+                self.start = None;
+                let n = v["frames"].as_u64().unwrap_or(0);
+                let from = v["from"].as_u64().unwrap_or(0) + 1;
+                let mut said = trn!("{n} picture is on a new layer from frame {from}. {undo} to undo.", "{n} pictures are on a new layer from frame {from}. {undo} to undo.", n, from = from, undo = self.undo_key());
+                let missing = v["missing"].as_u64().unwrap_or(0);
+                if missing > 0 {
+                    said.push(' ');
+                    said.push_str(&trn!("{n} number is missing from the sequence.", "{n} numbers are missing from the sequence.", missing));
+                }
+                if v["truncated"] == true {
+                    said.push(' ');
+                    said.push_str(tr!("The sequence was longer than one import takes: the rest was left out."));
                 }
                 self.status_ok(said);
             }
@@ -4450,6 +4476,7 @@ impl App {
             // A video, read by the ffmpeg on this computer (ADR 0116); or another file for the
             // active layer's reference video.
             "file.import_video" => Some((tr_noop!("Import video (frames in the document, or a reference layer for tracing)"), "path", "video.mp4".to_string())),
+            "file.import_image_sequence" => Some((tr_noop!("Import image sequence (pick any one picture of the numbered run)"), "path", "frame0001.png".to_string())),
             "layer.set_video" => Some((tr_noop!("Relink the reference video (choose the video file)"), "path", "video.mp4".to_string())),
             "plugin.install" => Some((tr_noop!("Install plug-in (.wasm file)"), "path", "plugin.wasm".to_string())),
             // Saved commands (ADR 0097): run a file, or copy one into your commands.
@@ -5626,6 +5653,7 @@ impl App {
         crate::brush_panel::show(self, &ctx);
         crate::publish_panel::show(self, &ctx);
         crate::video_import::window(self, &ctx);
+        crate::sequence_import::window(self, &ctx);
         crate::test_movie::show(self, &ctx);
         crate::envelope::show(self, &ctx);
         crate::ease_editor::show(self, &ctx);

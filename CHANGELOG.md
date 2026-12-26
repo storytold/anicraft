@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* **Import Image Sequence** (#999, backlog P-037). **File › Import › Import Image Sequence…**
+  (`file.import_image_sequence`) takes any one picture of a numbered run, such as a PNG
+  sequence rendered elsewhere, and brings the whole run in as keyframes on a new layer from the
+  playhead, in number order. Gaps in the numbering are counted and reported. One import takes at
+  most 2000 pictures, 1 GB of decoded pictures and the room left on the timeline, and says what
+  it left out.
 * **Create Classic Tween, Create Shape Tween and Remove Tween act on every selected layer** (#985).
   Selecting frames across layers and choosing **Insert › Create Classic Tween**,
   **Insert › Create Shape Tween** or **Insert › Remove Tween** (or from the timeline's menus)
