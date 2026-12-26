@@ -444,6 +444,26 @@ fn partial_merge_keeps_the_whole_stroke_through_a_later_merge() {
 }
 
 #[test]
+fn paint_fills_preserves_the_circle_outline_across_a_drawing_object() {
+    let mut s = blank();
+    s.doc.stage.width = 144;
+    s.doc.stage.height = 80;
+    run(&mut s, "draw.ellipse", json!({"x": 20, "y": 16, "w": 48, "h": 48, "fill": "#ff80c0", "stroke": "#000000", "stroke_width": 8}));
+    run(&mut s, "draw.rect", json!({"x": 88, "y": 16, "w": 32, "h": 48, "fill": "#0000ff", "stroke": null, "object": true}));
+    let before = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap();
+    run(&mut s, "draw.brush", json!({"points": [[6, 40], [138, 40]], "color": "#00ff00", "size": 16, "mode": "fills", "object": false}));
+    let after = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap();
+    for x in [20, 68] {
+        assert_eq!(before.pixel(x, 40), Some([0.0, 0.0, 0.0, 1.0]));
+        assert_eq!(after.pixel(x, 40), before.pixel(x, 40), "outline at x={x}");
+    }
+    for x in [10, 44, 78, 130] {
+        assert_eq!(after.pixel(x, 40), Some([0.0, 1.0, 0.0, 1.0]));
+    }
+    assert_eq!(after.pixel(104, 40), before.pixel(104, 40));
+}
+
+#[test]
 fn partial_merge_respects_the_paint_mode_at_the_crossing() {
     for mode in ["normal", "fills", "behind"] {
         let mut s = partial_merge_drawing();
