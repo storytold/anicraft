@@ -536,7 +536,15 @@ fn floating_and_settling_a_whole_fill_stays_under_objects() {
             run(&mut s, "edit.deselect", json!({}));
             assert_eq!(pixel(&s, 20), covered, "settled over {cover}");
             assert_eq!(pixel(&s, 34), magenta, "the fill moved");
-            assert_eq!(shapes(&s).iter().filter(|sh| sh.merge).count(), if dx == 4 { 2 } else { 1 });
+            let stack: Vec<_> = s.visible_elements().iter().map(|e| crate::merge::mergeable(e).is_some()).collect();
+            if x == 28 {
+                // The lower fill moved. Its stationary neighbour still occupies
+                // the slot above the cover, even where the two fills now touch.
+                assert_eq!(stack, [true, false, true]);
+            } else {
+                // The upper fill moved below the cover and joined the lower one.
+                assert_eq!(stack, [true, false]);
+            }
         }
     }
 }
@@ -588,6 +596,54 @@ fn dragging_a_raw_endpoint_stays_under_objects() {
             }
         }
     }
+}
+
+#[test]
+fn legacy_stacking_covered_point_move_keeps_the_surviving_fill_above_the_object() {
+    let mut s = blank();
+    s.doc.stage.width = 80;
+    s.doc.stage.height = 40;
+    // Construct a legacy stack with overlapping raw fills, as loaded from a document.
+    for (x, w, fill) in [(4, 68, "#00ff00"), (20, 12, "#ff0000"), (12, 48, "#0000ff")] {
+        run(&mut s, "draw.rect", json!({"x": x, "y": x / 2, "w": w, "h": w / 2, "fill": fill, "stroke": null, "object": true}));
+    }
+    for e in &mut s.editable_keyframe().unwrap().elements[1..] {
+        if let ElementKind::Shape(sh) = &mut std::sync::Arc::make_mut(e).kind {
+            sh.merge = true;
+        }
+    }
+    let upper = s.visible_elements().last().unwrap().id;
+    run(&mut s, "element.select", json!({"ids": [upper.0]}));
+    let before = s.doc.clone();
+    let image = anicraft_render::render_frame(&before, 0, 1.0).unwrap();
+    run(&mut s, "raw.move_point", json!({"x": 20, "y": 10, "to_x": 22, "to_y": 12}));
+    assert_eq!(shapes(&s).iter().filter(|sh| sh.merge).count(), 1);
+    let after = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap();
+    assert_eq!(after.pixel(48, 18), image.pixel(48, 18), "the stationary upper fill stays visible");
+    let survivor = s.visible_elements().last().unwrap().id;
+    assert_ne!(survivor, upper);
+    assert_eq!(s.selection.id_list(), vec![survivor.0]);
+    s.undo().unwrap();
+    assert!(s.doc == before);
+}
+
+#[test]
+fn legacy_stacking_brush_at_exposed_end_keeps_stationary_stroke_above_the_object() {
+    let mut s = blank();
+    s.doc.stage.width = 80;
+    s.doc.stage.height = 40;
+    run(&mut s, "draw.line", json!({"x0": 8, "y0": 10, "x1": 56, "y1": 10, "stroke": "#ff00ff", "stroke_width": 4}));
+    run(&mut s, "draw.rect", json!({"x": 4, "y": 2, "w": 32, "h": 32, "fill": "#00ff00", "stroke": null, "object": true}));
+    s.editable_keyframe().unwrap().elements.swap(0, 1);
+    let before = s.doc.clone();
+    let image = anicraft_render::render_frame(&before, 0, 1.0).unwrap();
+    run(&mut s, "draw.brush", json!({"points": [[24, 26], [56, 10]], "color": "#0000ff", "size": 4, "as_stroke": true}));
+    let after = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap();
+    assert_eq!(after.pixel(20, 10), image.pixel(20, 10), "the stationary stroke stays visible");
+    assert_eq!(after.pixel(28, 24), image.pixel(28, 24), "incoming paint stays below the object");
+    assert_ne!(after.pixel(44, 16), image.pixel(44, 16), "incoming paint is visible outside the object");
+    s.undo().unwrap();
+    assert!(s.doc == before);
 }
 
 #[test]

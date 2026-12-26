@@ -130,7 +130,7 @@ pub(crate) fn merge_in_order_with_status(s: &mut Session, new: Vec<Element>, ord
         Order::Behind => new.iter().map(|e| Part::Shape(e, true)).chain(old.iter().map(|e| Part::Shape(e, false))).collect(),
         Order::UnderLines => old.iter().filter(|e| !is_line(e)).map(|e| Part::Shape(e, false)).chain(new.iter().map(|e| Part::Shape(e, true))).chain(old.iter().filter(|e| is_line(e)).map(|e| Part::Shape(e, false))).collect(),
     };
-    let Some(rm) = remerge_for_replace(s, &existing, &touching, &all, None, order == Order::Behind) else {
+    let Some(rm) = remerge_for_replace(s, &existing, &touching, &all, None, Some(order)) else {
         // Too much to merge at once: keep the new shapes whole, as objects.
         kept.extend(new.iter().map(|e| e.id));
         let objects = new
@@ -191,9 +191,10 @@ pub(crate) fn remerge_for_replace(
     taken: &[usize],
     parts: &[Part],
     cutter: Option<&Path>,
-    behind: bool,
+    order: Option<Order>,
 ) -> Option<Remerged> {
-    if taken.windows(2).all(|w| w[0] + 1 == w[1]) {
+    let ceiling = order.map_or(existing.len(), |_| raw_top(existing));
+    if taken.last().is_none_or(|i| *i < ceiling) && taken.windows(2).all(|w| w[0] + 1 == w[1]) {
         return remerge_with(s, parts, cutter);
     }
     let mut runs = HashMap::new();
@@ -206,26 +207,37 @@ pub(crate) fn remerge_for_replace(
     }
     // New fills go below surviving lines. New strokes go above participating
     // fills unless painting behind, matching replacement placement.
+    // A destination above the first object belongs only to stationary sources.
+    // Give incoming paint a separate run there, even when its style matches.
+    let ceiling_run = last + 1;
+    let incoming_fill = if taken[0] < ceiling { 0 } else { ceiling_run };
+    let incoming_stroke = if order == Some(Order::Behind) { incoming_fill }
+        else if taken[taken.len() - 1] < ceiling { last } else { ceiling_run };
     remerge_doc(&mut s.doc, parts, cutter, |id, stroke| {
-        runs.get(&id).copied().unwrap_or(if stroke && !behind { last } else { 0 })
+        runs.get(&id).copied().unwrap_or(if stroke { incoming_stroke } else { incoming_fill })
     })
 }
 
 /// On mouse-up the preview may have put previously separated sources next
 /// to each other. Allow a join only if they were adjacent before the drag too.
 /// The original positions affect style equality, never placement or occlusion.
-pub(crate) fn remerge_edit(s: &mut Session, existing: &[Arc<Element>], taken: &[usize], parts: &[Part]) -> Option<Remerged> {
+pub(crate) fn remerge_edit(s: &mut Session, existing: &[Arc<Element>], taken: &[usize], parts: &[Part], moving: Option<&std::collections::BTreeSet<ElementId>>) -> Option<Remerged> {
     let previous = s.gesture.as_ref().and_then(|g| {
         let doc = s.gesture_cut.as_ref().unwrap_or(&g.doc);
         let tl = crate::editing::edited(doc, s.scene, &s.editing);
         Some(&tl.layer(s.layer)?.keyframe_at(s.frame)?.elements)
     });
-    let Some(before) = previous.filter(|old| old.len() == existing.len() && taken.iter().any(|&i| old[i].id != existing[i].id)) else {
-        return remerge_for_replace(s, existing, taken, parts, None, false);
-    };
-    let positions: HashMap<_, _> = before.iter().enumerate().map(|(i, e)| (e.id, i)).collect();
+    let before = previous.filter(|old| old.len() == existing.len() && taken.iter().any(|&i| old[i].id != existing[i].id));
+    let ceiling = moving.map_or(existing.len(), |_| raw_top(existing));
+    let lowers = |i: usize| i >= ceiling && moving.is_some_and(|ids| ids.contains(&existing[i].id));
+    if before.is_none() && !taken.iter().any(|&i| lowers(i)) {
+        return remerge_for_replace(s, existing, taken, parts, None, None);
+    }
+    let positions: Option<HashMap<_, _>> = before.map(|els| els.iter().enumerate().map(|(i, e)| (e.id, i)).collect());
     let adjacent = |a: &usize, b: &usize| {
-        matches!((positions.get(&existing[*a].id), positions.get(&existing[*b].id)), (Some(i), Some(j)) if i + 1 == *j)
+        lowers(*a) == lowers(*b) && positions.as_ref().is_none_or(|p| {
+            matches!((p.get(&existing[*a].id), p.get(&existing[*b].id)), (Some(i), Some(j)) if i + 1 == *j)
+        })
     };
     let mut sources = HashMap::new();
     let mut destinations = Vec::new();
@@ -366,9 +378,6 @@ pub(crate) fn replace(
     if kf.elements.len().saturating_sub(taken.len()) + out.len() > 100_000 {
         return Err(crate::EngineError::State("too many elements on this keyframe".into()));
     }
-    // In-place edits preserve explicit stacking in existing documents. For
-    // new paint (including a settled move), a remaining source may itself be
-    // above an object in an older file. Don't inherit that placement.
     let ceiling = if order.is_some() { raw_top(&kf.elements) } else { kf.elements.len() };
     let (Some(&first), Some(&last)) = (taken.first(), taken.last()) else {
         let at = if order == Some(Order::Behind) { 0 } else { ceiling };
@@ -382,23 +391,27 @@ pub(crate) fn replace(
 
     // The style tables kept these runs separate, in planar order within each run.
     let mut runs: Vec<_> = taken.chunk_by(|a, b| *a + 1 == *b).map(|indices| (indices, Vec::new())).collect();
+    let mut at_ceiling = Vec::new();
     for (piece, run) in out.into_iter().zip(piece_runs) {
-        runs[run].1.push(piece);
+        if run == runs.len() {
+            at_ceiling.push(piece);
+        } else {
+            runs[run].1.push(piece);
+        }
     }
     let mut replacement = Vec::new();
-    let start = first.min(ceiling);
-    let mut next = start;
-    let mut above = Vec::new();
+    let mut next = first;
     for (indices, pieces) in runs {
         let gap = &kf.elements[next..indices[0]];
-        let split = ceiling.saturating_sub(next).min(gap.len());
-        replacement.extend_from_slice(&gap[..split]);
-        above.extend_from_slice(&gap[split..]);
+        replacement.extend_from_slice(gap);
         replacement.extend(pieces);
         next = indices[indices.len() - 1] + 1;
     }
-    replacement.extend(above);
-    kf.elements.splice(start..=last, replacement);
+    kf.elements.splice(first..=last, replacement);
+    if !at_ceiling.is_empty() {
+        let at = raw_top(&kf.elements);
+        kf.elements.splice(at..at, at_ceiling);
+    }
     Ok(())
 }
 

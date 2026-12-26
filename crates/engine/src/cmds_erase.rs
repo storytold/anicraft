@@ -135,7 +135,7 @@ pub(crate) fn erase_with(s: &mut Session, eraser: &Path, mode: EraseMode, start:
     let selected = s.selection.clone();
     let shape = |i: &usize| el(i).map(|e| Part::Shape(e, selected.contains(here, e.id)));
     let parts: Vec<Part> = targets.iter().filter_map(shape).chain(std::iter::once(Part::Eraser(eraser))).chain(rest_fills.iter().filter_map(shape)).chain(rest_lines.iter().filter_map(shape)).collect();
-    let Some(rm) = merge::remerge_for_replace(s, &els, &members, &parts, None, false) else {
+    let Some(rm) = merge::remerge_for_replace(s, &els, &members, &parts, None, None) else {
         s.doc = before;
         return Err(EngineError::State("there is too much artwork under the eraser to erase at once; erase a smaller area".into()));
     };
