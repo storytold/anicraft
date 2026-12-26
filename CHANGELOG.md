@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+* **Snapping reaches other layers, and you choose which** (#947, reported by Untoldent). With
+  **Snap to Objects** on, dragged selections and points now snap to artwork on every visible
+  layer, motion guide paths and other guide layers included, not only to their own layer.
+  **View › Snapping** picks **This layer**, **All visible layers** (the default) or **Visible
+  unlocked layers**; drawing and Free Transform follow the same choice, which is kept between sessions
+  (`view.snap_scope`). As before, dragged selections and points snap to shapes, not to symbols,
+  groups or text.
 * **Create Classic Tween, Create Shape Tween and Remove Tween act on every selected layer** (#985).
   Selecting frames across layers and choosing **Insert › Create Classic Tween**,
   **Insert › Create Shape Tween** or **Insert › Remove Tween** (or from the timeline's menus)

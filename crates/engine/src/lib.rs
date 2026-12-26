@@ -259,7 +259,7 @@ pub fn find_command(id: &str) -> Option<CommandSpec> {
 
 pub use history::{Recorded, Snapshot, StateId};
 pub use selection::Selection;
-pub use snap::{Accuracy, SnapTo, ViewAids};
+pub use snap::{Accuracy, SnapScope, SnapTo, ViewAids};
 pub use cmds_layer::LAYER_COLORS;
 
 /// The command namespaces that change a timeline's layers and frames, refused while a group is
@@ -1585,6 +1585,8 @@ mod desktop_tests;
 mod merge_tests;
 #[cfg(test)]
 mod raw_tests;
+#[cfg(test)]
+mod snap_scope_tests;
 #[cfg(test)]
 mod rawsub_tests;
 #[cfg(test)]

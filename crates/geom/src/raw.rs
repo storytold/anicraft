@@ -17,8 +17,26 @@ const MAX_CMDS: usize = 100_000;
 /// Segment `cmd` of `path` as a cubic from where it starts (lines and quadratics raised exactly).
 /// `None` for anything that is not a segment.
 pub fn segment_cubic(path: &Path, cmd: usize) -> Option<Cubic> {
-    let s = path.segment_start(cmd)?;
-    Some(match *path.cmds.get(cmd)? {
+    cubic_from(path.segment_start(cmd)?, *path.cmds.get(cmd)?)
+}
+
+/// Every segment of `path` with its command, as [`segment_cubic`] has each, in one pass.
+pub fn segment_cubics(path: &Path) -> impl Iterator<Item = (usize, Cubic)> {
+    let (mut cur, mut start) = (Vec2::ZERO, Vec2::ZERO);
+    path.cmds.iter().enumerate().filter_map(move |(i, &c)| {
+        let from = cur;
+        match c {
+            PathCmd::MoveTo(p) => (cur, start) = (p, p),
+            PathCmd::LineTo(p) | PathCmd::QuadTo(_, p) | PathCmd::CubicTo(_, _, p) => cur = p,
+            PathCmd::Close => cur = start,
+        }
+        cubic_from(from, c).map(|c| (i, c))
+    })
+}
+
+/// The segment `c` draws from `s`.
+fn cubic_from(s: Vec2, c: PathCmd) -> Option<Cubic> {
+    Some(match c {
         PathCmd::LineTo(p) => [s, s.lerp(p, 1.0 / 3.0), s.lerp(p, 2.0 / 3.0), p],
         PathCmd::QuadTo(c, p) => [s, s.lerp(c, 2.0 / 3.0), p.lerp(c, 2.0 / 3.0), p],
         PathCmd::CubicTo(a, b, p) => [s, a, b, p],

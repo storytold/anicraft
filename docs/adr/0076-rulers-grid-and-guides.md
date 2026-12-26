@@ -79,6 +79,15 @@ guides with their positions, a Delete per guide and an Add row, so guides are cr
 deleted from the keyboard; View › Guides › Add Guide opens it on the Add row. Each dialog works
 on a copy and applies on OK as one undo step.
 
+**Amendment (#947): which layers attract.** `ViewAids::snap_scope` (`view.snap_scope`: `layer`,
+`visible`, the default, or `unlocked`) is one rule for a dragged selection, a dragged point and
+drawing. All three gather their targets from the display list, so artwork is where the stage
+shows it (parents, tweens). A dragged selection or point is attracted by shapes only, as
+before; drawing and Free Transform's handles by everything the stage shows, symbols, groups and
+text included. The layers of what moves (while drawing, the active one) go first when there is
+too much to look at; only outlines within the radius are looked at; what moves never attracts
+itself.
+
 ## Consequences
 
 * Snapping has one implementation and one documented order; new tools call `draw.snap`.

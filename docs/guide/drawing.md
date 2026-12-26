@@ -290,7 +290,8 @@ azimuth]` and `tilt_angle` and `tilt_width` (see [Working headless](working-head
 
 **Snapping while you draw**: with **Snap to Objects** on (the magnet under the tools, or **Ctrl+Shift+/**), the Line,
 Rectangle, Oval, PolyStar and Pen tools snap their points to nearby points, lines and fill
-edges, within 10 screen pixels. A ring shows where a point will snap.
+edges, within 10 screen pixels. A ring shows where a point will snap. Which layers' artwork
+attracts is the [snapping scope](workspace.md#snapping).
 
 ## Editing points with Subselection
 
@@ -1018,7 +1019,9 @@ on its symbol (see [Symbols and the Library](symbols-and-library.md#9-slice-scal
   snap accuracy (up to **Always snap**) and **Show over objects**. Without that option the grid
   shows under your artwork.
 * **View › Snapping** has **Snap to Objects**, **Snap to Grid**, **Snap to Guides** and **Snap
-  to Pixels**.
+  to Pixels**, and the three choices of which layers Snap to Objects looks at: **This layer**,
+  **All visible layers** and **Visible unlocked layers** (see
+  [Snapping](workspace.md#snapping)).
 
 When several things are near, a point snaps in this order:
 

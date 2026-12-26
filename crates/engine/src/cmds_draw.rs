@@ -351,9 +351,12 @@ fn translate(s: &mut Session, p: &Value) -> Result<Value> {
     let n = move_by(s, Vec2::new(dx, dy))?;
     // Snapping while dragging (ADR 0041): a little more, onto what is near.
     let mut snapped = Value::Null;
-    if s.snaps(snap)
-        && let Some((extra, at, kind)) = crate::cmds_raw::snap_selection(s, snap, from)
-    {
+    let snaps = s.snaps(snap);
+    if snaps {
+        // The stage shows a layer with a parent where the parent puts it: back into its space first.
+        s.settle_rig();
+    }
+    if snaps && let Some((extra, at, kind)) = crate::cmds_raw::snap_selection(s, snap, from) {
         move_by(s, extra)?;
         (dx, dy) = (dx + extra.x, dy + extra.y);
         snapped = json!({"x": at.x, "y": at.y, "to": kind.key()});

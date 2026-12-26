@@ -663,8 +663,31 @@ fn registry_items(app: &mut App, ui: &mut egui::Ui, top: &str, cmds: &[CommandSp
                 for id in ["view.grid_snap", "view.guides_snap"] {
                     cmd_item(app, ui, id);
                 }
+                ui.separator();
+                snap_scope_items(app, ui);
             }
         });
+    }
+}
+
+/// View › Snapping's snapping scope: one of three is on (`view.snap_scope`).
+pub(crate) fn snap_scope_items(app: &mut App, ui: &mut egui::Ui) {
+    use egui::accesskit::{Role, Toggled};
+    for scope in anicraft_engine::SnapScope::ALL {
+        let on = scope == app.s.aids.snap_scope;
+        let name = crate::panels::snap_scope_label(scope);
+        let label = if on { format!("✔ {name}") } else { format!("   {name}") };
+        let r = ui.add(egui::Button::new(label));
+        ui.ctx().accesskit_node_builder(r.id, |node| {
+            node.set_role(Role::MenuItemRadio);
+            node.set_label(name);
+            node.set_toggled(if on { Toggled::True } else { Toggled::False });
+        });
+        if r.clicked() {
+            pressed(ui);
+            app.run("view.snap_scope", serde_json::json!({"scope": scope.key()}));
+            ui.close();
+        }
     }
 }
 

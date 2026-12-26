@@ -272,6 +272,13 @@ snap. To turn it on or off:
 * choose **View › Snapping › Snap to Objects**, or
 * press **Ctrl+Shift+/**.
 
+**Which artwork attracts.** A dragged selection or point snaps to shapes; drawing and Free
+Transform's handles also snap to symbols, groups and text. Choose **This layer**, **All visible
+layers** (the default) or **Visible unlocked layers** in **View › Snapping**. **This layer** means
+the layers of what you are moving or, while drawing, the active layer. Guide layers, motion guide paths included, count as visible layers. Hidden layers and
+folders never attract; locked ones (or layers in a locked folder) do only with **All visible
+layers**. The choice is kept between sessions.
+
 Arrow keys nudge the selection by one screen pixel, or ten with **Shift**.
 
 ## How the stage is drawn

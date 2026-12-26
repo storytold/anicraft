@@ -67,6 +67,41 @@ impl Accuracy {
     }
 }
 
+/// Which layers' artwork Snap to Objects looks at (View › Snapping).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SnapScope {
+    /// The layers of what moves; while drawing, the active layer.
+    #[serde(rename = "layer")]
+    ThisLayer,
+    /// Every layer the stage shows, locked ones too.
+    #[default]
+    #[serde(rename = "visible")]
+    AllVisible,
+    /// Every layer the stage shows that isn't locked, itself or by its folder.
+    #[serde(rename = "unlocked")]
+    VisibleUnlocked,
+}
+
+impl SnapScope {
+    pub const ALL: [SnapScope; 3] = [SnapScope::ThisLayer, SnapScope::AllVisible, SnapScope::VisibleUnlocked];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            SnapScope::ThisLayer => "layer",
+            SnapScope::AllVisible => "visible",
+            SnapScope::VisibleUnlocked => "unlocked",
+        }
+    }
+    pub fn parse(s: &str) -> Option<SnapScope> {
+        SnapScope::ALL.into_iter().find(|a| a.key() == s.trim().to_ascii_lowercase())
+    }
+}
+
+/// A saved value this build doesn't know reads as the default, and costs no other preference.
+fn lenient_scope<'de, D: serde::Deserializer<'de>>(d: D) -> Result<SnapScope, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).unwrap_or_default())
+}
+
 /// Whether the rulers, grid and guides show and snap (View › Rulers, Grid, Guides, Snapping):
 /// the editor's working preferences, kept from session to session by the editor and never in
 /// the document or its undo history (ADR 0076). How the grid and guides look, and where the
@@ -89,12 +124,15 @@ pub struct ViewAids {
     /// The marquee takes the objects it only touches (the default); off, only the objects
     /// wholly inside it. Raw shapes are cut at its edges either way.
     pub select_touching: bool,
+    /// Which layers' artwork Snap to Objects looks at.
+    #[serde(deserialize_with = "lenient_scope")]
+    pub snap_scope: SnapScope,
 }
 
 impl Default for ViewAids {
     fn default() -> Self {
         // As in Animate: guides show and snap; the rulers, grid and pixel snapping are off.
-        ViewAids { rulers: false, hide_edges: false, show_grid: false, show_guides: true, lock_guides: false, snap_grid: false, snap_guides: true, snap_pixels: false, grid_accuracy: Accuracy::Normal, guide_accuracy: Accuracy::Normal, select_touching: true }
+        ViewAids { rulers: false, hide_edges: false, show_grid: false, show_guides: true, lock_guides: false, snap_grid: false, snap_guides: true, snap_pixels: false, grid_accuracy: Accuracy::Normal, guide_accuracy: Accuracy::Normal, select_touching: true, snap_scope: SnapScope::AllVisible }
     }
 }
 

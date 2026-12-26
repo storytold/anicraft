@@ -1068,6 +1068,16 @@ fn transform_origin_row(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
+/// A snapping scope's name (also View › Snapping's items).
+pub(crate) fn snap_scope_label(scope: anicraft_engine::SnapScope) -> &'static str {
+    use anicraft_engine::SnapScope;
+    match scope {
+        SnapScope::ThisLayer => tr!("This layer"),
+        SnapScope::AllVisible => tr!("All visible layers"),
+        SnapScope::VisibleUnlocked => tr!("Visible unlocked layers"),
+    }
+}
+
 /// A symbol type's name, as the Properties panel shows it.
 pub(crate) fn symbol_kind_label(kind: SymbolKind) -> &'static str {
     match kind {
