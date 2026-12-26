@@ -42,7 +42,8 @@
 //! A fill is RGBA, a kind byte (00 solid, 10 linear, 12 radial) and a byte not yet
 //! understood; a gradient adds its matrix (as above), a stop count (u8), the focal point
 //! (i32, in 1/255 of the radius), four bytes (zero in every corpus file) and the stops
-//! (u8 ratio in 1/255, RGBA).
+//! (u8 ratio in 1/255, RGBA). A repeated bitmap (kind 40) adds its matrix, which scales image
+//! pixels to twips, and the media item id of its bitmap (u16). Kinds 41 to 43 weren't seen.
 //!
 //! Each edge record starts with a flag byte of four 2-bit fields, low to high: the pen
 //! move, the control point, the anchor, the style change. A point field says how its
@@ -55,13 +56,15 @@
 //! to the anchor. The pen starts at the origin.
 
 use anicraft_doc::stroke_style::{DEFAULT_MITER_LIMIT, MAX_MITER_LIMIT, MIN_MITER_LIMIT};
-use anicraft_doc::{Cap, Dash, GradientStop, Join, Paint, Rgba, Shape, Stroke, StrokeStyle, MAX_FOCAL};
+use anicraft_doc::{BitmapId, Cap, Dash, GradientStop, Join, Paint, Rgba, Shape, Stroke, StrokeStyle, MAX_FOCAL};
 use anicraft_geom::{Affine, FillRule, Path, Vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Edge coordinates count 1/256 twip: this many make a pixel.
 const UNITS_PER_PX: f64 = 256.0 * 20.0;
+/// Twips in a pixel.
+const TWIPS: f32 = 20.0;
 /// Half the side of the square a gradient is defined on, in pixels (16384 twips / 20).
 const GRADIENT_HALF: f32 = 819.2;
 /// The object header between a shape's class tag and its matrix.
@@ -99,7 +102,8 @@ pub struct Edge {
 #[derive(Clone, Debug)]
 pub struct ShapeRecord {
     pub matrix: Affine,
-    /// Fill styles in index order (`None`: a gradient without stops, which draws nothing).
+    /// Fill styles in index order (`None`: a gradient without stops, which draws nothing). A
+    /// bitmap fill holds its media item id (`Contents`) until [`crate::doc`] looks it up.
     pub fills: Vec<Option<Paint>>,
     pub strokes: Vec<Stroke>,
     /// Each stroke's kind as stored, in the same order (the drawn [`Stroke`] holds what
@@ -219,6 +223,12 @@ fn fill(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<Option
             }
             Ok(Some(paint.with_frame(&m.mul(&Affine::scale(GRADIENT_HALF, GRADIENT_HALF)), None)))
         }
+        0x40 => {
+            // The image's pixels to twips; `matrix` has already put the translation in pixels.
+            let [a, b, c, d, tx, ty] = r.matrix()?.m;
+            let matrix = Affine { m: [a / TWIPS, b / TWIPS, c / TWIPS, d / TWIPS, tx, ty] };
+            Ok(Some(Paint::Bitmap { bitmap: BitmapId(u64::from(r.u16()?)), repeat: true, matrix }))
+        }
         other => Err(ShapeError::FillKind(other)),
     }
 }
@@ -296,6 +306,7 @@ fn stroke(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<(Str
     approximations.extend(left_out);
     match fill(r, approximations)? {
         Some(Paint::Solid(_)) | None => {}
+        Some(Paint::Bitmap { .. }) => approximations.push("strokes filled with a bitmap (drawn in one colour)"),
         Some(gradient) => {
             approximations.push("gradient strokes (drawn in one colour)");
             color = gradient.primary_color();

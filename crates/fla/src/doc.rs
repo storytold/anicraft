@@ -14,7 +14,7 @@
 //! classic and shape tweens with their eases and hints, frame sounds with their sync, repeats
 //! and envelope, frame scripts kept as written (never run here), instance handlers reported.
 //!
-//! What isn't decoded yet — a movie clip's component settings, filters, bitmap fills — is left
+//! What isn't decoded yet — a movie clip's component settings, filters, some bitmap fills — is left
 //! out and counted in the report; a timeline that doesn't decode at all falls back to the
 //! structure-only reading (layer names, a symbol's first shape).
 
@@ -376,7 +376,7 @@ fn library_timeline(bytes: &[u8], label: &str, ctx: &mut Ctx) -> Timeline {
         }
     }
     let (doc, report) = (&mut *ctx.doc, &mut *ctx.report);
-    let shapes = shapes(bytes, report, ctx.edges_left);
+    let shapes = shapes(bytes, ctx.bitmaps, report, ctx.edges_left);
     let layer = Layer::new(LayerId(doc.alloc_id()), "artwork");
     if shapes.is_empty() {
         report.skip_named("library symbols whose timeline didn't decode", label.to_string());
@@ -737,7 +737,7 @@ fn element(graph: &Graph, n: usize, ctx: &mut Ctx, out: &mut Vec<Arc<Element>>, 
 /// The report kind for a shape that didn't decode.
 fn shape_skip(why: shape::ShapeError) -> &'static str {
     match why {
-        shape::ShapeError::FillKind(0x40..=0x43) => "shapes with bitmap fills (decode pending)",
+        shape::ShapeError::FillKind(0x41..=0x43) => "shapes with bitmap fills (decode pending)",
         shape::ShapeError::FillKind(_) => "shapes with fills of an unknown kind",
         _ => "shapes whose edge records didn't decode",
     }
@@ -760,6 +760,18 @@ fn spend_n(ctx: &mut Ctx, n: usize) -> bool {
     true
 }
 
+/// `s` with its bitmap fill's media item id turned into the document's bitmap. A bitmap that
+/// didn't come across is reported and leaves the fill empty; `None` when nothing is left to draw.
+fn with_bitmap(s: Shape, bitmaps: &HashMap<u16, BitmapId>, report: &mut Report) -> Option<Shape> {
+    let Some(Paint::Bitmap { bitmap: BitmapId(item), repeat, matrix }) = s.fill else { return Some(s) };
+    let fill = u16::try_from(item).ok().and_then(|id| bitmaps.get(&id)).map(|&bitmap| Paint::Bitmap { bitmap, repeat, matrix });
+    if fill.is_none() {
+        report.skip("bitmap fills of missing bitmaps");
+        s.stroke.as_ref()?;
+    }
+    Some(Shape { fill, ..s })
+}
+
 /// A shape record's AniCraft shapes (one per fill, then per stroke), carried by its matrix.
 /// Each shape is charged against the same allowance as the objects: one record may hold
 /// thousands of fills and strokes and be placed on many keyframes.
@@ -776,10 +788,11 @@ fn push_shapes(record: &shape::ShapeRecord, merge: bool, ctx: &mut Ctx, out: &mu
         return;
     };
     *ctx.edges_left = edges_left;
-    for mut s in record.shapes() {
+    for s in record.shapes() {
         if !spend(ctx) {
             break;
         }
+        let Some(mut s) = with_bitmap(s, ctx.bitmaps, ctx.report) else { continue };
         s.merge = merge;
         let id = ElementId(ctx.doc.alloc_id());
         out.push(Arc::new(Element { id, name: String::new(), transform: record.matrix, color: ColorEffect::default(), kind: ElementKind::Shape(s) }));
@@ -904,7 +917,7 @@ pub fn stage(contents: &[u8]) -> Option<Stage> {
 /// record (the object that names the class) as shape elements, one per fill style, then one
 /// per stroke style, carried by the record's matrix. A record that doesn't decode is left
 /// out whole and counted.
-fn shapes(bytes: &[u8], report: &mut Report, edges_left: &mut usize) -> Vec<Element> {
+fn shapes(bytes: &[u8], bitmaps: &HashMap<u16, BitmapId>, report: &mut Report, edges_left: &mut usize) -> Vec<Element> {
     let Some(name) = find(bytes, b"CPicShape") else { return Vec::new() };
     let after = name + b"CPicShape".len();
     let decoded = match shape::body_after_tag(bytes, after) {
@@ -922,7 +935,7 @@ fn shapes(bytes: &[u8], report: &mut Report, edges_left: &mut usize) -> Vec<Elem
     };
     let record = match decoded {
         Ok(record) => record,
-        Err(shape::ShapeError::FillKind(0x40..=0x43)) => {
+        Err(shape::ShapeError::FillKind(0x41..=0x43)) => {
             report.skip("shapes with bitmap fills (decode pending)");
             return Vec::new();
         }
@@ -946,7 +959,7 @@ fn shapes(bytes: &[u8], report: &mut Report, edges_left: &mut usize) -> Vec<Elem
     };
     *edges_left = left;
     let transform = record.matrix;
-    record.shapes().into_iter().enumerate().map(|(i, s)| Element {
+    record.shapes().into_iter().filter_map(|s| with_bitmap(s, bitmaps, report)).enumerate().map(|(i, s)| Element {
         id: ElementId(i as u64 + 1),
         name: String::new(),
         transform,
