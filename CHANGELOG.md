@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* **Ink Bottle on a raw fill restyles its outline instead of adding one behind it** (#1041, reported by aaronzuefeldt).
+  Clicking inside a merge-drawing fill with the **Ink Bottle** (**S**) now updates the lines
+  running along its outer outline and holes in place (and adds raw line work for any missing
+  part of the outline) instead of stroking the fill element underneath the existing lines.
+
 * **Create Classic Tween, Create Shape Tween and Remove Tween act on every selected layer** (#985).
   Selecting frames across layers and choosing **Insert › Create Classic Tween**,
   **Insert › Create Shape Tween** or **Insert › Remove Tween** (or from the timeline's menus)

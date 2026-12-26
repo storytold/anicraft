@@ -19,10 +19,13 @@
 
 use crate::cmds_brush::{PaintMode, Region, TOO_MUCH, paint_region, paint_stacks};
 use crate::cmds_raw::{area_points_param, clean_loop, loop_is_degenerate};
+use crate::merge::{self, Part, mergeable, reach};
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session};
 use anicraft_doc::{BitmapId, ColorEffect, DisplayItem, Element, ElementId, ElementKind, GradientStop, MAX_FOCAL, MAX_GRADIENT_STOPS, Paint, Rgba, Shape, Spread, Stroke};
+use anicraft_geom::raw::{self as rawgeom, Cubic, Seg};
 use anicraft_geom::trace::contours;
+use anicraft_geom::walk::cubic_point;
 use anicraft_geom::{Affine, FillRule, Path, PathCmd, Rect, Vec2, fit_curve, planar};
 use anicraft_render::raster::{Coverage, IRect};
 use anicraft_render::stroke::stroke_polygons;
@@ -494,8 +497,235 @@ fn ink(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // The Ink Bottle carries the whole line: caps, joins and dashes too.
     let line = opt_stroke_style(p, &s.style.line, width)?.unwrap_or_else(|| s.style.line.clone());
-    element_shape_mut(s, id)?.stroke = Some(Stroke::new(color, width).with_profile(profile).with_style(line));
-    Ok(json!({"element": id.0}))
+    let stroke = Stroke::new(color, width).with_profile(profile).with_style(line);
+    let is_raw_fill = {
+        let sh = element_shape_mut(s, id)?;
+        if sh.merge && sh.fill.is_some() {
+            true
+        } else {
+            sh.stroke = Some(stroke.clone());
+            false
+        }
+    };
+    if !is_raw_fill {
+        return Ok(json!({"element": id.0}));
+    }
+    ink_raw_fill(s, id, stroke)
+}
+
+fn ink_result(ids: &[ElementId], fallback: ElementId) -> Value {
+    match ids {
+        [] => json!({"element": fallback.0}),
+        [only] => json!({"element": only.0}),
+        many => json!({"element": many.first().map(|e| e.0), "elements": many.iter().map(|e| e.0).collect::<Vec<_>>()}),
+    }
+}
+
+fn cubic_bounds(c: &Cubic) -> Rect {
+    let mut r = Rect::EMPTY;
+    for &p in c {
+        r.include(p);
+    }
+    r
+}
+
+fn span_len(c: &Cubic, t0: f32, t1: f32) -> f32 {
+    let a = cubic_point(c, t0);
+    let m = cubic_point(c, 0.5 * (t0 + t1));
+    let b = cubic_point(c, t1);
+    a.distance(m) + m.distance(b)
+}
+
+/// The stretch `(u_lo, u_hi)` of `edge` along which `line` runs within `tol` (`None` when they
+/// stay apart or meet only at a point). Matches `planar::meet`'s coincidence check.
+fn shared_stretch(line: &Cubic, edge: &Cubic, tol: f32) -> Option<(f32, f32)> {
+    let mut ends: Vec<(f32, f32)> = Vec::with_capacity(4);
+    for (t, p) in [(0.0f32, line[0]), (1.0, line[3])] {
+        let (u, d) = rawgeom::nearest(edge, p);
+        if d <= tol {
+            ends.push((t, u));
+        }
+    }
+    for (u, p) in [(0.0f32, edge[0]), (1.0, edge[3])] {
+        let (t, d) = rawgeom::nearest(line, p);
+        if d <= tol {
+            ends.push((t, u));
+        }
+    }
+    if ends.len() < 2 {
+        return None;
+    }
+    let t_lo = ends.iter().map(|e| e.0).fold(f32::INFINITY, f32::min);
+    let t_hi = ends.iter().map(|e| e.0).fold(f32::NEG_INFINITY, f32::max);
+    let u_lo = ends.iter().map(|e| e.1).fold(f32::INFINITY, f32::min);
+    let u_hi = ends.iter().map(|e| e.1).fold(f32::NEG_INFINITY, f32::max);
+    if span_len(line, t_lo, t_hi) <= planar::SNAP || span_len(edge, u_lo, u_hi) <= planar::SNAP {
+        return None;
+    }
+    let on_edge = (1..=5).all(|k| {
+        let f = k as f32 / 6.0;
+        rawgeom::nearest(edge, cubic_point(line, t_lo + (t_hi - t_lo) * f)).1 <= tol
+    });
+    let on_line = on_edge
+        && (1..=5).all(|k| {
+            let f = k as f32 / 6.0;
+            rawgeom::nearest(line, cubic_point(edge, u_lo + (u_hi - u_lo) * f)).1 <= tol
+        });
+    on_line.then_some((u_lo, u_hi))
+}
+
+fn push_seg(path: &mut Path, seg: &Seg) {
+    let cont = match path.cmds.last() {
+        Some(PathCmd::LineTo(p) | PathCmd::QuadTo(_, p) | PathCmd::CubicTo(_, _, p)) => p.distance(seg.c[0]) <= planar::SNAP,
+        _ => false,
+    };
+    if !cont {
+        path.move_to(seg.c[0]);
+    }
+    if seg.line {
+        path.line_to(seg.c[3]);
+    } else {
+        path.cubic_to(seg.c[1], seg.c[2], seg.c[3]);
+    }
+}
+
+/// Restyles the raw lines running along raw fill `id`'s outline (outer and holes), and adds any
+/// uncovered stretch of the outline as raw line work merged into the drawing (#1041).
+fn ink_raw_fill(s: &mut Session, id: ElementId, stroke: Stroke) -> Result<Value> {
+    const TOL: f32 = 2.0 * planar::SNAP;
+    let existing = s.editable_keyframe()?.elements.clone();
+    let Some(fill_el) = existing.iter().find(|e| e.id == id) else {
+        return Err(EngineError::State("that shape is not on the active layer at this frame".into()));
+    };
+    let Some(fill_sh) = mergeable(fill_el) else {
+        element_shape_mut(s, id)?.stroke = Some(stroke);
+        return Ok(json!({"element": id.0}));
+    };
+    let fill_path = fill_sh.path.transformed(&fill_el.transform);
+    let fill_segs: Vec<Seg> = rawgeom::subpaths(&fill_path).into_iter().flat_map(|sub| sub.segs).collect();
+    if fill_segs.is_empty() {
+        element_shape_mut(s, id)?.stroke = Some(stroke);
+        return Ok(json!({"element": id.0}));
+    }
+    let fill_bounds = fill_path.bounds().inflate(TOL);
+    let fill_boxes: Vec<Rect> = fill_segs.iter().map(|seg| cubic_bounds(&seg.c).inflate(TOL)).collect();
+    let mut covered: Vec<Vec<(f32, f32)>> = vec![Vec::new(); fill_segs.len()];
+    let mut outline_lines: Vec<ElementId> = Vec::new();
+    for e in &existing {
+        let Some(osh) = mergeable(e).filter(|x| x.fill.is_none() && x.stroke.is_some()) else { continue };
+        if osh.path.bounds().transformed(&e.transform).inflate(TOL).intersect(&fill_bounds).is_empty() {
+            continue;
+        }
+        let line_path = osh.path.transformed(&e.transform);
+        let mut hit = false;
+        for lsub in rawgeom::subpaths(&line_path) {
+            for lseg in &lsub.segs {
+                let lbox = cubic_bounds(&lseg.c).inflate(TOL);
+                for ((fseg, fbox), spans) in fill_segs.iter().zip(&fill_boxes).zip(&mut covered) {
+                    if lbox.intersect(fbox).is_empty() {
+                        continue;
+                    }
+                    if let Some(span) = shared_stretch(&lseg.c, &fseg.c, TOL) {
+                        spans.push(span);
+                        hit = true;
+                    }
+                }
+            }
+        }
+        if hit {
+            outline_lines.push(e.id);
+        }
+    }
+    let mut missing = Path::new();
+    for (fseg, mut spans) in fill_segs.iter().zip(covered) {
+        if spans.is_empty() {
+            if span_len(&fseg.c, 0.0, 1.0) > 1e-4 {
+                push_seg(&mut missing, fseg);
+            }
+            continue;
+        }
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut cursor = 0.0f32;
+        for (u0, u1) in spans {
+            if u0 > cursor && span_len(&fseg.c, cursor, u0) > TOL {
+                push_seg(&mut missing, &Seg { c: rawgeom::sub(&fseg.c, cursor, u0), line: fseg.line });
+            }
+            cursor = cursor.max(u1);
+        }
+        if cursor < 1.0 && span_len(&fseg.c, cursor, 1.0) > TOL {
+            push_seg(&mut missing, &Seg { c: rawgeom::sub(&fseg.c, cursor, 1.0), line: fseg.line });
+        }
+    }
+    // Restyle every existing line along the fill's outline in full, and keep the fill bare.
+    {
+        let kf = s.editable_keyframe()?;
+        for e in kf.elements_mut_where(|eid| outline_lines.contains(&eid)) {
+            if let ElementKind::Shape(sh) = &mut e.kind {
+                sh.stroke = Some(stroke.clone());
+            }
+        }
+        if let Some(el) = kf.elements_mut_where(|eid| eid == id).into_iter().next()
+            && let ElementKind::Shape(sh) = &mut el.kind
+        {
+            sh.stroke = None;
+        }
+    }
+    if missing.is_empty() {
+        return Ok(ink_result(&outline_lines, id));
+    }
+    // Add the uncovered parts of the outline as raw line work and merge them with the drawing.
+    let c = missing.bounds().center();
+    let local = missing.transformed(&Affine::translate(-c.x, -c.y));
+    let outline_el = Element {
+        id: ElementId(s.doc.alloc_id()),
+        name: String::new(),
+        transform: Affine::translate(c.x, c.y),
+        color: ColorEffect::default(),
+        kind: ElementKind::Shape(Shape {
+            path: Arc::new(local),
+            fill: None,
+            stroke: Some(stroke.clone()),
+            fill_rule: FillRule::default(),
+            merge: true,
+            warp: None,
+            primitive: None,
+        }),
+    };
+    let after = s.editable_keyframe()?.elements.clone();
+    let area = match &outline_el.kind {
+        ElementKind::Shape(sh) => reach(sh, &outline_el.transform),
+        _ => Rect::EMPTY,
+    };
+    let touching: Vec<usize> = after
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| mergeable(e).is_some_and(|sh| !reach(sh, &e.transform).intersect(&area).is_empty()))
+        .map(|(i, _)| i)
+        .collect();
+    let here = s.layer;
+    let mut parts: Vec<Part> = touching.iter().filter_map(|&i| after.get(i)).map(|e| Part::Shape(e.as_ref(), s.selection.contains(here, e.id))).collect();
+    let new_part = parts.len();
+    parts.push(Part::Shape(&outline_el, false));
+    let Some(rm) = merge::remerge_with(s, &parts, None) else {
+        // Merge declined (too many segments): only stroke the fill itself when it has no lines.
+        if outline_lines.is_empty() {
+            element_shape_mut(s, id)?.stroke = Some(stroke);
+            return Ok(json!({"element": id.0}));
+        }
+        return Ok(ink_result(&outline_lines, id));
+    };
+    let gone: Vec<ElementId> = touching.iter().filter_map(|&i| after.get(i)).map(|e| e.id).collect();
+    let mut changed: Vec<ElementId> = outline_lines.iter().copied().filter(|eid| !gone.contains(eid)).collect();
+    for &(piece, part) in &rm.from {
+        let from_outline = part == new_part || touching.get(part).and_then(|&i| after.get(i)).is_some_and(|e| outline_lines.contains(&e.id));
+        if from_outline && !changed.contains(&piece) {
+            changed.push(piece);
+        }
+    }
+    merge::replace(s, &touching, rm.out, false)?;
+    s.selection.retain(|l, eid| l != here || !gone.contains(&eid));
+    s.selection.extend_on(here, rm.picked);
+    Ok(ink_result(&changed, id))
 }
 
 /// The kind of a paint, as commands report it.
