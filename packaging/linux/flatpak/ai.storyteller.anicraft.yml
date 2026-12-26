@@ -81,6 +81,6 @@ modules:
       # Match the release checkout in craft-i18n.rev.
       - type: git
         url: https://github.com/storytold/craft-i18n
-        commit: 09ca7a56a00e2de610d56c365704fc3e26109f5c
+        commit: 0df3e8c013dddfde534c9a4ff6a9196b1aa15861
         dest: craft-i18n
       - cargo-sources.json
