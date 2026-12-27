@@ -83,7 +83,7 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) -> bool {
 /// Add Shape Hint, with a pointer to what to do next.
 pub fn add(app: &mut App) {
     // Mid-gesture (dragging out a shape, a pen path in progress): the shortcut isn't for this.
-    if app.drag != Drag::None || app.pen.is_some() {
+    if app.drag != Drag::None || app.pen.is_some() || crate::lasso::placing(app){
         app.status_err(tr!("Can't add a shape hint while drawing or dragging."));
         return;
     }
