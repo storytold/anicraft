@@ -5,7 +5,7 @@
 //! the last. Drag one with the Selection tools to place it (it snaps to the nearest edge,
 //! live); right-click it to remove it.
 
-use crate::app::App;
+use crate::app::{App, Tool};
 use crate::theme::{T, Type, font};
 use anicraft_engine::doc::{HintSide, hint_letter, placed_on};
 use anicraft_engine::geom::Vec2;
@@ -83,6 +83,10 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) -> bool {
 /// Add Shape Hint, with a pointer to what to do next.
 pub fn add(app: &mut App) {
     if let Some(v) = app.run("tween.add_hint", json!({})) {
+        // Hint markers only show (and can be dragged) with the selection-type tools.
+        if !matches!(app.tool, Tool::Select | Tool::Transform | Tool::Subselect) {
+            app.tool = Tool::Select;
+        }
         let letter = v["hint"].as_str().unwrap_or("a").to_string();
         app.status_ok(tr!("Added shape hint {letter}: drag it onto an edge here, then onto the matching edge on the tween's last keyframe.", letter = letter));
     }
