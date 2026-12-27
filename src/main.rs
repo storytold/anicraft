@@ -70,6 +70,7 @@ mod menus;
 mod new_symbol;
 #[cfg(not(target_arch = "wasm32"))]
 mod updates;
+mod window_state;
 mod mixed;
 mod motion_editor;
 mod movie_explorer;
@@ -237,8 +238,9 @@ impl Nightly {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reopening: bool, nightly: Nightly) -> eframe::Result {
+    let prefs = if options.shot.is_some() { prefs::Prefs::default() } else { prefs::Prefs::load() };
     let native = attempt.options(eframe::NativeOptions {
-        viewport: platform::viewport(egui::ViewportBuilder::default().with_title(platform::name()).with_inner_size([1600.0, 940.0]).with_min_inner_size([960.0, 600.0])),
+        viewport: platform::viewport(window_state::viewport_from_prefs(&prefs, platform::name())),
         ..Default::default()
     });
     // The embedded interface font joins the text library before anything lays text out:
