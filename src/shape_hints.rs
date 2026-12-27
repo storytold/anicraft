@@ -5,7 +5,7 @@
 //! the last. Drag one with the Selection tools to place it (it snaps to the nearest edge,
 //! live); right-click it to remove it.
 
-use crate::app::{App, Tool};
+use crate::app::{App, Drag, Tool};
 use crate::theme::{T, Type, font};
 use anicraft_engine::doc::{HintSide, hint_letter, placed_on};
 use anicraft_engine::geom::Vec2;
@@ -82,6 +82,11 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) -> bool {
 
 /// Add Shape Hint, with a pointer to what to do next.
 pub fn add(app: &mut App) {
+    // Mid-gesture (dragging out a shape, a pen path in progress): the shortcut isn't for this.
+    if app.drag != Drag::None || app.pen.is_some() {
+        app.status_err(tr!("Can't add a shape hint while drawing or dragging."));
+        return;
+    }
     if let Some(v) = app.run("tween.add_hint", json!({})) {
         // Hint markers only show (and can be dragged) with the selection-type tools.
         if !matches!(app.tool, Tool::Select | Tool::Transform | Tool::Subselect) {
