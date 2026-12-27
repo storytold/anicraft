@@ -2003,3 +2003,78 @@ fn truncated_drop_shadow_resyncs_before_following_sibling() {
     assert_eq!(*b1, BlendMode::Multiply);
     assert_eq!(f1.len(), 1);
 }
+
+#[test]
+fn filtered_graphic_keeps_valid_long_reference_runs() {
+    use anicraft_doc::{BlendMode, ElementKind};
+
+    for refs in [64usize, 65usize] {
+        let mut w = Ar::new();
+        w.page(|w| {
+            w.layer("fx", 0, None, |w| {
+                w.frame(&[], &FrameSpec { duration: 1, ..FrameSpec::default() }, |w| {
+                    w.instance(&InstSpec { blend: 3, filters: vec![filter_blur(true, 4.0, 4.0, 1)], ..InstSpec::default() });
+                    let first_ref = w.count - 1;
+                    for _ in 0..refs {
+                        w.out.extend_from_slice(&first_ref.to_le_bytes());
+                    }
+                });
+            });
+        });
+
+        let bytes = write(&[("Contents", synthetic_contents()), ("P 1 1", w.out), ("Symbol 9", one_frame_stream(&rectangle_body()))]);
+        let (doc, report) = super::doc::import(&bytes).expect("imports");
+        assert!(!report.skipped.contains_key("filters and blend modes on filtered instances (left out)"), "refs={refs}: {:?}", report.skipped);
+        let els = &doc.scenes[0].timeline.layers[0].keyframes[0].elements;
+        assert_eq!(els.len(), 1 + refs, "refs={refs}: all references kept");
+        let ElementKind::Symbol { blend, filters, .. } = &els[0].kind else { panic!("symbol 0") };
+        assert_eq!(*blend, BlendMode::Multiply);
+        assert_eq!(filters.len(), 1);
+    }
+}
+
+#[test]
+fn filtered_button_and_sprite_roll_back_filters_when_extras_fail() {
+    use anicraft_doc::{BlendMode, ElementKind};
+
+    for (class, extras_tag) in [("CPicButton", 0x0Bu8), ("CPicSprite", 0x08u8)] {
+        let mut short_drop_shadow = filter_drop_shadow(&FilterBase { distance: 4.0, ..FilterBase::default() });
+        short_drop_shadow.pop(); // drop hide_object so filter decoding over-reads into the blend byte
+
+        let mut w = Ar::new();
+        w.page(|w| {
+            w.layer("fx", 0, None, |w| {
+                w.frame(&[], &FrameSpec { duration: 1, ..FrameSpec::default() }, |w| {
+                    w.instance(&InstSpec { class, blend: 3, filters: vec![short_drop_shadow], ..InstSpec::default() });
+                    // Valid extras trailer that won't match once the truncated DropShadow shifts the stream.
+                    w.out.push(extras_tag);
+                    w.out.extend_from_slice(&[0u8; 16]);
+                    w.string("");
+                    if class == "CPicButton" {
+                        w.out.push(0);
+                    }
+                    w.string("");
+                    w.i32(0);
+                    w.instance(&InstSpec { blend: 3, filters: vec![filter_blur(true, 4.0, 4.0, 1)], ..InstSpec::default() });
+                });
+            });
+        });
+
+        let bytes = write(&[("Contents", synthetic_contents()), ("P 1 1", w.out), ("Symbol 9", one_frame_stream(&rectangle_body()))]);
+        let (doc, report) = super::doc::import(&bytes).expect("imports");
+        assert_eq!(
+            report.skipped.get("filters and blend modes on filtered instances (left out)"),
+            Some(&1),
+            "{class}: {:?}",
+            report.skipped
+        );
+        let els = &doc.scenes[0].timeline.layers[0].keyframes[0].elements;
+        assert_eq!(els.len(), 2, "{class}: both instances placed");
+        let ElementKind::Symbol { blend: b0, filters: f0, .. } = &els[0].kind else { panic!("{class} symbol 0") };
+        assert_eq!(*b0, BlendMode::Normal, "{class}: blend rolled back");
+        assert!(f0.is_empty(), "{class}: filters rolled back");
+        let ElementKind::Symbol { blend: b1, filters: f1, .. } = &els[1].kind else { panic!("{class} symbol 1") };
+        assert_eq!(*b1, BlendMode::Multiply, "{class}: sibling blend kept");
+        assert_eq!(f1.len(), 1, "{class}: sibling filter kept");
+    }
+}

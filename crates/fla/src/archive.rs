@@ -88,8 +88,6 @@ const MAX_TRIALS: usize = 1 << 16;
 const MAX_LIST: usize = 1 << 16;
 /// Most filters on one instance (bounded against hostile input).
 const MAX_FILTERS: usize = 256;
-/// Most references in a row looked past to find where a parent continues.
-const MAX_REF_RUN: usize = 64;
 /// The base point of a page, layer or frame: none.
 const NO_POINT: [u8; 8] = [0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80];
 
@@ -962,13 +960,13 @@ impl<'a> Parser<'a> {
     fn continues_at(&self, i: usize, parent: Option<u8>) -> bool {
         let Some(k) = parent else { return true };
         let mut i = i;
-        for _ in 0..=MAX_REF_RUN {
+        while i <= self.d.len() {
             if self.parent_end_at(i, k) || self.sibling_head_at(i) {
                 return true;
             }
             match self.reference_at(i).and_then(|len| i.checked_add(len)) {
-                Some(next) => i = next,
-                None => return false,
+                Some(next) if next > i => i = next,
+                _ => return false,
             }
         }
         false
@@ -1068,7 +1066,7 @@ impl<'a> Parser<'a> {
             track_as_menu: false,
             extras_skipped: false,
         };
-        if has_filters != 0 {
+        let filter_snap = if has_filters != 0 {
             let snap = self.snap();
             let decoded = (|| -> R<(Vec<FilterRec>, u8)> {
                 if has_filters != 1 {
@@ -1086,6 +1084,7 @@ impl<'a> Parser<'a> {
                 Ok((list, blend)) => {
                     rec.filters = list;
                     rec.blend = blend;
+                    Some(snap)
                 }
                 Err(Bad) => {
                     // An unknown filter kind, unsupported version, truncated list, or a list
@@ -1101,13 +1100,23 @@ impl<'a> Parser<'a> {
         } else {
             rec.blend = self.u8()?;
             self.skip(2)?;
-        }
+            None
+        };
         if class != InstanceClass::Graphic {
             let snap = self.snap();
             let common_name = rec.name.clone();
             if !self.extras(&mut rec, parent) {
-                // Settings in a layout not seen: skipped whole, the name they carried too.
-                self.restore(snap);
+                // Settings in a layout not seen (or a filter list that over-ran into them):
+                // skipped whole, the name they carried too; if there was a filter list, roll
+                // back to before it so tentative filters cannot survive misaligned decoding.
+                if let Some(fsnap) = filter_snap {
+                    self.restore(fsnap);
+                    rec.filters.clear();
+                    rec.blend = 1;
+                    rec.filters_skipped = true;
+                } else {
+                    self.restore(snap);
+                }
                 rec.script.clear();
                 rec.track_as_menu = false;
                 rec.name = common_name;
