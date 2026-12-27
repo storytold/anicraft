@@ -95,12 +95,12 @@ fn opening_from_the_library_and_guards() {
     run(&mut s, "edit.deselect", json!({}));
     run(&mut s, "symbol.edit", json!({}));
     assert!(s.editing.is_empty());
-    // A rotated instance opens upright where it stands, the artwork around it hidden.
+    // A rotated instance keeps its rotation where it stands (#811), the stage around it dimmed (#810).
     run(&mut s, "element.select", json!({"ids": [inst.0]}));
     run(&mut s, "modify.transform", json!({"a": 0.0, "b": 1.0, "c": -1.0, "d": 0.0, "e": 0.0, "f": 0.0}));
     run(&mut s, "symbol.edit", json!({"id": inst.0}));
     let view = s.edit_view().unwrap_or_else(|| panic!("open"));
-    assert!(!view.in_place && (view.scale - 1.0).abs() < 1e-6, "{view:?}");
+    assert!(view.in_place && (view.at.m[1] - 1.0).abs() < 1e-6 && (view.at.m[2] + 1.0).abs() < 1e-6, "rotated: {view:?}");
     // A scene change closes it.
     run(&mut s, "scene.new", json!({}));
     assert!(s.editing.is_empty());
@@ -196,4 +196,30 @@ fn the_stage_shows_the_open_symbol_in_place_over_the_dimmed_stage() {
     // Back on the stage, the picture is the document.
     run(&mut s, "symbol.exit", json!({}));
     assert_eq!(s.stage_picture().state, s.state);
+}
+
+#[test]
+fn a_rotated_instance_is_edited_as_it_stands() {
+    let (mut s, inst, _) = boxed();
+    // Something else on the stage, beside the instance.
+    run(&mut s, "draw.rect", json!({"x": 400, "y": 300, "w": 50, "h": 50, "fill": "#0000ff", "stroke": null, "object": true}));
+    run(&mut s, "element.select", json!({"ids": [inst.0]}));
+    run(&mut s, "modify.transform", json!({"a": 0.0, "b": 1.0, "c": -1.0, "d": 0.0, "e": 250.0, "f": 140.0}));
+    run(&mut s, "symbol.edit", json!({"id": inst.0}));
+    let view = s.edit_view().unwrap_or_else(|| panic!("open"));
+    // Edited as it stands (#811): in place, the 90-degree turn kept in the view's transform.
+    assert!(view.in_place && (view.scale - 1.0).abs() < 1e-6, "{view:?}");
+    assert!((view.at.m[1] - 1.0).abs() < 1e-6 && (view.at.m[2] + 1.0).abs() < 1e-6, "the turn: {view:?}");
+    let pic = s.stage_picture();
+    let px = anicraft_render::render_frame(&pic.doc, pic.frame, 1.0).unwrap_or_else(|e| panic!("{e}"));
+    // The stage around the open symbol is still there, dimmed (blue at about a third over white)...
+    let blue = px.pixel(425, 325).unwrap_or_else(|| panic!("in the picture"));
+    assert!(blue[2] > 0.95 && blue[0] > 0.5 && blue[0] < 0.8, "{blue:?}");
+    // ...and the symbol's fill is drawn turned: the 100 x 80 rect from its registration point
+    // lands turned 90 degrees, red where the turned rect is...
+    let red = px.pixel(110, 390).unwrap_or_else(|| panic!("in the picture"));
+    assert!(red[0] > 0.95 && red[1] < 0.05 && red[2] < 0.05, "{red:?}");
+    // ...and not red where it would stand upright.
+    let upright = px.pixel(300, 180).unwrap_or_else(|| panic!("in the picture"));
+    assert!(upright[0] - upright[1] < 0.5, "not red there: {upright:?}");
 }

@@ -16,7 +16,7 @@
 
 use crate::Session;
 use anicraft_doc::GuideAxis;
-use anicraft_geom::Vec2;
+use anicraft_geom::{Affine, Vec2};
 use serde::{Deserialize, Serialize};
 
 /// How near a point must come to a guide or a grid line to snap to it (Animate's Snap
@@ -94,7 +94,19 @@ pub struct ViewAids {
 impl Default for ViewAids {
     fn default() -> Self {
         // As in Animate: guides show and snap; the rulers, grid and pixel snapping are off.
-        ViewAids { rulers: false, hide_edges: false, show_grid: false, show_guides: true, lock_guides: false, snap_grid: false, snap_guides: true, snap_pixels: false, grid_accuracy: Accuracy::Normal, guide_accuracy: Accuracy::Normal, select_touching: true }
+        ViewAids {
+            rulers: false,
+            hide_edges: false,
+            show_grid: false,
+            show_guides: true,
+            lock_guides: false,
+            snap_grid: false,
+            snap_guides: true,
+            snap_pixels: false,
+            grid_accuracy: Accuracy::Normal,
+            guide_accuracy: Accuracy::Normal,
+            select_touching: true,
+        }
     }
 }
 
@@ -143,11 +155,12 @@ pub(crate) trait ObjectTargets {
     fn nearest_line(&self, p: Vec2, r: f32) -> Option<(Vec2, f32)>;
 }
 
-/// Where stage space is from the space tools work in: `stage = origin + scale · p`.
-fn space(s: &Session) -> (Vec2, f32) {
+/// Where stage space is from the space tools work in: `stage = at · p` (the open symbol's
+/// transform, rotation included — #811).
+fn space(s: &Session) -> Affine {
     match s.edit_view() {
-        Some(v) if v.scale.is_finite() && v.scale > 1e-4 && v.origin.is_finite() => (v.origin, v.scale),
-        _ => (Vec2::ZERO, 1.0),
+        Some(v) if v.at.is_finite() => v.at,
+        _ => Affine::IDENTITY,
     }
 }
 
@@ -188,9 +201,9 @@ pub(crate) fn resolve(s: &Session, p: Vec2, r: f32, objects: Option<&dyn ObjectT
     if let Some((q, _)) = objects.and_then(|t| t.nearest_point(p, r)) {
         return Some((q, SnapTo::Point));
     }
-    let (o, k) = space(s);
-    let sp = o + p * k;
-    let sr = r * k;
+    let at = space(s);
+    let sp = at.apply(p);
+    let sr = r * at.mean_scale();
     let a = &s.aids;
     // Each coordinate: where it goes and why.
     type Axis = Option<(f32, SnapTo)>;
@@ -220,7 +233,12 @@ pub(crate) fn resolve(s: &Session, p: Vec2, r: f32, objects: Option<&dyn ObjectT
     }
     let to = [x, y].into_iter().flatten().map(|(_, t)| t).min_by_key(|t| t.rank())?;
     let q = Vec2::new(x.map_or(sp.x, |v| v.0), y.map_or(sp.y, |v| v.0));
-    let back = (q - o) * (1.0 / k);
+    // A singular edit transform (an axis scaled to zero) has no inverse: fall back to the
+    // upright mapping at the instance's origin instead of returning stage coordinates.
+    let back = at
+        .inverse()
+        .map(|i| i.apply(q))
+        .unwrap_or_else(|| Affine::translate(-at.m[4], -at.m[5]).apply(q));
     back.is_finite().then_some((back, to))
 }
 
@@ -252,7 +270,8 @@ mod tests {
     fn the_radius_follows_the_zoom() {
         // The shell asks for 10 screen pixels: 10 / zoom stage pixels.
         let s = session(&[Guide { axis: GuideAxis::Vertical, at: 100.0 }]);
-        for (zoom, off, snaps) in [(1.0, 8.0, true), (1.0, 12.0, false), (4.0, 2.0, true), (4.0, 3.0, false), (0.25, 39.0, true), (0.25, 41.0, false)] {
+        for (zoom, off, snaps) in [(1.0, 8.0, true), (1.0, 12.0, false), (4.0, 2.0, true), (4.0, 3.0, false), (0.25, 39.0, true), (0.25, 41.0, false)]
+        {
             let r = 10.0 / zoom;
             assert_eq!(resolve(&s, Vec2::new(100.0 + off, 0.0), r, None).is_some(), snaps, "zoom {zoom}, {off} px off");
         }
