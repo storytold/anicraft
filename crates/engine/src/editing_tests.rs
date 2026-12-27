@@ -95,7 +95,7 @@ fn opening_from_the_library_and_guards() {
     run(&mut s, "edit.deselect", json!({}));
     run(&mut s, "symbol.edit", json!({}));
     assert!(s.editing.is_empty());
-    // A rotated instance opens upright where it stands, the artwork around it hidden.
+    // A rotated instance opens upright where it stands, the stage around it dimmed (#810).
     run(&mut s, "element.select", json!({"ids": [inst.0]}));
     run(&mut s, "modify.transform", json!({"a": 0.0, "b": 1.0, "c": -1.0, "d": 0.0, "e": 0.0, "f": 0.0}));
     run(&mut s, "symbol.edit", json!({"id": inst.0}));
@@ -196,4 +196,24 @@ fn the_stage_shows_the_open_symbol_in_place_over_the_dimmed_stage() {
     // Back on the stage, the picture is the document.
     run(&mut s, "symbol.exit", json!({}));
     assert_eq!(s.stage_picture().state, s.state);
+}
+
+#[test]
+fn a_rotated_instance_keeps_the_dimmed_stage_around_it() {
+    let (mut s, inst, _) = boxed();
+    // Something else on the stage, beside the instance.
+    run(&mut s, "draw.rect", json!({"x": 400, "y": 300, "w": 50, "h": 50, "fill": "#0000ff", "stroke": null, "object": true}));
+    run(&mut s, "element.select", json!({"ids": [inst.0]}));
+    run(&mut s, "modify.transform", json!({"a": 0.0, "b": 1.0, "c": -1.0, "d": 0.0, "e": 250.0, "f": 140.0}));
+    run(&mut s, "symbol.edit", json!({"id": inst.0}));
+    let view = s.edit_view().unwrap_or_else(|| panic!("open"));
+    assert!(!view.in_place && (view.scale - 1.0).abs() < 1e-6, "a rotated instance opens upright: {view:?}");
+    let pic = s.stage_picture();
+    let px = anicraft_render::render_frame(&pic.doc, pic.frame, 1.0).unwrap_or_else(|e| panic!("{e}"));
+    // The stage around the open symbol is still there, dimmed (blue at about a third over white)...
+    let blue = px.pixel(425, 325).unwrap_or_else(|| panic!("in the picture"));
+    assert!(blue[2] > 0.95 && blue[0] > 0.5 && blue[0] < 0.8, "{blue:?}");
+    // ...and the symbol's own fill shows in full red where its registration point stands.
+    let red = px.pixel(110, 390).unwrap_or_else(|| panic!("in the picture"));
+    assert!(red[0] > 0.95 && red[1] < 0.05 && red[2] < 0.05, "{red:?}");
 }
