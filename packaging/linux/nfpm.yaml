@@ -50,7 +50,7 @@ overrides:
       - xdg-desktop-portal
       - pipewire-alsa | pulseaudio
     suggests:
-      # Video export streams frames to the user's own ffmpeg (no encoder is bundled).
+      # MP4 export is built in (ADR 0149); WebM export and video import use the user's own ffmpeg.
       - ffmpeg
   rpm:
     # Soname provides rather than package names, so the same requirements resolve on Fedora/RHEL

@@ -18,7 +18,7 @@ On a Mac, read **⌘** wherever this chapter says **Ctrl** (so **Ctrl+Shift+F12*
 | Animated GIF | **Export Animated GIF…** | Short loops anywhere; 256 colours |
 | Animated PNG | **Export Animated PNG…** | Full colour and real transparency, for the web and chat apps |
 | Animated WebP | **Export Animated WebP…** | Like animated PNG, lossless and usually smaller |
-| Video | **Export Video…** | WebM or MP4, made by ffmpeg installed on your computer |
+| Video | **Export Video…** | MP4, or WebM made by ffmpeg installed on your computer |
 | Sprite sheet | **Export Sprite Sheet…** | Frames in a grid on one PNG plus a JSON frame map, for game engines |
 | Lottie | **Export Lottie Animation…** | A JSON animation for websites and apps |
 | HTML canvas | **Export HTML Canvas…** | One web page that plays the movie, buttons and scripts included |
@@ -66,17 +66,21 @@ exported frames of its kind.
 
 ### Video
 
-AniCraft makes video with **ffmpeg**, a free program you install yourself from ffmpeg.org.
-AniCraft doesn't bundle a video encoder.
+AniCraft makes **MP4** video itself, so there is nothing else to install. **WebM** video needs
+**ffmpeg**, a free program you install yourself from ffmpeg.org.
 
-* End the file name in `.webm` for **WebM** (VP9, royalty-free; the default) or `.mp4` for
-  **MP4** (H.264, if your ffmpeg has that encoder).
-* The soundtrack goes in too: Opus in WebM, AAC in MP4. Turn off **Include sound** in Publish
+* End the file name in `.mp4` for **MP4** (H.264; the default) or `.webm` for **WebM** (VP9,
+  royalty-free). From the command line, `.m4v` and `.mov` work like `.mp4`.
+* The soundtrack goes in too: AAC in MP4, Opus in WebM. Turn off **Include sound** in Publish
   Settings for a silent video.
-* AniCraft uses the copy named by the `ANICRAFT_FFMPEG` environment variable if you set it, and
-  otherwise the `ffmpeg` on your system path. If ffmpeg can't be found, AniCraft says how to get
-  it and points here. The steps for each system are in [Setting up ffmpeg](#setting-up-ffmpeg).
+* MP4 colour is BT.709 (limited range), and the file says so, so players show it consistently.
 * Odd sizes are padded to even ones, which most video formats need.
+* A very large or fast video is beyond what AniCraft's encoder can write (H.264 level 6.2,
+  roughly beyond 8192×4352, less at high frame rates). AniCraft then uses your ffmpeg if it
+  finds one; otherwise it stops before drawing any frame and asks you to lower the **Scale**.
+* On the command line, the `ffmpeg` parameter makes an MP4 with that ffmpeg instead. Setting
+  `ANICRAFT_FFMPEG` alone doesn't. The result's `encoder` says which one ran: `built-in` or
+  `ffmpeg`.
 * Button sounds stay out of the soundtrack.
 * Video exports need permission to create a temporary file beside the target. On success they
   replace the destination entry rather than write through it. A failed or cancelled export leaves
@@ -84,14 +88,12 @@ AniCraft doesn't bundle a video encoder.
 
 #### Setting up ffmpeg
 
-**Why ffmpeg is separate.** H.264 video, the codec MP4 files usually use, is covered by patent
-pools, so the project chooses not to bundle patent-pool encoders. That is a project policy, not a
-claim that bundling is legally impossible in all circumstances. The ffmpeg you install is your own
-copy, under its own licence, and AniCraft starts it to make the file. WebM (VP9 video with Opus
-sound) is royalty-free, so WebM is the default, but it still uses your ffmpeg: it needs the
-**libvpx-vp9** encoder, plus **libopus** if your animation has sound. MP4 needs **libx264**, plus
-**aac** if your animation has sound. Do not assume a given build includes these encoders; the
-checks below show whether yours has them.
+**Why ffmpeg is separate.** You only need it for WebM video, for
+[importing video](images-and-sound.md), and for an MP4 too large or fast for AniCraft's own
+encoder. The ffmpeg you install is your own copy, under its own licence, and AniCraft starts it
+to do that work. WebM needs its **libvpx-vp9** encoder, plus **libopus** if your animation has
+sound. The oversized MP4 needs **libx264**, plus **aac** if your animation has sound. Do not
+assume a given build includes these encoders; the checks below show whether yours has them.
 
 You need an `ffmpeg` program that AniCraft can find. It uses the program named by `ANICRAFT_FFMPEG`
 if that is set, and otherwise the `ffmpeg` on your path. Put ffmpeg on your path, or set
@@ -151,11 +153,10 @@ Install ffmpeg with your distribution's package manager, so that it is on your p
 
 The `.deb`, `.rpm`, AppImage and `.tar.gz` builds of AniCraft use the ffmpeg on your path.
 
-**The Flatpak is the exception.** Video export from the Flatpak build is still being verified: it
+**The Flatpak is the exception.** Using ffmpeg from the Flatpak build is still being verified: it
 runs in a sandbox, which may prevent it from starting an ffmpeg installed on your computer, and no
-ffmpeg binary is included inside the Flatpak itself. Do not rely on MP4 or WebM export from the
-Flatpak yet. Use one of the other packages for video, or export a GIF, animated PNG or WebP, or a
-PNG sequence from the Flatpak.
+ffmpeg binary is included inside the Flatpak itself. MP4 export needs no ffmpeg. Do not rely on
+WebM export from the Flatpak yet: use one of the other packages for it, or export MP4.
 
 Then check it (see [Check that it works](#check-that-it-works)).
 
@@ -186,18 +187,18 @@ operator in front of it, such as `& "C:\ffmpeg\ffmpeg-<version>-essentials_build
        ffmpeg -hide_banner -encoders | grep -E 'libvpx-vp9|libopus|libx264| aac '
 
    On Windows, use `ffmpeg -hide_banner -encoders | findstr "libvpx-vp9 libopus libx264 aac"`.
-   WebM needs `libvpx-vp9`, plus `libopus` if your animation has sound. MP4 needs `libx264`, plus
-   `aac` if your animation has sound. A missing line means this ffmpeg lacks that encoder: use the
-   other format if its encoders are present, or install a build that includes the missing one.
+   WebM needs `libvpx-vp9`, plus `libopus` if your animation has sound. An oversized MP4 needs
+   `libx264`, plus `aac` if your animation has sound. A missing line means this ffmpeg lacks that
+   encoder: install a build that includes it.
 3. In AniCraft, choose **File › Export › Export Video…**. In the save window, name the file ending
-   in `.webm` (the default) or `.mp4`. A check passing in a terminal does not by itself guarantee
+   in `.webm`. A check passing in a terminal does not by itself guarantee
    AniCraft launched from the desktop sees the same path or the same ffmpeg; if export still can't
    find it, quit and reopen AniCraft, or set `ANICRAFT_FFMPEG` as above.
 
 If an export fails, AniCraft shows what ffmpeg said. A message about an unknown encoder, such as
-`Unknown encoder 'libx264'`, means this ffmpeg lacks an encoder the chosen format needs: check the
-list above, use the other format if its encoders are present, or install a build that includes the
-missing one. The [troubleshooting page](troubleshooting-and-faq.md#video-export-doesnt-work) lists
+`Unknown encoder 'libvpx-vp9'`, means this ffmpeg lacks an encoder the video needs: check the
+list above, export MP4 instead, or install a build that includes the missing one. The
+[troubleshooting page](troubleshooting-and-faq.md#video-export-doesnt-work) lists
 the other causes.
 
 ### Sprite sheet
@@ -290,7 +291,7 @@ count through the whole movie, scene after scene.
 
 Output names are relative to the folder your document is saved in, and `{name}` stands for the
 document's name. The defaults are `{name}.html`, `{name}.gif`, `{name}_animated.png`,
-`{name}.webp`, `{name}.webm`, `{name}.json`, `{name}_sheet.png`, `{name}_frames` (a folder),
+`{name}.webp`, `{name}.mp4`, `{name}.json`, `{name}_sheet.png`, `{name}_frames` (a folder),
 `{name}.png`, `{name}.svg` and `{name}.wav`. **Default** puts a format's usual name back.
 
 * You can put outputs in folders below the document's, for example `web/{name}.html`.
@@ -330,7 +331,7 @@ One failing format doesn't stop the others.
 ## In the web version
 
 Exports and Publish download their files. Publish sends several files as one ZIP named after
-the document. Video export isn't available in a browser, because it needs ffmpeg; export a GIF,
+the document. Video export isn't available in a browser yet; export a GIF,
 animated PNG or WebP, a PNG sequence or an HTML page instead. A PNG or SVG sequence, like any
 export of several files, downloads as one ZIP named after its folder (`frames.zip`); a single
 frame downloads as the picture itself.
