@@ -44,7 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Video…",
             menu: "File/Export",
             shortcut: None,
-            params: "{path (.mp4 or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, Opus in WebM, AAC in MP4), ffmpeg? (path; else ANICRAFT_FFMPEG, else ffmpeg on the PATH), confirm?}",
+            params: "{path (.mp4, .m4v, .mov or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, AAC in MP4, Opus in WebM), ffmpeg? (path of an ffmpeg to encode with), confirm?} → {written, frames, bytes, width, height, fps, audio, encoder: built-in | ffmpeg}. MP4, M4V and MOV are made by the built-in H.264 and AAC encoders and need nothing installed; ffmpeg makes them only when `ffmpeg` names one, or when the video is larger or faster than H.264 level 6.2 allows. WebM is always made by ffmpeg: `ffmpeg`, else ANICRAFT_FFMPEG, else ffmpeg on the PATH",
             mutates: false,
             run: export_video,
         },
@@ -877,24 +877,36 @@ pub(crate) fn ffmpeg_program(p: &Value) -> Result<std::ffi::OsString> {
     Ok(crate::video::program(opt_str(p, "ffmpeg")?))
 }
 
-/// Export Video: movie frames streamed in order to the user's own ffmpeg (AniCraft bundles no
-/// video encoder; see docs/legal/compliance.md). `.webm` is VP9 (royalty-free); `.mp4` is H.264
-/// from whatever encoder that ffmpeg has. Frames render in parallel batches; odd sizes are
-/// padded to even, as 4:2:0 video needs.
+/// Export Video. `.mp4`, `.m4v` and `.mov` are made by the built-in H.264 and AAC encoders
+/// (ADR 0149); `.webm` (VP9) is made by the user's own ffmpeg, as is an MP4 when the caller
+/// names one or the video is past H.264 level 6.2. Frames render in parallel batches; odd sizes
+/// are padded to even, as 4:2:0 video needs.
 fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
-    use std::io::Write;
+    let program = ffmpeg_program(p)?;
+    export_video_with(s, p, &program)
+}
+
+/// [`export_video`] with the ffmpeg to run, if one is needed.
+pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::OsStr) -> Result<Value> {
     let path = PathBuf::from(str_req(p, "path")?);
     if crate::vfs::in_memory() {
-        // ffmpeg writes the file itself, and a web browser can't start it (ADR 0036).
-        return Err(EngineError::State("video export runs ffmpeg, which can't run in a web browser: export an animated GIF, a PNG sequence or an HTML page instead".into()));
+        return Err(EngineError::State("video export isn't available in a web browser yet: export an animated GIF, a PNG sequence or an HTML page instead".into()));
     }
     // ffmpeg writes the file, not `vfs`: the automation roots are asked here (ADR 0124).
     let path = crate::access::for_program(&path, crate::access::Access::Write)?;
     let raw_ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    // Sound is encoded by the same ffmpeg: Opus in WebM (royalty-free), AAC in MP4.
-    let (ext, codec, audio_codec): (&str, &[&str], &[&str]) = match raw_ext.as_deref() {
-        Some("webm") => ("webm", &["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "30", "-row-mt", "1"], &["-c:a", "libopus", "-b:a", "160k"]),
-        Some(ext @ ("mp4" | "m4v" | "mov")) => (ext, &["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-movflags", "+faststart"], &["-c:a", "aac", "-b:a", "192k"]),
+    const PAD: &str = "pad=ceil(iw/2)*2:ceil(ih/2)*2";
+    // MP4 colour is BT.709, limited range, converted and tagged (ADR 0149).
+    const PAD_BT709: &str = "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
+    // What ffmpeg is given. Sound is Opus in WebM (royalty-free), AAC in MP4.
+    let (ext, filter, codec, audio_codec): (&str, &str, &[&str], &[&str]) = match raw_ext.as_deref() {
+        Some("webm") => ("webm", PAD, &["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "30", "-row-mt", "1"], &["-c:a", "libopus", "-b:a", "160k"]),
+        Some(ext @ ("mp4" | "m4v" | "mov")) => (
+            ext,
+            PAD_BT709,
+            &["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart+write_colr"],
+            &["-c:a", "aac", "-b:a", "192k"],
+        ),
         _ => return Err(EngineError::Param("video goes to .mp4 or .webm".into())),
     };
     let last = s.doc.frame_count().saturating_sub(1);
@@ -905,47 +917,105 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let view = View::stage(&s.doc, scale_param(p)?);
     let (w, h, fps) = (view.width, view.height, s.doc.stage.fps);
-    let want_audio = opt_bool(p, "audio")?.unwrap_or(true);
-    let program = ffmpeg_program(p)?;
+    let want_audio = opt_bool(p, "audio")?.unwrap_or(true) && anicraft_doc::sound::has_sounds(&s.doc);
+    let named = opt_str(p, "ffmpeg")?.is_some_and(|f| !f.trim().is_empty());
+    // The route is settled before anything renders.
+    let by_default = ext != "webm" && !named;
+    #[cfg(not(target_arch = "wasm32"))]
+    let built_in = if by_default { crate::mp4::config(w, h, fps)? } else { None };
+    #[cfg(target_arch = "wasm32")]
+    let built_in: Option<std::convert::Infallible> = None;
+    let oversize = by_default && built_in.is_none();
     // Write to a sibling temporary file with the same extension, then rename into place on
     // success, so a failure or cancel never destroys an existing output file.
     let tmp_name = format!(".anicraft-video-{}-{}.{ext}", std::process::id(), crate::vfs::random_suffix());
     let tmp = path.parent().map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
     let tmp = crate::access::for_program(&tmp, crate::access::Access::Write)?;
-    let size = format!("{w}x{h}");
-    let rate = format!("{fps}");
-    // The soundtrack (when the movie has sounds) goes to ffmpeg as a WAV beside the frames.
-    let track = if want_audio && anicraft_doc::sound::has_sounds(&s.doc) { Some(crate::cmds_sound::temp_track(s, from, to)?) } else { None };
-    let mut args: Vec<&std::ffi::OsStr> = Vec::new();
-    for a in ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "-"] {
-        args.push(a.as_ref());
-    }
-    match &track {
-        Some(t) => {
-            args.extend(["-i".as_ref(), t.0.as_os_str()]);
-            args.extend(["-map", "0:v", "-map", "1:a"].map(std::ffi::OsStr::new));
+    let doc = &s.doc;
+    let job = s.job.as_deref();
+    let cut = LeftOut::default();
+    let batches = (from..=to).step_by(8).map(|at| -> Result<Vec<Vec<u8>>> {
+        (at..=to.min(at.saturating_add(7))).into_par_iter().map(|f| Ok(render(&cut.evaluate(doc, f), &view)?.0.to_rgba8())).collect()
+    });
+    let encoder = if built_in.is_some() { "built-in" } else { "ffmpeg" };
+    let written = match built_in {
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(config) => {
+            let sound = want_audio.then(|| crate::cmds_sound::soundtrack(s, from, to, 48_000));
+            crate::mp4::write(&tmp, config, ext == "mov", (w, h), sound, batches, job)
         }
-        None => args.push("-an".as_ref()),
-    }
-    for a in ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p"] {
-        args.push(a.as_ref());
-    }
-    args.extend(codec.iter().map(std::ffi::OsStr::new));
-    if track.is_some() {
-        args.extend(audio_codec.iter().map(std::ffi::OsStr::new));
-    }
-    args.push(tmp.as_os_str());
-    let mut command = std::process::Command::new(&program);
+        #[cfg(target_arch = "wasm32")]
+        Some(never) => match never {},
+        None => (|| {
+            let size = format!("{w}x{h}");
+            let rate = format!("{fps}");
+            // The soundtrack (when the movie has sounds) goes to ffmpeg as a WAV beside the frames.
+            let track = if want_audio { Some(crate::cmds_sound::temp_track(s, from, to)?) } else { None };
+            let mut args: Vec<&std::ffi::OsStr> = Vec::new();
+            for a in ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "-"] {
+                args.push(a.as_ref());
+            }
+            match &track {
+                Some(t) => {
+                    args.extend(["-i".as_ref(), t.0.as_os_str()]);
+                    args.extend(["-map", "0:v", "-map", "1:a"].map(std::ffi::OsStr::new));
+                }
+                None => args.push("-an".as_ref()),
+            }
+            for a in ["-vf", filter, "-pix_fmt", "yuv420p"] {
+                args.push(a.as_ref());
+            }
+            args.extend(codec.iter().map(std::ffi::OsStr::new));
+            if track.is_some() {
+                args.extend(audio_codec.iter().map(std::ffi::OsStr::new));
+            }
+            args.push(tmp.as_os_str());
+            pipe_to_ffmpeg(program, &args, batches, job, to - from + 1, |e| {
+                const GUIDE: &str = "See the guide: Exporting and Publish › Video › Setting up ffmpeg.";
+                const INSTALL: &str = "Install it from ffmpeg.org, or point ANICRAFT_FFMPEG at it";
+                EngineError::State(if oversize {
+                    format!("a {w}×{h} video at {fps} fps is larger or faster than H.264 level 6.2 allows: lower 'scale'. (ffmpeg could make it, but could not be started: {e}.) {GUIDE}")
+                } else if named && ext == "webm" {
+                    format!("the ffmpeg given in 'ffmpeg' could not be started ({e}). {GUIDE}")
+                } else if named {
+                    format!("the ffmpeg given in 'ffmpeg' could not be started ({e}). Leave 'ffmpeg' out to use the built-in MP4 encoder. {GUIDE}")
+                } else {
+                    format!("WebM video is made with ffmpeg, which could not be started ({e}). {INSTALL}, or export .mp4, which needs nothing installed. {GUIDE}")
+                })
+            })
+        })(),
+    };
+    // A cancel that came after the last frame still wins: the existing file stays.
+    let written = written.and_then(|n| crate::publish::tick(job, 0).map(|()| n));
+    let written = match written.and_then(|n| Ok(crate::vfs::rename(&tmp, &path).map(|()| n)?)) {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = crate::vfs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+    let bytes = crate::vfs::len(&path).unwrap_or(0);
+    Ok(cut.noted(json!({"written": path.display().to_string(), "frames": written, "bytes": bytes, "width": w, "height": h, "fps": fps, "audio": want_audio, "encoder": encoder})))
+}
+
+/// Runs ffmpeg with `args`, feeding it `batches` of RGBA frames on its input; `total` frames make
+/// a whole video. `unstartable` words the error when the program can't be started.
+fn pipe_to_ffmpeg(
+    program: &std::ffi::OsStr,
+    args: &[&std::ffi::OsStr],
+    batches: impl Iterator<Item = Result<Vec<Vec<u8>>>>,
+    job: Option<&crate::publish::Control>,
+    total: u32,
+    unstartable: impl FnOnce(std::io::Error) -> EngineError,
+) -> Result<u32> {
+    use std::io::Write;
+    let mut command = std::process::Command::new(program);
     command
-        .args(&args)
+        .args(args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
-    let mut child = crate::video::spawn(&mut command).map_err(|e| {
-        EngineError::State(format!(
-            "AniCraft makes video with ffmpeg, which could not be started ({e}). Install it from ffmpeg.org, or point ANICRAFT_FFMPEG at it. See the guide: Exporting and Publish › Video › Setting up ffmpeg."
-        ))
-    })?;
+    let mut child = crate::video::spawn(&mut command).map_err(unstartable)?;
     // Read ffmpeg's messages as they come, so a full pipe never stalls it.
     let mut err_pipe = child.stderr.take();
     let messages = std::thread::spawn(move || {
@@ -955,28 +1025,25 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
         }
         text
     });
-    let doc = &s.doc;
-    let job = s.job.as_deref();
     let mut written = 0u32;
-    let cut = LeftOut::default();
     let mut failure: Option<EngineError> = None;
     if let Some(mut stdin) = child.stdin.take() {
-        let frames: Vec<u32> = (from..=to).collect();
-        'batches: for batch in frames.chunks(8) {
-            let images: Vec<Vec<u8>> = match batch.par_iter().map(|&f| render(&cut.evaluate(doc, f), &view).map(|(pm, _)| pm.to_rgba8())).collect::<std::result::Result<_, _>>() {
+        'batches: for batch in batches {
+            let images = match batch {
                 Ok(v) => v,
                 Err(e) => {
-                    failure = Some(e.into());
+                    failure = Some(e);
                     break;
                 }
             };
+            let count = images.len() as u64;
             for img in images {
                 if stdin.write_all(&img).is_err() {
                     break 'batches; // ffmpeg stopped reading: its message says why
                 }
                 written += 1;
             }
-            if let Err(e) = crate::publish::tick(job, batch.len() as u64) {
+            if let Err(e) = crate::publish::tick(job, count) {
                 failure = Some(e);
                 break;
             }
@@ -992,30 +1059,22 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
             if child.kill().is_ok() {
                 let _ = child.wait();
             }
-            let _ = crate::vfs::remove_file(&tmp);
             return Err(e.into());
         }
     };
     let log = messages.join().unwrap_or_default();
-    // A cancel that came after the last frame was sent still wins: the existing file stays.
+    // A cancel that came after the last frame was sent still wins over ffmpeg's own result.
     if failure.is_none() && job.is_some_and(|j| j.cancelled()) {
         failure = Some(EngineError::Cancelled);
     }
     if let Some(e) = failure {
-        let _ = crate::vfs::remove_file(&tmp);
         return Err(e);
     }
-    if !status.success() || written != to - from + 1 {
-        let _ = crate::vfs::remove_file(&tmp);
+    if !status.success() || written != total {
         let tail: Vec<&str> = log.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
         return Err(EngineError::Format(format!("ffmpeg could not make the video ({status}): {}", if tail.is_empty() { "no message".to_string() } else { tail.join(" | ") })));
     }
-    if let Err(e) = crate::vfs::rename(&tmp, &path) {
-        let _ = crate::vfs::remove_file(&tmp);
-        return Err(e.into());
-    }
-    let bytes = crate::vfs::len(&path).unwrap_or(0);
-    Ok(cut.noted(json!({"written": path.display().to_string(), "frames": written, "bytes": bytes, "width": w, "height": h, "fps": fps, "audio": track.is_some()})))
+    Ok(written)
 }
 
 fn export_sequence(s: &mut Session, p: &Value) -> Result<Value> {

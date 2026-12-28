@@ -27,7 +27,7 @@ This page is generated from the command registry, so it always matches the versi
 - **Export Frame as SVG…** `file.export_svg` · File › Export
   Parameters: `{path, frame? (in the current scene), confirm?}`
 - **Export Video…** `file.export_video` · File › Export
-  Parameters: `{path (.mp4 or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, Opus in WebM, AAC in MP4), ffmpeg? (path; else ANICRAFT_FFMPEG, else ffmpeg on the PATH), confirm?}`
+  Parameters: ``{path (.mp4, .m4v, .mov or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, AAC in MP4, Opus in WebM), ffmpeg? (path of an ffmpeg to encode with), confirm?} → {written, frames, bytes, width, height, fps, audio, encoder: built-in | ffmpeg}. MP4, M4V and MOV are made by the built-in H.264 and AAC encoders and need nothing installed; ffmpeg makes them only when `ffmpeg` names one, or when the video is larger or faster than H.264 level 6.2 allows. WebM is always made by ffmpeg: `ffmpeg`, else ANICRAFT_FFMPEG, else ffmpeg on the PATH``
 - **Export Sprite Sheet…** `file.export_sprite_sheet` · File › Export
   Parameters: `{path (.png; the frame map goes beside it as .json), from?, to? (movie frames), scale?, columns?, padding?, background?, confirm?}`
 - **Export PNG Sequence…** `file.export_png_sequence` · File › Export

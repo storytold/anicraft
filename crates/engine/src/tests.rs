@@ -3144,6 +3144,190 @@ fn video_export_failed_or_cancelled_leaves_existing_file_intact() {
     assert!(leftovers().is_empty(), "leftover temp files after success: {:?}", leftovers());
 }
 
+/// A scratch folder for video tests, removed when dropped.
+struct VideoDir(std::path::PathBuf);
+
+impl VideoDir {
+    fn new(tag: &str) -> VideoDir {
+        let dir = std::env::temp_dir().join(format!("anicraft-mp4-{tag}-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        VideoDir(dir)
+    }
+    fn path(&self, name: &str) -> String {
+        self.0.join(name).display().to_string()
+    }
+    fn names(&self) -> Vec<String> {
+        std::fs::read_dir(&self.0).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()
+    }
+}
+
+impl Drop for VideoDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Export Video on a computer with no ffmpeg at all.
+fn export_without_ffmpeg(s: &mut Session, dir: &VideoDir, p: Value) -> crate::Result<Value> {
+    crate::cmds_file::export_video_with(s, &p, dir.0.join("no-such-ffmpeg").as_os_str())
+}
+
+/// A movie with an odd stage, `frames` frames long, with a one-second tone when `sound`.
+fn video_movie(dir: &VideoDir, fps: f32, frames: u32, sound: bool) -> Session {
+    let mut s = Session::default();
+    run(&mut s, "file.new", json!({"width": 63, "height": 47, "fps": fps}));
+    if sound {
+        let tone: Vec<f32> = (0..8_000).map(|i| (i as f32 * 0.4).sin() * 0.5).collect();
+        std::fs::write(dir.0.join("tone.wav"), crate::cmds_sound::test_wav(8_000, &tone)).unwrap();
+        let v = run(&mut s, "file.import_to_library", json!({"path": dir.path("tone.wav")}));
+        run(&mut s, "sound.place", json!({"sound": v["sound"], "frame": 0, "sync": "stream"}));
+    }
+    if frames > 1 {
+        run(&mut s, "timeline.insert_frame", json!({"frame": frames - 1}));
+    }
+    assert_eq!(s.doc.frame_count(), frames);
+    s
+}
+
+#[test]
+fn mp4_export_needs_no_ffmpeg_and_reads_back() {
+    use craft_media::isobmff::{ColorInfo, TrackKind, open};
+    let dir = VideoDir::new("read");
+    for (name, fps, frames, sound) in [("a.mp4", 24.0, 30, true), ("b.m4v", 29.97, 11, false), ("c.mov", 12.0, 1, true)] {
+        let mut s = video_movie(&dir, fps, frames, sound);
+        let v = export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path(name)})).unwrap();
+        assert_eq!((v["encoder"].as_str(), v["audio"].as_bool(), v["frames"].as_u64()), (Some("built-in"), Some(sound), Some(u64::from(frames))), "{name}");
+        let bytes = std::fs::read(dir.0.join(name)).unwrap();
+        let file = open(bytes.as_slice()).unwrap();
+        assert_eq!(file.tracks.len(), 1 + usize::from(sound), "{name}");
+        let video = file.tracks.iter().find(|t| t.kind == TrackKind::Video).unwrap();
+        assert_eq!(video.samples.len() as u32, frames, "{name}");
+        let params = video.entries[0].video.as_ref().unwrap();
+        assert_eq!((params.width, params.height), (64, 48), "{name}: odd sizes are padded to even");
+        assert_eq!(params.color, Some(ColorInfo::Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: false }), "{name}");
+        let seconds = f64::from(frames) / f64::from(fps);
+        for t in &file.tracks {
+            let played: u64 = t.edits.iter().map(|e| e.segment_duration).sum();
+            assert!((played as f64 / f64::from(file.timescale) - seconds).abs() < 0.001, "{name}: every track lasts {seconds} s, not {played}");
+        }
+        // The index is ahead of the pictures and sound.
+        let at = |b: &[u8; 4]| bytes.windows(4).position(|w| w == b).unwrap();
+        assert!(at(b"moov") < at(b"mdat"), "{name}");
+    }
+    // `audio` off leaves the sound out.
+    let mut s = video_movie(&dir, 24.0, 4, true);
+    let v = export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path("quiet.mp4"), "audio": false})).unwrap();
+    let file = open(std::fs::read(dir.0.join("quiet.mp4")).unwrap().as_slice()).unwrap();
+    assert_eq!((v["audio"].as_bool(), file.tracks.len()), (Some(false), 1));
+}
+
+#[test]
+fn mp4_keyframes_are_at_most_two_seconds_apart() {
+    let dir = VideoDir::new("keys");
+    let (fps, frames) = (6.0, 40);
+    let mut s = video_movie(&dir, fps, frames, false);
+    export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path("k.mp4")})).unwrap();
+    let file = craft_media::isobmff::open(std::fs::read(dir.0.join("k.mp4")).unwrap().as_slice()).unwrap();
+    let samples = &file.tracks[0].samples;
+    let mut keys: Vec<usize> = samples.iter().enumerate().filter(|(_, s)| s.is_sync).map(|(i, _)| i).collect();
+    assert_eq!(keys.first(), Some(&0));
+    keys.push(samples.len());
+    assert!(keys.windows(2).all(|k| (k[1] - k[0]) as f32 / fps <= 2.0), "{keys:?}");
+}
+
+#[test]
+fn mp4_export_cancelled_leaves_the_existing_file() {
+    let dir = VideoDir::new("cancel");
+    let mut s = video_movie(&dir, 24.0, 20, true);
+    std::fs::write(dir.0.join("kept.mp4"), b"keep-me-intact").unwrap();
+    let before = dir.names().len();
+    let stop = std::sync::Arc::new(crate::publish::Control::default());
+    stop.cancel();
+    s.job = Some(stop);
+    let e = export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path("kept.mp4"), "confirm": true}));
+    assert!(matches!(e, Err(EngineError::Cancelled)), "{e:?}");
+    assert_eq!(std::fs::read(dir.0.join("kept.mp4")).unwrap(), b"keep-me-intact");
+    assert_eq!(dir.names().len(), before, "no temporary file: {:?}", dir.names());
+}
+
+#[test]
+fn oversized_mp4_without_ffmpeg_is_refused_and_writes_nothing() {
+    let dir = VideoDir::new("big");
+    let mut s = Session::default();
+    run(&mut s, "file.new", json!({"width": 1280, "height": 720, "fps": 240}));
+    let e = export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path("big.mp4"), "scale": 4})).unwrap_err().to_string();
+    assert!(e.contains("lower 'scale'") && e.contains("6.2"), "{e}");
+    assert!(dir.names().is_empty(), "{:?}", dir.names());
+}
+
+#[test]
+fn a_missing_ffmpeg_is_explained_for_the_way_it_was_wanted() {
+    let dir = VideoDir::new("why");
+    let mut s = video_movie(&dir, 24.0, 2, false);
+    let webm = export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path("a.webm")})).unwrap_err().to_string();
+    assert!(webm.contains("export .mp4") && webm.contains("Setting up ffmpeg"), "{webm}");
+    let named = s.execute("file.export_video", &json!({"path": dir.path("a.mp4"), "ffmpeg": dir.path("gone")})).unwrap_err().to_string();
+    assert!(named.contains("built-in") && named.contains("Setting up ffmpeg"), "{named}");
+    assert!(dir.names().is_empty(), "{:?}", dir.names());
+}
+
+#[test]
+fn publish_keeps_a_saved_webm_name() {
+    let mut s = Session::default();
+    run(&mut s, "publish.settings_set", json!({"format": "video", "output": "old.webm"}));
+    let v = run(&mut s, "publish.settings_get", json!({}));
+    assert!(v.to_string().contains("old.webm"), "{v}");
+}
+
+/// Where there is an ffmpeg: the built-in encoder's file and ffmpeg's own both decode cleanly,
+/// with the colours of the rendered frame up to the padded edge.
+#[test]
+fn mp4_colours_survive_both_routes() {
+    let program = std::env::var("ANICRAFT_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    if !std::process::Command::new(&program).arg("-version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("no ffmpeg here: colours not compared");
+        return;
+    }
+    let dir = VideoDir::new("colour");
+    let mut s = video_movie(&dir, 24.0, 3, false);
+    // Red, green, blue and grey quarters, out to the right and bottom edges.
+    let areas = [(0, 0, "#ff0000"), (32, 0, "#00ff00"), (0, 24, "#0000ff"), (32, 24, "#808080")];
+    for (x, y, fill) in areas {
+        run(&mut s, "draw.rect", json!({"x": x, "y": y, "w": 32, "h": 24, "fill": fill, "stroke": null}));
+    }
+    let frame = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap().to_rgba8();
+    for (name, route) in [("own.mp4", None), ("x264.mp4", Some(program.clone()))] {
+        let mut p = json!({"path": dir.path(name)});
+        if let Some(route) = &route {
+            p["ffmpeg"] = json!(route);
+        }
+        let v = run(&mut s, "file.export_video", p);
+        assert_eq!(v["encoder"], if route.is_some() { "ffmpeg" } else { "built-in" });
+        let out = std::process::Command::new(&program)
+            .args(["-v", "error", "-i", &dir.path(name), "-frames:v", "1", "-vf", "scale=in_color_matrix=bt709:in_range=tv", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"])
+            .output()
+            .unwrap();
+        assert!(out.status.success() && out.stderr.is_empty(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.stdout.len(), 64 * 48 * 3, "{name}");
+        // The middle of each area, and for our own file the last column and row of the picture as
+        // rendered (ffmpeg pads with black, as it did before, which bleeds into the edge).
+        let edges: &[(usize, usize)] = if route.is_none() { &[(62, 12), (16, 46)] } else { &[] };
+        for &(x, y) in [(16, 12), (48, 12), (16, 36), (48, 36)].iter().chain(edges) {
+            let want = &frame[(y * 63 + x) * 4..][..3];
+            let got = &out.stdout[(y * 64 + x) * 3..][..3];
+            assert!(want.iter().zip(got).all(|(a, b)| a.abs_diff(*b) <= 8), "{name} at {x},{y}: {got:?} is not {want:?}");
+        }
+        if route.is_none() {
+            // The padded column and row repeat the edge.
+            for (x, y, from) in [(63, 12, (62, 12)), (16, 47, (16, 46))] {
+                let got = &out.stdout[(y * 64 + x) * 3..][..3];
+                let edge = &out.stdout[(from.1 * 64 + from.0) * 3..][..3];
+                assert!(got.iter().zip(edge).all(|(a, b)| a.abs_diff(*b) <= 8), "padding at {x},{y}: {got:?} is not {edge:?}");
+            }
+        }
+    }
+}
+
 /// An 8×8 solid red JPEG (made with ffmpeg for this test).
 const TINY_JPEG_HEX: &str = "ffd8ffe000104a46494600010200000100010000fffe000f4c61766336332e322e31303000ffdb0043000804040404040505050505050606060606060606060606060607070708080807070706060707080808080909090808080809090a0a0a0c0c0b0b0e0e0e111114ffc4004c0001010000000000000000000000000000000601010100000000000000000000000000000607100100000000000000000000000000000000110100000000000000000000000000000000ffc00011080008000803012200021100031100ffda000c03010002110311003f008b004d7f7fffd9";
 

@@ -75,6 +75,8 @@ pub mod find;
 pub mod format;
 pub mod history;
 mod merge;
+#[cfg(not(target_arch = "wasm32"))]
+mod mp4;
 pub mod multi;
 pub mod onion;
 pub mod recovery;

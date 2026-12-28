@@ -253,6 +253,16 @@ pub fn write_new(path: &Path, data: impl AsRef<[u8]>) -> io::Result<()> {
     }
 }
 
+/// A new file (never one already there) to write, seek in and read back, for a muxer that moves
+/// its index to the front. On disk only: the web build exports no video.
+pub fn create_new_seekable(path: &Path) -> io::Result<std::fs::File> {
+    check(path, Access::Write)?;
+    if in_memory() {
+        return Err(unsupported("this file can only be written to disk"));
+    }
+    std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path)
+}
+
 /// 16 hex digits an outsider can't guess (the standard library's randomly seeded hasher), for
 /// temporary file names.
 pub fn random_suffix() -> String {

@@ -1,7 +1,7 @@
 //! Video through the user's own ffmpeg (ADR 0116).
 //!
-//! AniCraft holds no video codec. Every picture and sound of a video comes out of an ffmpeg the
-//! user installed, run as a separate program with an argument list (never a shell), found as
+//! AniCraft holds no video decoder. Every picture and sound of an imported video comes out of an
+//! ffmpeg the user installed, run as a separate program with an argument list (never a shell), found as
 //! Export Video finds it. ffmpeg writes uncompressed pictures (binary PPM, which says its own
 //! size) to a pipe; this module reads them with every size checked, so a broken or hostile
 //! program on the other end gives an error, never a crash or an unbounded allocation.
