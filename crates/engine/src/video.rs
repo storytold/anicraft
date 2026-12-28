@@ -122,7 +122,7 @@ pub(crate) fn encoder_args(container: VideoContainer, e: &VideoEncoding) -> Vec<
 
 /// ffmpeg isn't there (or can't run): what to do about it.
 fn not_started(e: &std::io::Error) -> EngineError {
-    EngineError::State(format!("AniCraft reads video with ffmpeg, which could not be started ({e}). Install it from ffmpeg.org, or point ANICRAFT_FFMPEG at it."))
+    EngineError::State(format!("AniCraft reads video with ffmpeg, which could not be started ({e}). Install it from ffmpeg.org, or point ANICRAFT_FFMPEG at it. See the guide: Exporting and Publish › Video › Setting up ffmpeg."))
 }
 
 /// Starts `cmd`, retrying a few times while the system says the program file is busy
