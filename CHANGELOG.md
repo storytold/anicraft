@@ -20,6 +20,9 @@
 * **A damaged agent settings file says why agents can't connect.** When `agents.json` in the
   settings folder can't be read as the agent settings, agents stay out and the status bar now
   shows "AI agents can't connect" with the reason on hover, instead of showing nothing.
+* **Paste Over Frames** (#1084). **Edit › Timeline › Paste Over Frames**, also in the frames'
+  right-click menu, puts copied frames in place of as many others instead of inserting them, so
+  later frames stay in step with the other layers and the sound. **Paste Frames** still inserts.
 * **Saving through a symbolic link keeps the link.** Saving a document whose file is a symbolic
   link now writes the file the link points at, instead of replacing the link with a regular file
   and leaving its target unchanged. A save that fails partway also removes its temporary file

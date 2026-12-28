@@ -488,6 +488,31 @@ fn split_keeps_the_soundtrack(tag: &str, settings: Value, span: u32, cuts: &[u32
     s
 }
 
+/// Pasting a silent frame over part of a Stream silences that frame and no other.
+#[test]
+fn paste_over_silences_only_the_frames_it_replaces() {
+    for (n, settings) in [json!({}), json!({"loop": true}), json!({"repeat": 3}), json!({"effect": "fade_out", "loop": true})].into_iter().enumerate() {
+        let dir = temp_dir(&format!("paste-over-{n}"));
+        let (mut s, id) = session_with_sound(&dir);
+        let mut p = json!({"sound": id, "frame": 1, "sync": "stream"});
+        if let (Value::Object(m), Value::Object(x)) = (&mut p, settings.clone()) {
+            m.extend(x);
+        }
+        run(&mut s, "sound.place", p);
+        run(&mut s, "timeline.insert_frame", json!({"frame": 1, "count": 7}));
+        let whole = left(&export(&mut s, &dir, "whole.wav", json!({})));
+        run(&mut s, "timeline.copy_frames", json!({"frame": 0, "count": 1}));
+        run(&mut s, "timeline.paste_over_frames", json!({"frame": 2}));
+        let pasted = left(&export(&mut s, &dir, "pasted.wav", json!({})));
+        assert_eq!(pasted.len(), whole.len(), "{settings}");
+        for (i, (a, b)) in pasted.iter().zip(&whole).enumerate() {
+            let want = if (2000..3000).contains(&i) { 0.0 } else { *b };
+            assert!((a - want).abs() < 1e-6, "{settings}: sample {i} is {a}, not {want}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 fn sounds_of(s: &Session) -> Vec<anicraft_doc::FrameSound> {
     s.doc.timeline(0).layers[0].keyframes.iter().filter_map(|k| k.sound.clone()).collect()
 }

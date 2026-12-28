@@ -310,11 +310,21 @@ Each drag is one undo step.
 | **Edit › Timeline › Cut Frames** | **Ctrl+Alt+X** |
 | **Edit › Timeline › Copy Frames** | **Ctrl+Alt+C** |
 | **Edit › Timeline › Paste Frames** | **Ctrl+Alt+V** |
+| **Edit › Timeline › Paste Over Frames** | |
 
 After you click in the timeline, plain **Ctrl+X**, **Ctrl+C** and **Ctrl+V** work on frames
 too. Pasting inserts the frames, as in Animate. Frames copied from several layers paste onto
 the layers below the one you paste into, and AniCraft creates any layers that are missing.
 Symbols travel with the frames, even into another document.
+
+**Paste Over Frames** (also in the frames' right-click menu) puts the copied frames in place of
+as many others, starting at the playhead or at the first selected frame. The frames after them
+stay where they are, in step with your other layers and the sound. The layer gets longer only
+when the pasted frames run past its end. A drawing or tween that reaches past the pasted frames
+goes on after them from a new keyframe, and a classic tween that runs into them now ends on the
+first one. A Stream sound and a looping graphic pick up where they would have been; a movie clip
+starts again, as it does whenever it comes back to the stage. AniCraft asks first when a whole
+keyframe with artwork would be replaced.
 
 ### Reverse Frames
 

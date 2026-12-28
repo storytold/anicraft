@@ -1683,7 +1683,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 menus::cmd_item(app, ui, id);
             }
             ui.separator();
-            for id in ["timeline.cut_frames", "timeline.copy_frames", "timeline.paste_frames"] {
+            for id in ["timeline.cut_frames", "timeline.copy_frames", "timeline.paste_frames", "timeline.paste_over_frames"] {
                 menus::cmd_item(app, ui, id);
             }
             for id in ["timeline.reverse_frames", "timeline.convert_to_frame_by_frame", crate::stagger_ui::COMMAND] {
@@ -3384,6 +3384,48 @@ mod tests {
             }
             assert!(!parent.intersects(eye), "Parenting view ({parent:?}) intersects Hide/Show all layers ({eye:?}) at width {width}");
         }
+    }
+
+    /// The frames copied can change under the question (remote control): a yes to one loss isn't
+    /// a yes to a bigger one.
+    #[test]
+    fn a_confirmation_asks_again_when_more_would_be_lost() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.run("draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10}));
+        for f in [2, 4, 6] {
+            app.run("timeline.insert_keyframe", json!({"frame": f}));
+        }
+        // Another layer with the same name and artwork.
+        let layer = app.s.layer;
+        app.run("layer.new", json!({"name": app.s.timeline().layers[0].name}));
+        let twin = app.s.layer;
+        app.run("timeline.move_spans", json!({"layer": layer.0, "from": 0, "to": 6, "by": 0, "layer_by": -1, "copy": true}));
+        app.s.layer = layer;
+        let enter = |app: &mut App| {
+            let key = Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            frame(&ctx, app, vec![key], Modifiers::NONE);
+        };
+        app.s.set_frame(2);
+        app.run("timeline.copy_frames", json!({"frame": 0, "count": 2}));
+        app.invoke("timeline.paste_over_frames");
+        let asked = app.confirm.as_ref().expect("asks").conf.clone();
+        app.s.execute("timeline.copy_frames", &json!({"frame": 0, "count": 4})).unwrap();
+        let before = app.s.doc.clone();
+        enter(&mut app);
+        assert!(app.s.doc == before, "nothing is replaced on the old answer");
+        assert_ne!(app.confirm.as_ref().expect("asks again").conf, asked);
+        // The same loss on other frames is another question too.
+        let asked = app.confirm.as_ref().map(|c| c.conf.clone());
+        app.s.set_frame(0);
+        enter(&mut app);
+        assert!(app.s.doc == before && app.confirm.is_some() && app.confirm.as_ref().map(|c| c.conf.clone()) != asked, "asks again for the new place");
+        // So is the same loss on a layer that looks the same.
+        app.s.layer = twin;
+        enter(&mut app);
+        assert!(app.s.doc == before && app.confirm.is_some(), "asks again for the new layer");
+        enter(&mut app);
+        assert!(app.confirm.is_none() && app.s.doc != before, "the new answer counts");
     }
 
     #[test]

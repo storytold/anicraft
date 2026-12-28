@@ -3943,7 +3943,7 @@ impl App {
             && (c.irreversible || !self.skip_confirm.contains(id))
         {
             self.playing = false;
-            self.confirm = Some(dialogs::PendingConfirm { id: id.to_string(), params, conf: c, dont_ask: false });
+            self.confirm = Some(dialogs::PendingConfirm { id: id.to_string(), params, conf: c, layer: self.s.layer, dont_ask: false });
             return;
         }
         self.perform(id, params);
@@ -4206,11 +4206,12 @@ impl App {
                 let n = v["cleared"].as_u64().unwrap_or(1);
                 self.status_ok(if n == 1 { tr!("Cleared keyframe — {undo} to undo", undo = self.undo_key()).to_string() } else { trn!("Cleared {n} keyframe — {undo} to undo", "Cleared {n} keyframes — {undo} to undo", n, undo = self.undo_key()) });
             }
-            "timeline.copy_frames" | "timeline.cut_frames" | "timeline.paste_frames" => {
+            "timeline.copy_frames" | "timeline.cut_frames" | "timeline.paste_frames" | "timeline.paste_over_frames" => {
                 let n = v["copied"].as_u64().or_else(|| v["cut"].as_u64()).or_else(|| v["pasted"].as_u64()).unwrap_or(0);
                 self.status_ok(match id {
                     "timeline.copy_frames" => trn!("Copied {n} frame", "Copied {n} frames", n),
                     "timeline.cut_frames" => trn!("Cut {n} frame — {undo} to undo", "Cut {n} frames — {undo} to undo", n, undo = self.undo_key()),
+                    "timeline.paste_over_frames" => trn!("Pasted over {n} frame — {undo} to undo", "Pasted over {n} frames — {undo} to undo", n, undo = self.undo_key()),
                     _ => trn!("Pasted {n} frame — {undo} to undo", "Pasted {n} frames — {undo} to undo", n, undo = self.undo_key()),
                 });
             }
@@ -4299,7 +4300,7 @@ impl App {
         if crate::onion::editing(self) && crate::onion::invoke(self, id) {
             return;
         }
-        if id == "timeline.paste_frames"
+        if matches!(id, "timeline.paste_frames" | "timeline.paste_over_frames")
             && let Some(p) = timeline::paste_params(self)
         {
             self.request(id, p);

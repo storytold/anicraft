@@ -1,6 +1,6 @@
 # Command reference
 
-Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 437 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Edit › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
+Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 438 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Edit › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
 
 This page is generated from the command registry, so it always matches the version of AniCraft it came with.
 
@@ -71,6 +71,8 @@ This page is generated from the command registry, so it always matches the versi
   Parameters: `{layer? | layers?: [..], frame?, count?}`
 - **Paste Frames** `timeline.paste_frames` · Edit › Timeline · **Ctrl+Alt+V** (macOS **⌥⌘V**) · changes the document
   Parameters: `{layer?, frame?} (top layer and first frame; default: active layer, playhead)`
+- **Paste Over Frames** `timeline.paste_over_frames` · Edit › Timeline · changes the document
+  Parameters: `{layer?, frame?} (as timeline.paste_frames, but the copied frames replace as many frames, and later ones stay where they are)`
 - **Select All** `edit.select_all` · **Ctrl+A** (macOS **⌘A**)
   Parameters: `{layers?: [ids] (only the artwork on these layers, as selecting their frames on the timeline does; of several, never the camera's or an armature's)} every visible, unlocked layer's artwork at the playhead`
 - **Deselect All** `edit.deselect` · **Ctrl+Shift+A** (macOS **⇧⌘A**)

@@ -2,8 +2,9 @@
 
 use crate::params::*;
 use crate::{CommandSpec, EngineError, MAX_FRAME, Result, Session};
-use anicraft_doc::{ElementId, Keyframe, Layer, LayerId, LayerKind, Tween, TweenKind, evaluate_layer_elements};
+use anicraft_doc::{Document, Element, ElementId, ElementKind, Keyframe, Layer, LayerId, LayerKind, LoopMode, MAX_GROUP_DEPTH, SymbolId, SymbolKind, Tween, TweenKind, evaluate_layer_elements};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -512,6 +513,40 @@ pub(crate) fn insert_keyframe_at(layer: &mut Layer, frame: u32, copy: bool) -> R
     }
     layer.normalize();
     Ok(())
+}
+
+/// How many frames each graphic symbol in the library lasts.
+pub(crate) fn graphic_lengths(doc: &Document) -> HashMap<SymbolId, u32> {
+    doc.library.iter().filter(|x| x.kind == SymbolKind::Graphic).map(|x| (x.id, x.timeline.frame_count())).collect()
+}
+
+/// Moves the graphic instances in `elements`, in groups too, on to what they show `by` frames
+/// into their keyframe's span: cut onto a new keyframe there, they carry on.
+pub(crate) fn play_graphics_on(elements: &mut [Arc<Element>], by: u32, lengths: &HashMap<SymbolId, u32>) {
+    fn walk(elements: &mut [Arc<Element>], by: u32, lengths: &HashMap<SymbolId, u32>, depth: usize) {
+        for e in elements {
+            match &e.kind {
+                ElementKind::Symbol { symbol, loop_mode, first_frame, .. } => {
+                    let Some(&len) = lengths.get(symbol) else { continue };
+                    let shown = loop_mode.local_frame(by, *first_frame, len);
+                    if *loop_mode != LoopMode::SingleFrame
+                        && shown != *first_frame
+                        && let ElementKind::Symbol { first_frame, .. } = &mut Arc::make_mut(e).kind
+                    {
+                        *first_frame = shown;
+                    }
+                }
+                ElementKind::Group { .. } if depth < MAX_GROUP_DEPTH => {
+                    let ElementKind::Group { members } = &mut Arc::make_mut(e).kind else { continue };
+                    for k in members.layers.iter_mut().flat_map(|l| &mut Arc::make_mut(l).keyframes) {
+                        walk(&mut Arc::make_mut(k).elements, by, lengths, depth + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    walk(elements, by, lengths, 0);
 }
 
 /// F6. Over a range (`count`, as with frames selected in the editor) every frame in it becomes a

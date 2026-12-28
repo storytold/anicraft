@@ -496,7 +496,7 @@ pub(crate) fn enabled(app: &App, id: &str) -> bool {
             // With no frame selection it clears the keyframes at the playhead on every layer.
             None => app.s.timeline().layers.iter().any(|l| l.keyframe_starting_at(app.s.frame).is_some()),
         },
-        "timeline.paste_frames" => !app.s.frame_clipboard.is_empty(),
+        "timeline.paste_frames" | "timeline.paste_over_frames" => !app.s.frame_clipboard.is_empty(),
         "tween.add_hint" => app.s.active_layer().and_then(|l| l.hint_tween_at(app.s.frame)).is_some(),
         "tween.clear_hints" => app.s.active_layer().and_then(|l| l.hint_tween_at(app.s.frame).and_then(|(i, _)| l.keyframes.get(i))).is_some_and(|k| !k.hints.is_empty()),
         // With no frame selection it removes the frame at the playhead on every layer.

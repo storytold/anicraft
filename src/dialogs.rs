@@ -4,6 +4,7 @@
 use crate::app::{App, Tool};
 use crate::prefs::{FontChoice, RenderMode, StageRenderer};
 use crate::theme::{T, Type, text, with_type};
+use anicraft_doc::LayerId;
 use anicraft_engine::confirm::Confirmation;
 use anicraft_engine::{CommandSpec, commands};
 use crate::a11y::{self, Named};
@@ -15,6 +16,8 @@ pub struct PendingConfirm {
     pub id: String,
     pub params: Value,
     pub conf: Confirmation,
+    /// The active layer when it was asked, which a command may act on (two can look the same).
+    pub layer: LayerId,
     pub dont_ask: bool,
 }
 
@@ -83,6 +86,14 @@ fn confirm_modal(app: &mut App, ctx: &egui::Context) {
     match decision {
         Some(true) => {
             if let Some(p) = app.confirm.take() {
+                // Remote control (ADR 0104) can change the document, the active layer or the
+                // copied frames under the question: a yes covers only the loss it described, so
+                // ask again.
+                let layer = app.s.layer;
+                if let Some(conf) = app.s.confirmation(&p.id, &p.params).filter(|c| *c != p.conf || layer != p.layer) {
+                    app.confirm = Some(PendingConfirm { conf, layer, ..p });
+                    return;
+                }
                 if p.dont_ask {
                     app.skip_confirm.insert(p.id.clone());
                 }

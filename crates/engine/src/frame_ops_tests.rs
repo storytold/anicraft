@@ -657,3 +657,69 @@ fn stagger_only_splits_motion_when_a_retained_exposure_needs_a_new_start() {
     assert_eq!(keys.iter().map(|k| (k.start, k.duration)).collect::<Vec<_>>(), [(0, 9), (9, 16)]);
     assert!(keys.iter().all(|key| key.motion.is_none()));
 }
+
+/// Wherever they land, the pasted frames show what was copied, every other frame shows what it
+/// did, no frame is lost, and the layer reaches the paste's end.
+#[test]
+fn paste_over_replaces_as_many_frames_and_moves_no_others() {
+    let make = || session(vec![key(0, 2, vec![el(1, 0.0)]), key(5, 7, vec![el(2, 40.0)]), key(12, 8, vec![el(3, 90.0)])]);
+    let places = |s: &Session, f| shown(s, f).into_iter().map(|(_, m)| m).collect::<Vec<_>>();
+    let has_frame = |s: &Session, f| s.doc.timeline(0).layers[0].keyframe_index_at(f).is_some();
+    // A held drawing, and ranges that end, start and are broken by frames the layer lacks.
+    for (from, count) in [(13, 4), (1, 3), (3, 4), (1, 6)] {
+        for at in 0..=25 {
+            let mut s = make();
+            let before = make();
+            s.execute("timeline.copy_frames", &json!({"frame": from, "count": count})).unwrap();
+            s.execute("timeline.paste_over_frames", &json!({"frame": at})).unwrap();
+            for f in 0..40 {
+                let source = if (at..at + count).contains(&f) { from + f - at } else { f };
+                assert_eq!(places(&s, f), places(&before, source), "{count} frames from {from} over {at}, at frame {f}");
+                assert!(has_frame(&s, f) || !has_frame(&before, f), "{count} frames from {from} over {at} took frame {f} away");
+            }
+            assert_eq!(s.frame_count(), before.frame_count().max(at + count), "{count} frames from {from} over {at}");
+            s.undo().unwrap();
+            assert_eq!(s.doc.timeline(0), before.doc.timeline(0), "one undo step");
+        }
+    }
+    // The last frame a timeline can have is a frame like the others; there is none after it.
+    let mut s = session(vec![key(0, crate::MAX_FRAME + 1, vec![el(1, 0.0)])]);
+    s.execute("timeline.copy_frames", &json!({"frame": 0, "count": 1})).unwrap();
+    s.execute("timeline.paste_over_frames", &json!({"frame": crate::MAX_FRAME})).unwrap();
+    assert_eq!(s.frame_count(), crate::MAX_FRAME + 1);
+    s.execute("timeline.copy_frames", &json!({"frame": 0, "count": 2})).unwrap();
+    assert!(s.execute("timeline.paste_over_frames", &json!({"frame": crate::MAX_FRAME})).is_err());
+}
+
+/// A graphic held past the pasted frames carries on where it would have been, in a group too.
+#[test]
+fn paste_over_leaves_a_graphic_playing_in_step() {
+    let run = |s: &mut Session, id: &str, p: Value| s.execute(id, &p).unwrap_or_else(|e| panic!("{id} {p}: {e}"));
+    let movie = |s: &Session| (0..12).map(|f| anicraft_doc::evaluate(&s.doc, f).items.iter().map(|i| (i.transform.m, i.path.bounds().width())).collect::<Vec<_>>()).collect::<Vec<_>>();
+    for (mode, grouped) in [("loop", false), ("play_once", false), ("loop", true)] {
+        let mut s = Session::default();
+        run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10, "object": true}));
+        let symbol = run(&mut s, "modify.convert_to_symbol", json!({"name": "Walk", "kind": "graphic"}))["symbol"].clone();
+        run(&mut s, "element.set_loop", json!({"loop": mode}));
+        run(&mut s, "symbol.edit", json!({"symbol": symbol}));
+        for f in 1..3 {
+            run(&mut s, "timeline.insert_blank_keyframe", json!({"frame": f}));
+            run(&mut s, "timeline.goto", json!({"frame": f}));
+            run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 10 + 10 * f, "h": 10, "object": true}));
+        }
+        run(&mut s, "symbol.exit", json!({}));
+        run(&mut s, "timeline.goto", json!({"frame": 0}));
+        if grouped {
+            run(&mut s, "edit.select_all", json!({}));
+            run(&mut s, "modify.group", json!({}));
+        }
+        run(&mut s, "timeline.insert_frame", json!({"frame": 0, "count": 11}));
+        let before = movie(&s);
+        assert_ne!(before[0], before[1], "the graphic plays");
+        run(&mut s, "timeline.copy_frames", json!({"frame": 0, "count": 1}));
+        run(&mut s, "timeline.paste_over_frames", json!({"frame": 4}));
+        let after = movie(&s);
+        assert_eq!(after[4], before[0], "{mode}: the pasted frame shows");
+        assert_eq!((&after[..4], &after[5..]), (&before[..4], &before[5..]), "{mode}, grouped: {grouped}");
+    }
+}

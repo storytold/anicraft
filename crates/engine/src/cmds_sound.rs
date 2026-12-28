@@ -7,7 +7,7 @@ use crate::params::*;
 use crate::{CommandSpec, EngineError, MAX_FRAME, Result, Session};
 use anicraft_doc::audio::{Voice, mix, wav};
 use anicraft_doc::sound::{self, MAX_ENVELOPE_POINTS, MAX_ENVELOPE_SECONDS, MAX_REPEAT, clean_points, frame_start};
-use anicraft_doc::{EnvelopePoint, FrameSound, LayerKind, Sound, SoundEffect, SoundId, SoundSync, Timeline};
+use anicraft_doc::{Document, EnvelopePoint, FrameSound, Keyframe, LayerKind, Sound, SoundEffect, SoundId, SoundSync, Timeline};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -370,39 +370,24 @@ fn split_points(pts: &[EnvelopePoint], t: f64) -> (Vec<EnvelopePoint>, Vec<Envel
     (clean_points(&before), clean_points(&after))
 }
 
-/// Split Audio (ADR 0140, #502): the Stream sound playing at the frame is cut there. A
-/// keyframe is made at the frame (holding what the frame showed, as F6 does), and its sound
-/// carries on from where the first half stops, so the movie sounds as before and each half can
-/// then be moved, trimmed or faded alone.
+/// The two halves of `fs`, the Stream sound on keyframe `k`, cut at `frame`, and the seconds of
+/// it before the cut. Played one after the other they sound as it did.
 ///
 /// A sound played once is cut by its points: the first half's out point and the second half's
 /// in point are the cut. A sound that repeats or loops can't end part-way through a play by
 /// its points, so the first half stays as it is (its span ends it at the cut) and the second
 /// half starts part-way into a play ([`FrameSound::offset_frames`]) with the repeats that were
 /// left. An effect is divided: each half gets the points of its own stretch.
-fn split(s: &mut Session, p: &Value) -> Result<Value> {
-    let (lid, frame) = target(s, p)?;
-    let lid = lid.unwrap_or(s.layer);
-    let fps = s.doc.stage.fps;
-    let rest = s.doc.frame_count().saturating_sub(s.doc.scene_start(s.scene));
-    let layer = s.timeline().layer(lid).ok_or_else(|| EngineError::State(format!("no layer with id {}", lid.0)))?;
-    let k = layer.keyframe_at(frame).ok_or_else(|| EngineError::State(format!("frame {} is empty on this layer", frame + 1)))?;
-    let fs = k.sound.clone().filter(|f| f.sync != SoundSync::Stop).ok_or_else(|| EngineError::State(format!("the keyframe at frame {} has no sound to split: put the playhead on a layer's sound", k.start + 1)))?;
-    if fs.sync != SoundSync::Stream {
-        return Err(EngineError::State(format!("Split Audio cuts Stream sounds: this one's Sync is {}, so it plays on whatever its frames do. Set Sync to Stream first", fs.sync.label())));
-    }
-    if frame == k.start {
-        return Err(EngineError::State("the sound starts on this frame: move the playhead to where it should be cut".into()));
-    }
-    let snd = s.doc.sound(fs.sound).cloned().ok_or_else(|| EngineError::State("the keyframe's sound is no longer in the library".into()))?;
-    let (start, duration) = (k.start, k.duration);
+pub(crate) fn cut_stream(doc: &Document, k: &Keyframe, fs: &FrameSound, frame: u32) -> Result<(FrameSound, FrameSound, f64)> {
+    let fps = doc.stage.fps;
+    let snd = doc.sound(fs.sound).ok_or_else(|| EngineError::State("the keyframe's sound is no longer in the library".into()))?;
     let rate = snd.rate.max(1);
     let (first, len) = fs.window(snd.frames);
     if len == 0 {
         return Err(EngineError::State("the sound's in and out points leave nothing to split".into()));
     }
     // Where the cut falls: frames of the sound from where it is first heard, and seconds.
-    let cut = frame_start(u64::from(frame - start), fps, rate);
+    let cut = frame_start(u64::from(frame - k.start), fps, rate);
     let cut_sec = cut as f64 / f64::from(rate);
     let at = fs.offset(snd.frames).saturating_add(cut);
     let plays = if fs.looping { u64::MAX } else { u64::from(fs.repeat.clamp(1, MAX_REPEAT)) };
@@ -420,12 +405,33 @@ fn split(s: &mut Session, p: &Value) -> Result<Value> {
         b.offset_frames = at % len;
     }
     // The effect over the time the sound was heard, as points; one point is a level that both
-    // halves keep as it is.
-    let pts = fs.effect.points(fs.heard_seconds(&snd, duration, rest.saturating_sub(start), fps));
+    // halves keep as it is. (A stream is heard over its span, whatever is left of the movie.)
+    let pts = fs.effect.points(fs.heard_seconds(snd, k.duration, k.duration, fps));
     if pts.len() > 1 {
         let (before, after) = split_points(&pts, cut_sec);
         (a.effect, b.effect) = (SoundEffect::Custom(before), SoundEffect::Custom(after));
     }
+    Ok((a, b, cut_sec))
+}
+
+/// Split Audio (ADR 0140, #502): the Stream sound playing at the frame is cut there. A
+/// keyframe is made at the frame (holding what the frame showed, as F6 does), and its sound
+/// carries on from where the first half stops, so the movie sounds as before and each half can
+/// then be moved, trimmed or faded alone ([`cut_stream`]).
+fn split(s: &mut Session, p: &Value) -> Result<Value> {
+    let (lid, frame) = target(s, p)?;
+    let lid = lid.unwrap_or(s.layer);
+    let layer = s.timeline().layer(lid).ok_or_else(|| EngineError::State(format!("no layer with id {}", lid.0)))?;
+    let k = layer.keyframe_at(frame).ok_or_else(|| EngineError::State(format!("frame {} is empty on this layer", frame + 1)))?;
+    let fs = k.sound.clone().filter(|f| f.sync != SoundSync::Stop).ok_or_else(|| EngineError::State(format!("the keyframe at frame {} has no sound to split: put the playhead on a layer's sound", k.start + 1)))?;
+    if fs.sync != SoundSync::Stream {
+        return Err(EngineError::State(format!("Split Audio cuts Stream sounds: this one's Sync is {}, so it plays on whatever its frames do. Set Sync to Stream first", fs.sync.label())));
+    }
+    if frame == k.start {
+        return Err(EngineError::State("the sound starts on this frame: move the playhead to where it should be cut".into()));
+    }
+    let (start, duration) = (k.start, k.duration);
+    let (a, b, cut_sec) = cut_stream(&s.doc, k, &fs, frame)?;
     let layer = s.layer_mut(Some(lid))?;
     crate::cmds_timeline::insert_keyframe_at(layer, frame, true)?;
     for (at, fs) in [(start, a), (frame, b.clone())] {
@@ -433,7 +439,7 @@ fn split(s: &mut Session, p: &Value) -> Result<Value> {
             k.sound = Some(fs);
         }
     }
-    let (in_sec, out_sec, offset_sec) = trim_json(&b, Some(&snd));
+    let (in_sec, out_sec, offset_sec) = trim_json(&b, s.doc.sound(b.sound));
     Ok(json!({"layer": lid.0, "first": {"keyframe": start, "duration": frame - start}, "second": {"keyframe": frame, "duration": start + duration - frame, "repeat": b.repeat, "loop": b.looping, "in_sec": in_sec, "out_sec": out_sec, "offset_sec": offset_sec}, "cut_sec": cut_sec}))
 }
 

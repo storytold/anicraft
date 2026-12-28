@@ -7,14 +7,16 @@
 //!   the same keyframe logic as F6, so a span that starts before the selection, or is
 //!   mid-tween, comes out as it looks there.
 //! * Paste inserts (later frames move right), which is what Animate's Paste Frames does and so
-//!   what its users expect. Several copied layers land on the target layer and the ones below
-//!   it; missing layers are created. Pasted elements get fresh ids, mapped consistently within
-//!   one paste so tweens between pasted keys still pair up, and symbols they need come along
-//!   (also from another document).
+//!   what its users expect. Paste Over puts the frames in place of as many others instead, so
+//!   what follows keeps its time (#1084). In both, several copied layers land on the target
+//!   layer and the ones below it; missing layers are created. Pasted elements get fresh ids,
+//!   mapped consistently within one paste so tweens between pasted keys still pair up, and
+//!   symbols they need come along (also from another document).
 
-use crate::cmds_timeline::{count_param, insert_keyframe_at, remove_frame, shift_after, target, target_layers};
+use crate::cmds_sound::cut_stream;
+use crate::cmds_timeline::{count_param, graphic_lengths, insert_keyframe_at, play_graphics_on, remove_frame, shift_after, target, target_layers};
 use crate::{CommandSpec, EngineError, MAX_FRAME, Result, Session};
-use anicraft_doc::{Element, ElementId, Keyframe, Layer, LayerId};
+use anicraft_doc::{Document, Element, ElementId, Keyframe, Layer, LayerId, SoundSync};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,7 +26,8 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         c("timeline.cut_frames", "Cut Frames", "Edit/Timeline", Some("Ctrl+Alt+X"), "{layer? | layers?: [..], frame?, count?}", true, cut_frames as crate::RunFn),
         c("timeline.copy_frames", "Copy Frames", "Edit/Timeline", Some("Ctrl+Alt+C"), "{layer? | layers?: [..], frame?, count?}", false, copy_frames),
-        c("timeline.paste_frames", "Paste Frames", "Edit/Timeline", Some("Ctrl+Alt+V"), "{layer?, frame?} (top layer and first frame; default: active layer, playhead)", true, paste_frames),
+        c("timeline.paste_frames", "Paste Frames", "Edit/Timeline", Some("Ctrl+Alt+V"), "{layer?, frame?} (top layer and first frame; default: active layer, playhead)", true, |s, p| paste(s, p, false)),
+        c("timeline.paste_over_frames", "Paste Over Frames", "Edit/Timeline", None, "{layer?, frame?} (as timeline.paste_frames, but the copied frames replace as many frames, and later ones stay where they are)", true, |s, p| paste(s, p, true)),
     ]
 }
 
@@ -111,14 +114,61 @@ fn cut_frames(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"cut": s.frame_clipboard.count, "layers": s.frame_clipboard.layers.len()}))
 }
 
-fn paste_frames(s: &mut Session, p: &Value) -> Result<Value> {
+/// Cuts `layer` at `frame` with a keyframe, as Insert Keyframe does, with what was playing there
+/// carrying on from it: a graphic at the frame it was showing, a Stream sound at its place.
+fn cut_at(doc: &Document, layer: &mut Layer, frame: u32) -> Result<()> {
+    let Some(k) = layer.keyframe_at(frame).filter(|k| k.start < frame).cloned() else { return Ok(()) };
+    // (A sound that has ended by then, or is gone from the library, has nothing to carry on.)
+    let halves = k.sound.as_ref().filter(|f| f.sync == SoundSync::Stream).and_then(|f| cut_stream(doc, &k, f, frame).ok());
+    insert_keyframe_at(layer, frame, true)?;
+    if let Some(new) = layer.keyframe_starting_at(frame).and_then(|i| layer.keyframe_mut(i)) {
+        play_graphics_on(&mut new.elements, frame - k.start, &graphic_lengths(doc));
+    }
+    if let Some((before, after, _)) = halves {
+        for (at, half) in [(k.start, before), (frame, after)] {
+            if let Some(k) = layer.keyframe_starting_at(at).and_then(|i| layer.keyframe_mut(i)) {
+                k.sound = Some(half);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Clears `from..to` of the layer at `row` for `keys` to take its place. The layer is cut at
+/// both ends, so what lies outside stays; frames the keys don't cover are left blank rather than
+/// taken away.
+fn clear_for(s: &mut Session, row: usize, keys: &[Arc<Keyframe>], from: u32, to: u32) -> Result<()> {
+    let Some(mut slot) = s.timeline().layers.get(row).cloned() else { return Ok(()) };
+    let layer = Arc::make_mut(&mut slot);
+    // The far end first: it is a copy of what shows there, which a cut before it could change.
+    for edge in [to, from] {
+        cut_at(&s.doc, layer, edge)?;
+    }
+    layer.keyframes.retain(|k| k.start < from || k.start >= to);
+    let mut next = from;
+    for (start, end) in keys.iter().map(|k| (k.start, k.end())).chain([(to, to)]) {
+        if next < start {
+            layer.keyframes.push(Arc::new(Keyframe::new(next, start - next)));
+        }
+        next = next.max(end);
+    }
+    if let Some(l) = crate::editing::edited_mut(&mut s.doc, s.scene, &s.editing)?.layers.get_mut(row) {
+        *l = slot;
+    }
+    Ok(())
+}
+
+/// Pastes the copied frames: inserted, or with `over` in place of as many frames.
+fn paste(s: &mut Session, p: &Value, over: bool) -> Result<Value> {
     if s.frame_clipboard.is_empty() {
         return Err(EngineError::State("no frames have been copied".into()));
     }
     let (top, frame) = target(s, p)?;
     let top = top.unwrap_or(s.layer);
     let clip = s.frame_clipboard.clone();
-    if frame.saturating_add(clip.count) > MAX_FRAME || s.frame_count().saturating_add(clip.count) > MAX_FRAME {
+    // Pasted over, frames may reach the last one there is, `MAX_FRAME` itself.
+    let too_long = if over { frame.saturating_add(clip.count) > MAX_FRAME + 1 } else { frame.max(s.frame_count()).saturating_add(clip.count) > MAX_FRAME };
+    if too_long {
         return Err(EngineError::State("the timeline would grow past its maximum length".into()));
     }
     let mut row = s.timeline().layers.iter().position(|l| l.id == top).ok_or_else(|| EngineError::State(format!("no layer with id {}", top.0)))?;
@@ -154,12 +204,17 @@ fn paste_frames(s: &mut Session, p: &Value) -> Result<Value> {
             }
             keys.push(Arc::new(k));
         }
+        if over {
+            clear_for(s, row, &keys, frame, frame + clip.count)?;
+        }
         let Some(layer) = crate::editing::edited_mut(&mut s.doc, s.scene, &s.editing).ok().and_then(|tl| tl.layers.get_mut(row).map(Arc::make_mut)) else { continue };
         crate::cmds_camera::keys_fit(layer.kind, keys.iter().map(|k| &**k))?;
-        if layer.keyframe_index_at(frame).is_some() {
-            insert_keyframe_at(layer, frame, true)?;
+        if !over {
+            if layer.keyframe_index_at(frame).is_some() {
+                insert_keyframe_at(layer, frame, true)?;
+            }
+            shift_after(layer, frame, i64::from(clip.count));
         }
-        shift_after(layer, frame, i64::from(clip.count));
         layer.keyframes.extend(keys);
         layer.normalize();
         pasted.push(layer.id.0);

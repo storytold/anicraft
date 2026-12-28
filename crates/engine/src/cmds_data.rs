@@ -16,9 +16,8 @@ use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session};
 use anicraft_doc::data::{MAX_BINDINGS, MAX_SPAN, MAX_TABLES, MAX_VALUE, with_values};
 use anicraft_doc::motion::MAX_KEYS;
-use anicraft_doc::{Binding, BoundProperty, DataId, DataTable, Document, Element, ElementId, ElementKind, Interp, LayerId, LayerKind, LibraryItem, LoopMode, SymbolId, SymbolKind, Timeline};
+use anicraft_doc::{Binding, BoundProperty, DataId, DataTable, Document, Element, ElementId, ElementKind, Interp, LayerId, LayerKind, LibraryItem, SymbolKind, Timeline};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -488,7 +487,7 @@ fn bake_one(s: &mut Session, id: ElementId, property: Option<BoundProperty>) -> 
         }
     }
     // A graphic instance cut onto a new keyframe carries on from the frame it was showing.
-    let lengths: HashMap<SymbolId, u32> = s.doc.library.iter().filter(|x| x.kind == SymbolKind::Graphic).map(|x| (x.id, x.timeline.frame_count())).collect();
+    let lengths = crate::cmds_timeline::graphic_lengths(&s.doc);
     let (first, end) = (found.first, found.first.saturating_add(found.life));
     let layer = s.layer_mut(Some(found.layer))?;
     for &f in &cuts {
@@ -496,17 +495,7 @@ fn bake_one(s: &mut Session, id: ElementId, property: Option<BoundProperty>) -> 
         let from = layer.keyframe_at(f).map_or(f, |k| k.start);
         crate::cmds_timeline::insert_keyframe_at(layer, f, true)?;
         let Some(k) = layer.keyframe_starting_at(f).and_then(|i| layer.keyframe_mut(i)) else { continue };
-        for e in &mut k.elements {
-            let ElementKind::Symbol { symbol, loop_mode, first_frame, .. } = &e.kind else { continue };
-            let Some(&len) = lengths.get(symbol) else { continue };
-            let shown = loop_mode.local_frame(f - from, *first_frame, len);
-            if *loop_mode != LoopMode::SingleFrame
-                && shown != *first_frame
-                && let ElementKind::Symbol { first_frame, .. } = &mut Arc::make_mut(e).kind
-            {
-                *first_frame = shown;
-            }
-        }
+        crate::cmds_timeline::play_graphics_on(&mut k.elements, f - from, &lengths);
     }
     // Every keyframe that holds the instance gets it as the bindings show it there.
     let at = layer.keyframes.partition_point(|k| k.start < first);
