@@ -126,8 +126,8 @@ message:
 * **The Flatpak says ffmpeg isn't found** even though it is installed: using ffmpeg from the
   Flatpak build is still being verified. Its sandbox may prevent it from running an ffmpeg
   installed on your computer, and no ffmpeg binary is included inside the Flatpak itself, so do
-  not rely on WebM export from it yet: export MP4, which needs no ffmpeg, or use the `.deb`,
-  `.rpm`, AppImage or `.tar.gz` build.
+  not rely on WebM export from it yet: export MP4, which needs no ffmpeg, to Documents, Pictures
+  or Videos, or use the `.deb`, `.rpm`, AppImage or `.tar.gz` build.
 * **The web version** can't export video yet. Export an animated GIF, animated PNG or WebP, a PNG
   sequence or an HTML page instead.
 

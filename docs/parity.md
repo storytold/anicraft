@@ -382,7 +382,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Video with an alpha channel | **missing** | P-045. |
 | A playback component that loads video while the movie plays | **won't do** | It belongs to a retired runtime. The HTML export could carry a `<video>` element: P-045. |
 | FLV and F4V encoding and cue points | **won't do** | Retired formats. |
-| Export video (MP4, WebM, MOV) | **done** | MP4 and MOV with our own encoders ([ADR 0149](adr/0149-built-in-mp4-encoder.md)), WebM through the user's ffmpeg; the reference app sends this to a separate encoder app. |
+| Export video (MP4, WebM, MOV) | **done** | MP4 and MOV with our own encoders ([ADR 0149](adr/0149-mp4-video-is-made-by-our-own-encoder.md)), WebM through the user's ffmpeg; the reference app sends this to a separate encoder app. |
 | Video from Animate files | **partial** | Screen Video opens as a still; other codecs are named in the report. |
 | Video in the web build | **missing** | No ffmpeg in a browser; the built-in MP4 encoder is not enabled there (P-045). |
 

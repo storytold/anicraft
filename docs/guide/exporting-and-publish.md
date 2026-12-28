@@ -155,8 +155,9 @@ The `.deb`, `.rpm`, AppImage and `.tar.gz` builds of AniCraft use the ffmpeg on 
 
 **The Flatpak is the exception.** Using ffmpeg from the Flatpak build is still being verified: it
 runs in a sandbox, which may prevent it from starting an ffmpeg installed on your computer, and no
-ffmpeg binary is included inside the Flatpak itself. MP4 export needs no ffmpeg. Do not rely on
-WebM export from the Flatpak yet: use one of the other packages for it, or export MP4.
+ffmpeg binary is included inside the Flatpak itself. Do not rely on WebM
+export from the Flatpak yet: use one of the other packages for it. MP4 needs no ffmpeg; save it in
+Documents, Pictures or Videos, the folders the sandbox lets AniCraft write beside a file in.
 
 Then check it (see [Check that it works](#check-that-it-works)).
 

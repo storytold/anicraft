@@ -20,7 +20,7 @@ description: |-
   Open-source, native 2D animation studio.
   Vector drawing tools, a layered timeline with keyframes and classic, shape
   and motion tweens, symbols and a library; opens FLA and XFL documents;
-  exports PNG, GIF, SVG, sprite sheets, Lottie and (with ffmpeg) video.
+  exports PNG, GIF, SVG, sprite sheets, Lottie and video.
   Includes anicraft-cli, a headless renderer, command runner and MCP server.
 
 # The binaries link glibc, libgcc_s and ALSA (libasound, for sound through cpal; PulseAudio and
