@@ -75,10 +75,14 @@ AniCraft makes **MP4** video itself, so there is nothing else to install. **WebM
   Settings for a silent video.
 * MP4 colour is BT.709 (limited range), and the file says so, so players show it consistently.
 * Odd sizes are padded to even ones, which most video formats need.
-* A very large or fast video is beyond what AniCraft's encoder can write (H.264 level 6.2,
-  roughly beyond 8192×4352, less at high frame rates). AniCraft then uses your ffmpeg if it
-  finds one; otherwise it stops before drawing any frame and asks you to lower the **Scale**.
-  Some of the settings below need ffmpeg too.
+* A frame can be at most 16,777,216 pixels (as many as 4096×4096), so 8K (7680×4320) can't be
+  exported as video at all, and an MP4 side can be at most 16384 pixels. AniCraft stops and asks
+  you to lower the **Scale**.
+* Its own encoder takes 4K (3840×2160) up to at least 120 frames a second. A much larger and
+  faster video, such as 4K at 240 frames a second at the automatic quality, is more than it
+  takes: AniCraft then uses your ffmpeg if it finds one; otherwise it stops before drawing any
+  frame and asks you to lower the **Scale** or raise the **Quality** number. Some of the
+  settings below need ffmpeg too.
 * On the command line, the `ffmpeg` parameter makes an MP4 with that ffmpeg instead. Setting
   `ANICRAFT_FFMPEG` alone doesn't. The result's `encoder` says which one ran: `built-in` or
   `ffmpeg`.

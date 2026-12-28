@@ -45,7 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Video…",
             menu: "File/Export",
             shortcut: None,
-            params: "{path (.mp4, .m4v, .mov or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, AAC in MP4, Opus in WebM), crf? (quality, lower is better: 0 to 51 for MP4, default 14; 0 to 63 for WebM, default 30), max_bitrate? (kbit/s, 50 to 200000: the video stream's limit, sound not counted; MP4 keeps to it over a 2 s buffer, and the built-in encoder also aims for it, so simple animation can come out bigger than without; WebM aims to stay under it and hard content can go above), keyframe_interval? (the most frames between keyframes, 1 to 3600; MP4 default: 2 seconds' worth), h264_profile? (MP4 only: baseline | main | high (default) | high422 | high444), pixel_format? (yuv420p (default) | yuv422p | yuv444p), ffmpeg? (path of an ffmpeg to encode with), confirm?} → {written, frames, bytes, width, height, fps, audio, encoder: built-in | ffmpeg, encoding (the settings used)}. MP4, M4V and MOV are made by the built-in H.264 and AAC encoders and need nothing installed. ffmpeg makes them only when the ffmpeg parameter names one, when the video is larger or faster than H.264 level 6.2 allows, or for what the built-in encoder lacks: crf 0, crf with max_bitrate, the high422 and high444 profiles, and yuv422p or yuv444p; its own default crf for MP4 is 18. WebM is always made by ffmpeg: the one given, else ANICRAFT_FFMPEG, else ffmpeg on the PATH",
+            params: "{path (.mp4, .m4v, .mov or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, AAC in MP4, Opus in WebM), crf? (quality, lower is better: 0 to 51 for MP4, default 14; 0 to 63 for WebM, default 30), max_bitrate? (kbit/s, 50 to 200000: the video stream's limit, sound not counted; MP4 keeps to it over a 2 s buffer, and the built-in encoder also aims for it, so simple animation can come out bigger than without; WebM aims to stay under it and hard content can go above), keyframe_interval? (the most frames between keyframes, 1 to 3600; MP4 default: 2 seconds' worth), h264_profile? (MP4 only: baseline | main | high (default) | high422 | high444), pixel_format? (yuv420p (default) | yuv422p | yuv444p), ffmpeg? (path of an ffmpeg to encode with), confirm?} → {written, frames, bytes, width, height, fps, audio, encoder: built-in | ffmpeg, encoding (the settings used)}. MP4, M4V and MOV are made by the built-in H.264 and AAC encoders and need nothing installed. ffmpeg makes them only when the ffmpeg parameter names one, when the video is larger or faster than the built-in encoder takes at its quality, or for what the built-in encoder lacks: crf 0, crf with max_bitrate, the high422 and high444 profiles, and yuv422p or yuv444p; its own default crf for MP4 is 18. No video frame can be larger than 16777216 pixels (4096x4096), nor an MP4 side longer than 16384. WebM is always made by ffmpeg: the one given, else ANICRAFT_FFMPEG, else ffmpeg on the PATH",
             mutates: false,
             run: export_video,
         },
@@ -878,6 +878,9 @@ pub(crate) fn ffmpeg_program(p: &Value) -> Result<std::ffi::OsString> {
     Ok(crate::video::program(opt_str(p, "ffmpeg")?))
 }
 
+/// The longest side either H.264 encoder takes, built-in or x264.
+const MAX_H264_EDGE: u32 = 16_384;
+
 /// Export Video. `.mp4`, `.m4v` and `.mov` are made by the built-in H.264 and AAC encoders
 /// (ADR 0149); `.webm` (VP9) is made by the user's own ffmpeg, as is an MP4 when the caller
 /// names one, or when the video or a setting is past what the built-in encoder does. Frames
@@ -910,6 +913,14 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
     }
     let view = View::stage(&s.doc, scale_param(p)?);
     let (w, h, fps) = (view.width, view.height, s.doc.stage.fps);
+    // Past these no route makes the file: the renderer draws no larger frame, and neither H.264
+    // encoder takes a longer side.
+    if u64::from(w) * u64::from(h) > anicraft_render::MAX_PIXELS {
+        return Err(EngineError::Param(format!("{}: lower 'scale'", anicraft_render::RenderError::TooLarge(w, h))));
+    }
+    if container == VideoContainer::Mp4 && w.max(h) > MAX_H264_EDGE {
+        return Err(EngineError::Param(format!("a {w}×{h} MP4 is too large (an H.264 side is at most {MAX_H264_EDGE} pixels): lower 'scale'")));
+    }
     let want_audio = opt_bool(p, "audio")?.unwrap_or(true) && anicraft_doc::sound::has_sounds(&s.doc);
     let named = opt_str(p, "ffmpeg")?.is_some_and(|f| !f.trim().is_empty());
     // The route is settled here, before anything renders: the built-in encoder's settings, or,

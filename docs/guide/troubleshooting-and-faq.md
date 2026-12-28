@@ -102,8 +102,10 @@ built without sound playback; use a release build.
 ## Video export doesn't work
 
 **File › Export › Export Video…** makes MP4 itself. It uses ffmpeg, which you install yourself,
-for WebM, and for an MP4 too large or fast for H.264 level 6.2 (roughly beyond 8192×4352). If it
-asks you to lower the scale, set a smaller **Scale** in Publish Settings, or install ffmpeg.
+for WebM, for some encoder settings, and for an MP4 larger and faster than its own encoder takes
+(such as 4K at 240 frames a second at the automatic quality). A frame of more than 16,777,216
+pixels (8K, for one) can't be exported at all, with or without ffmpeg. If it asks you to lower
+the scale, set a smaller **Scale** in Publish Settings.
 For a message about ffmpeg, install it so it is on your `PATH`, or set the environment variable
 `ANICRAFT_FFMPEG` to the full path of the `ffmpeg` program. The steps for each system are in
 [Setting up ffmpeg](exporting-and-publish.md#setting-up-ffmpeg). Find the cause that matches your

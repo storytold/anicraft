@@ -3294,6 +3294,13 @@ fn mp4_export_needs_no_ffmpeg_and_reads_back() {
             let played: u64 = t.edits.iter().map(|e| e.segment_duration).sum();
             assert!((played as f64 / f64::from(file.timescale) - seconds).abs() < 0.001, "{name}: every track lasts {seconds} s, not {played}");
         }
+        // The brand names the container: QuickTime for .mov.
+        assert_eq!(&bytes[8..12] == b"qt  ", name.ends_with(".mov"), "{name}: {:?}", &bytes[4..12]);
+        // AAC needs the packet before each one, which the track says.
+        if let Some(a) = file.tracks.iter().find(|t| t.kind == TrackKind::Audio) {
+            let roll = a.sample_groups.iter().find(|g| g.grouping_type.0 == *b"roll");
+            assert!(roll.is_some_and(|g| g.descriptions.first().is_some_and(|d| d == &(-1i16).to_be_bytes())), "{name}: {:?}", a.sample_groups);
+        }
         // The index is ahead of the pictures and sound.
         let at = |b: &[u8; 4]| bytes.windows(4).position(|w| w == b).unwrap();
         assert!(at(b"moov") < at(b"mdat"), "{name}");
@@ -3303,6 +3310,29 @@ fn mp4_export_needs_no_ffmpeg_and_reads_back() {
     let v = export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path("quiet.mp4"), "audio": false})).unwrap();
     let file = open(std::fs::read(dir.0.join("quiet.mp4")).unwrap().as_slice()).unwrap();
     assert_eq!((v["audio"].as_bool(), file.tracks.len()), (Some(false), 1));
+}
+
+#[test]
+fn mp4_sound_is_stored_beside_its_pictures() {
+    let dir = VideoDir::new("interleave");
+    let mut s = video_movie(&dir, 24.0, 72, true);
+    export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path("i.mp4")})).unwrap();
+    let file = craft_media::isobmff::open(std::fs::read(dir.0.join("i.mp4")).unwrap().as_slice()).unwrap();
+    // Every sample in the order it is stored, with the second of the movie it belongs to.
+    let mut samples: Vec<(u64, usize, f64)> = Vec::new();
+    for (track, t) in file.tracks.iter().enumerate() {
+        let mut ticks = 0u64;
+        for x in &t.samples {
+            samples.push((x.offset, track, ticks as f64 / f64::from(t.timescale)));
+            ticks += u64::from(x.duration);
+        }
+    }
+    samples.sort_by_key(|x| x.0);
+    let mut latest = [0f64; 2];
+    for (_, track, at) in samples {
+        latest[track] = at;
+        assert!((latest[0] - latest[1]).abs() < 0.5, "the tracks are {latest:?} seconds in at one place in the file");
+    }
 }
 
 #[test]
@@ -3335,13 +3365,69 @@ fn mp4_export_cancelled_leaves_the_existing_file() {
 }
 
 #[test]
+fn mp4_cancelled_partway_keeps_the_file_and_a_finished_one_replaces_it() {
+    let dir = VideoDir::new("partway");
+    let mut s = video_movie(&dir, 24.0, 40, true);
+    std::fs::write(dir.0.join("kept.mp4"), b"keep-me-intact").unwrap();
+    // A second name for the same file: writing into it, not replacing it, would change both.
+    std::fs::hard_link(dir.0.join("kept.mp4"), dir.0.join("link.mp4")).unwrap();
+    let before = dir.names().len();
+    let stop = std::sync::Arc::new(crate::publish::Control::default());
+    stop.cancel_at(9);
+    s.job = Some(stop.clone());
+    let p = json!({"path": dir.path("kept.mp4"), "confirm": true});
+    let e = export_without_ffmpeg(&mut s, &dir, p.clone());
+    assert!(matches!(e, Err(EngineError::Cancelled)), "{e:?}");
+    let done = stop.progress().0;
+    assert!(done > 8 && done < 40, "cancelled partway, after {done} frames");
+    assert_eq!(std::fs::read(dir.0.join("kept.mp4")).unwrap(), b"keep-me-intact");
+    assert_eq!(dir.names().len(), before, "no temporary file: {:?}", dir.names());
+    s.job = None;
+    export_without_ffmpeg(&mut s, &dir, p).unwrap();
+    assert_ne!(std::fs::read(dir.0.join("kept.mp4")).unwrap(), b"keep-me-intact");
+    assert_eq!(std::fs::read(dir.0.join("link.mp4")).unwrap(), b"keep-me-intact", "the old file was replaced, not written over");
+}
+
+#[test]
 fn oversized_mp4_without_ffmpeg_is_refused_and_writes_nothing() {
     let dir = VideoDir::new("big");
     let mut s = Session::default();
     run(&mut s, "file.new", json!({"width": 1280, "height": 720, "fps": 240}));
     let e = export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path("big.mp4"), "scale": 4})).unwrap_err().to_string();
-    assert!(e.contains("lower 'scale'") && e.contains("6.2"), "{e}");
+    assert!(e.contains("lower 'scale'") && e.contains("built-in encoder takes"), "{e}");
     assert!(dir.names().is_empty(), "{:?}", dir.names());
+}
+
+/// Past the renderer's largest frame, or H.264's longest side, no ffmpeg can help, so none is
+/// promised.
+#[test]
+fn a_frame_no_route_can_make_is_refused_without_mentioning_ffmpeg() {
+    let dir = VideoDir::new("never");
+    for (w, h, scale, name) in [(1280, 720, 8, "8k.mp4"), (1280, 720, 8, "8k.webm"), (16_384, 100, 2, "wide.mp4")] {
+        let mut s = Session::default();
+        run(&mut s, "file.new", json!({"width": w, "height": h}));
+        let e = export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path(name), "scale": scale})).unwrap_err().to_string();
+        assert!(e.contains("lower 'scale'") && !e.contains("ffmpeg"), "{name}: {e}");
+    }
+    assert!(dir.names().is_empty(), "{:?}", dir.names());
+}
+
+/// Where there is an ffmpeg: a video more than the built-in encoder takes goes to it. Two frames
+/// of 1080p at 240 fps and crf 1 are over the encoder's bitrate guess, and quick to make.
+#[test]
+fn an_mp4_beyond_the_built_in_encoder_is_made_by_ffmpeg() {
+    let program = std::env::var("ANICRAFT_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    if !std::process::Command::new(&program).arg("-version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("no ffmpeg here: the fallback for a large video is not checked");
+        return;
+    }
+    let dir = VideoDir::new("beyond");
+    let mut s = Session::default();
+    run(&mut s, "file.new", json!({"width": 1920, "height": 1080, "fps": 240}));
+    run(&mut s, "timeline.insert_frame", json!({"frame": 1}));
+    let v = run(&mut s, "file.export_video", json!({"path": dir.path("big.mp4"), "crf": 1}));
+    assert_eq!((v["encoder"].as_str(), v["frames"].as_u64()), (Some("ffmpeg"), Some(2)));
+    assert!(v["bytes"].as_u64().is_some_and(|b| b > 0));
 }
 
 /// A movie whose every frame is new noise: no encoder settings can make it cheap.
@@ -3515,6 +3601,66 @@ fn mp4_colours_survive_both_routes() {
                 assert!(got.iter().zip(edge).all(|(a, b)| a.abs_diff(*b) <= 8), "padding at {x},{y}: {got:?} is not {edge:?}");
             }
         }
+    }
+}
+
+/// Where there is an ffmpeg: a range that starts partway through, longer than one batch of
+/// frames, has each frame's own picture and both channels of the sound from that point.
+#[test]
+fn mp4_range_has_its_own_frames_and_stereo_sound() {
+    let program = std::env::var("ANICRAFT_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    if !std::process::Command::new(&program).arg("-version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("no ffmpeg here: frames and sound not decoded");
+        return;
+    }
+    let dir = VideoDir::new("range");
+    let mut s = Session::default();
+    run(&mut s, "file.new", json!({"width": 64, "height": 48, "fps": 12}));
+    // Two different rising tones, so a shifted, swapped or missing channel shows.
+    let tone = |i: usize, hz: f32| {
+        let t = i as f32 / 48_000.0;
+        (std::f32::consts::TAU * (hz + 120.0 * t) * t).sin() * 0.4
+    };
+    let stereo: Vec<f32> = (0..96_000).flat_map(|i| [tone(i, 330.0), tone(i, 550.0)]).collect();
+    std::fs::write(dir.0.join("lr.wav"), anicraft_doc::audio::wav::encode(48_000, 2, &stereo, anicraft_doc::audio::wav::Bits::Int16)).unwrap();
+    for frame in 0..24u32 {
+        if frame > 0 {
+            run(&mut s, "timeline.insert_blank_keyframe", json!({"frame": frame}));
+        }
+        run(&mut s, "timeline.goto", json!({"frame": frame}));
+        let g = 8 + frame * 10;
+        run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 64, "h": 48, "fill": format!("#{g:02x}{g:02x}{g:02x}"), "stroke": null}));
+    }
+    // The sound on a layer of its own: a picture's keyframe would end a stream sound.
+    run(&mut s, "timeline.goto", json!({"frame": 0}));
+    run(&mut s, "layer.new", json!({"name": "Sound"}));
+    let v = run(&mut s, "file.import_to_library", json!({"path": dir.path("lr.wav")}));
+    run(&mut s, "sound.place", json!({"sound": v["sound"], "frame": 0, "sync": "stream"}));
+    assert_eq!(s.doc.frame_count(), 24);
+    let (from, to) = (3, 21);
+    run(&mut s, "file.export_video", json!({"path": dir.path("r.mp4"), "from": from, "to": to}));
+    run(&mut s, "file.export_audio", json!({"path": dir.path("truth.wav"), "from": from, "to": to, "rate": 48_000}));
+    let decode = |name: &str, args: &[&str]| -> Vec<u8> {
+        let out = std::process::Command::new(&program).args(["-v", "error", "-i", &dir.path(name)]).args(args).arg("-").output().unwrap();
+        assert!(out.status.success(), "{name}: {}", String::from_utf8_lossy(&out.stderr));
+        out.stdout
+    };
+    let pictures = decode("r.mp4", &["-map", "0:v", "-vf", "scale=in_color_matrix=bt709:in_range=tv", "-pix_fmt", "rgb24", "-f", "rawvideo"]);
+    let pictures: Vec<&[u8]> = pictures.chunks(64 * 48 * 3).collect();
+    assert_eq!(pictures.len(), to - from + 1);
+    for (k, picture) in pictures.iter().enumerate() {
+        let want = anicraft_render::render_frame(&s.doc, (from + k) as u32, 1.0).unwrap().to_rgba8();
+        let (got, want) = (picture[(24 * 64 + 32) * 3], want[(24 * 64 + 32) * 4]);
+        assert!(got.abs_diff(want) <= 4, "picture {k} is {got}, frame {} is {want}", from + k);
+    }
+    let pcm = |name: &str| -> Vec<f32> { decode(name, &["-map", "0:a", "-f", "f32le", "-ac", "2"]).as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect() };
+    let (got, want) = (pcm("r.mp4"), pcm("truth.wav"));
+    assert_eq!(got.len(), want.len(), "as long as the range");
+    for channel in 0..2 {
+        let energy = |v: &mut dyn Iterator<Item = f32>| v.map(|x| x * x).sum::<f32>();
+        let error = energy(&mut got.iter().zip(&want).skip(channel).step_by(2).map(|(a, b)| a - b));
+        let signal = energy(&mut want.iter().skip(channel).step_by(2).copied());
+        assert!(signal > 1.0 && error < signal / 20.0, "channel {channel}: error {error} against {signal}");
     }
 }
 

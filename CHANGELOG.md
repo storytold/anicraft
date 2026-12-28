@@ -7,7 +7,7 @@
   H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports and Publish settings; saved file
   names don't change. MP4 colour is now BT.709, limited range, and tagged, so colours can shift
   slightly from earlier exports. ffmpeg is still used for WebM, for video import, when the
-  `ffmpeg` parameter names one, and for video beyond H.264 level 6.2 (without it, that export is
+  `ffmpeg` parameter names one, and for video larger or faster than the built-in encoder takes at its quality (without it, that export is
   refused before any frame is drawn). The encoder settings (quality, bitrate limit, keyframes,
   profile) apply to the built-in encoder too; lossless, 4:2:2 and 4:4:4 colour, their profiles,
   and a quality together with a bitrate limit need ffmpeg. The result's `encoder` says which one

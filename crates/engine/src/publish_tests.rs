@@ -105,9 +105,9 @@ fn settings_refuse_what_publish_couldnt_use() {
         json!({"format": "video", "keyframe_interval": 0}),
         json!({"format": "video", "h264_profile": "ultra"}),
         json!({"format": "video", "pixel_format": "rgb24"}),
-        json!({"format": "video", "h264_profile": "high"}),
+        json!({"format": "video", "output": "{name}.webm", "h264_profile": "high"}),
         json!({"format": "video", "output": "{name}.mp4", "crf": 52}),
-        json!({"format": "video", "output": "movie", "h264_profile": "high"}),
+        json!({"format": "video", "output": "movie", "crf": 52}),
     ] {
         assert!(s.execute("publish.settings_set", &bad).is_err(), "{bad}");
     }

@@ -42,12 +42,18 @@ pub(crate) fn config(width: u32, height: u32, fps: f32, e: &VideoEncoding) -> Re
     c.keyint = e.keyframe_interval.unwrap_or(ticks.saturating_mul(2) / FRAME_TICKS).max(1);
     c.format = PacketFormat::LengthPrefixed;
     c.writer = concat!("AniCraft ", env!("CARGO_PKG_VERSION")).into();
-    let too_big = || format!("a {width}×{height} video at {fps} fps is larger or faster than H.264 level 6.2 allows: lower 'scale'");
     match c.level_idc() {
         Ok(_) => Ok(Ok(c)),
-        Err(Error::InvalidConfig(m)) if m.contains("level 6.2") => Ok(Err(too_big())),
-        // Past the widest picture the encoder takes, which is past level 6.2 too.
-        Err(Error::InvalidDimensions(w, h)) if w.max(h) > 16_384 => Ok(Err(too_big())),
+        // The encoder fits size, rate and its cautious guess of the bitrate at this quality into
+        // H.264 level 6.2.
+        Err(Error::InvalidConfig(m)) if m.contains("level 6.2") => {
+            let mut coarsest = c.clone();
+            coarsest.rate = RateControl::Crf(51.0);
+            let higher = if e.max_bitrate.is_none() && coarsest.level_idc().is_ok() { " or raise 'crf'" } else { "" };
+            Ok(Err(format!(
+                "a {width}×{height} video at {fps} fps is larger or faster than the built-in encoder takes at this quality: lower 'scale'{higher}"
+            )))
+        }
         Err(e) => Err(video_error(e)),
     }
 }
@@ -235,13 +241,13 @@ pub(crate) fn write(
             let packets = encoder.encode(&frame, i64::from(frames) * i64::from(FRAME_TICKS)).map_err(video_error)?;
             picture.write(&mut mux, packets)?;
             frames += 1;
-        }
-        // Sound follows the picture, so the two are interleaved in the file.
-        if picture.track.is_some()
-            && let Some(sound) = sound.as_mut()
-        {
-            let until = u128::from(frames) * u128::from(RATE) * u128::from(FRAME_TICKS) / u128::from(timescale);
-            sound.pump(&mut mux, u64::try_from(until).unwrap_or(u64::MAX))?;
+            // Sound follows the picture, so the two are interleaved in the file.
+            if picture.track.is_some()
+                && let Some(sound) = sound.as_mut()
+            {
+                let until = u128::from(frames) * u128::from(RATE) * u128::from(FRAME_TICKS) / u128::from(timescale);
+                sound.pump(&mut mux, u64::try_from(until).unwrap_or(u64::MAX))?;
+            }
         }
         tick(job, planes.len() as u64)?;
     }
@@ -293,6 +299,13 @@ mod tests {
     }
 
     #[test]
+    fn colour_uses_the_bt709_weights() {
+        // Pure red by ITU-R BT.709, limited range: Y 63, Cb 102, Cr 240 (BT.601 gives Y 81).
+        let [y, u, v] = yuv420(&[255, 0, 0, 255].repeat(4), 2, 2);
+        assert_eq!((y[0], u[0], v[0]), (63, 102, 240));
+    }
+
+    #[test]
     fn keyframes_and_level_limits_follow_the_frame_rate() {
         let unset = VideoEncoding::default();
         for fps in [1.0f32, 23.976, 29.97, 240.0] {
@@ -300,7 +313,10 @@ mod tests {
             assert!(f64::from(c.keyint) / f64::from(fps) <= 2.001, "{fps}: {}", c.keyint);
         }
         assert!(config(5120, 2880, 24.0, &unset).unwrap().is_ok());
-        assert!(config(5120, 2880, 240.0, &unset).unwrap().is_err(), "too fast for level 6.2");
-        assert!(config(40_000, 16, 24.0, &unset).unwrap().is_err(), "too wide for level 6.2");
+        assert!(config(3840, 2160, 120.0, &unset).unwrap().is_ok());
+        // Refused for the bitrate guessed at this quality, which a coarser one brings down.
+        let why = config(3840, 2160, 240.0, &unset).unwrap().unwrap_err();
+        assert!(why.contains("raise 'crf'"), "{why}");
+        assert!(config(3840, 2160, 240.0, &VideoEncoding { crf: Some(30), ..unset }).unwrap().is_ok());
     }
 }
