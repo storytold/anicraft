@@ -32,7 +32,8 @@ until that merges, every video export still starts ffmpeg.
    profile) apply to it as far as it has them.
 3. **ffmpeg stays as a fallback for these files**, with x264 at CRF 18 as before, in three
    cases: the caller names a program with the `ffmpeg` parameter, the video is larger or faster
-   than H.264 level 6.2 allows, or a setting asks for what our encoder doesn't have (4:2:2 or
+   than our encoder takes at its quality (it must fit H.264 level 6.2 with a cautious guess of
+   the bitrate: 4K fits up to at least 120 frames a second), or a setting asks for what our encoder doesn't have (4:2:2 or
    4:4:4 colour, their profiles, lossless, or a quality and a bitrate limit together). In the
    last two cases, without an ffmpeg, the export is refused before rendering and says what to
    change. No setting is ignored silently. `ANICRAFT_FFMPEG` alone doesn't choose the
@@ -49,7 +50,7 @@ until that merges, every video export still starts ffmpeg.
 
 ## Consequences
 
-* An MP4 within H.264 level 6.2 and our encoder's settings needs nothing installed, from the
+* An MP4 within our encoder's limits and settings needs nothing installed, from the
   window, the command line or an assistant. Any other needs ffmpeg.
 * The same CRF number means different things in the two encoders, so a fallback file differs in
   size and quality from a built-in one.
@@ -66,7 +67,7 @@ until that merges, every video export still starts ffmpeg.
 * **Royalty-free codecs only** (WebM without ffmpeg): it doesn't give the MP4 people ask for. It
   can still be added.
 * **Opus sound in MP4**, to leave AAC out: some players don't play it.
-* **Dropping ffmpeg for MP4**: it would take away stages beyond level 6.2 and a caller's choice
+* **Dropping ffmpeg for MP4**: it would take away very fast large videos and a caller's choice
   of encoder.
 * **The web editor, now**: the encoder compiles for WebAssembly, but its speed and memory use in
   a browser are unmeasured.
