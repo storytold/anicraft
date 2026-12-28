@@ -28,11 +28,14 @@ until that merges, every video export still starts ffmpeg.
    is held, or that none is needed.
 2. **MP4, M4V and MOV use the built-in encoder**: H.264 High at CRF 14 with a keyframe at least
    every 2 seconds, and AAC at 192 kbit/s, 48 kHz stereo. Every build has it; there is no
-   switch to leave it out.
-3. **ffmpeg stays as a fallback for these files**, with x264 at CRF 18 as before, in two cases:
-   the caller names a program with the `ffmpeg` parameter, or the video is larger or faster
-   than H.264 level 6.2 allows. In the second case, without an ffmpeg, the export is refused
-   before rendering and says to lower the scale. `ANICRAFT_FFMPEG` alone doesn't choose the
+   switch to leave it out. The encoder settings of #752 (quality, bitrate limit, keyframes,
+   profile) apply to it as far as it has them.
+3. **ffmpeg stays as a fallback for these files**, with x264 at CRF 18 as before, in three
+   cases: the caller names a program with the `ffmpeg` parameter, the video is larger or faster
+   than H.264 level 6.2 allows, or a setting asks for what our encoder doesn't have (4:2:2 or
+   4:4:4 colour, their profiles, lossless, or a quality and a bitrate limit together). In the
+   last two cases, without an ffmpeg, the export is refused before rendering and says what to
+   change. No setting is ignored silently. `ANICRAFT_FFMPEG` alone doesn't choose the
    fallback, because people set it for WebM. The result names the encoder that ran.
 4. **A failure of the built-in encoder is reported**, never retried with ffmpeg: a quiet retry
    would hide our bugs and make the output depend on what is installed.
@@ -46,8 +49,8 @@ until that merges, every video export still starts ffmpeg.
 
 ## Consequences
 
-* An MP4 within H.264 level 6.2 needs nothing installed, from the window, the command line or an
-  assistant. A larger or faster one needs ffmpeg.
+* An MP4 within H.264 level 6.2 and our encoder's settings needs nothing installed, from the
+  window, the command line or an assistant. Any other needs ffmpeg.
 * The same CRF number means different things in the two encoders, so a fallback file differs in
   size and quality from a built-in one.
 * Exported MP4 colours can shift slightly from earlier versions, to the tagged, defined ones.
