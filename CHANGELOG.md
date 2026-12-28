@@ -5,14 +5,20 @@
 * **MP4 video without ffmpeg** (#1073, ADR 0149). **Export Video**, Publish, the command line and
   assistants make MP4 (and, by file name, M4V and MOV through Export Video) with AniCraft's own
   H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports
-  and Publish settings; saved file names don't
-  change, but a saved Publish name with no extension now makes an MP4 instead of a WebM. MP4 colour is now BT.709, limited range,
-  and tagged, so colours can shift slightly from earlier exports. ffmpeg is still used for WebM,
-  for video import, when the `ffmpeg` parameter names one, and for video larger or faster than the
-  built-in encoder takes at its quality (without it, that export is refused before any frame is
-  drawn). The encoder settings (quality, bitrate limit, keyframes, profile) apply to the built-in
-  encoder too; lossless, 4:2:2 and 4:4:4 colour, their profiles, and a quality together with a
-  bitrate limit need ffmpeg. The result's `encoder` says which one ran.
+  and Publish settings; saved file names don't change, but a saved Publish name with no extension
+  now makes an MP4 instead of a WebM. MP4 colour is now BT.709, limited range, and tagged, so
+  colours can shift slightly from earlier exports. ffmpeg is still used for WebM, for video
+  import, when the `ffmpeg` parameter names one, and for video larger or faster than the built-in
+  encoder takes at its quality (without it, that export is refused before any frame is drawn). The
+  encoder settings (quality, bitrate limit, keyframes, profile) apply to the built-in encoder too;
+  lossless, 4:2:2 and 4:4:4 colour, their profiles, and a quality together with a bitrate limit
+  need ffmpeg. The result's `encoder` says which one ran.
+* **Help and guide corrections.** `anicraft-cli run --help` now says that a bare script array is
+  not rolled back when a step fails (earlier exports stay), while a saved command leaves the
+  document unchanged; the guide names Slovak and Brazilian Portuguese as the interface languages
+  release builds include, explains that the window offers 1 to 120 fps while `doc.set_stage`
+  accepts up to 240, and lists all six MCP tools including `agent_folders`. The release and web
+  pages now say that releases carry the web zip and the FreeBSD `.pkg` packages.
 * **Find Next from the Find field, panels reopening where they were, and the zoom field
   selecting its number** (#1094). **F3** and **Shift+F3** now step through the results while
   the cursor is in the Find field, instead of doing nothing there. A panel that was alone in
