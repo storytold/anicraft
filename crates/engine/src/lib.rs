@@ -61,6 +61,7 @@ pub mod cmds_data;
 pub mod data_import;
 pub mod cmds_text;
 pub mod embed;
+pub mod cmds_stagger;
 mod cmds_timeline;
 mod cmds_view;
 mod cmds_width;
@@ -110,7 +111,7 @@ pub use anicraft_render as render;
 pub use anicraft_svg as svg;
 /// Whether a path is an Animate document (`.fla`, `.xfl`, or an XFL folder) that `file.open`
 /// imports.
-pub use cmds_file::{Import, import_package, is_animate};
+pub use cmds_file::{Import, import_package, is_animate, is_image};
 pub use cmds_array::{ArrayEaseMode, ArrayEasing, ArrayPropertyStop, CLOSED_SWEEP_LIMIT, GridPropertyDistribution, GridStagger, GridStaggerAxis, MAX_ARRAY_INSTANCES, RadialDistribution, array_timeline_default_duration};
 pub use cmds_modify::{Item as SelectedItem, transform_origins};
 
@@ -306,7 +307,7 @@ pub(crate) fn pick_index(dl: &DisplayList, p: Vec2, slop: f32, ok: impl Fn(usize
 }
 
 /// Drawing defaults used by the drawing commands when params omit colours.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct ToolStyle {
     pub fill: anicraft_doc::Rgba,
     /// The fill swatch holds a gradient or a bitmap (set in the Colour panel or picked with the
@@ -820,6 +821,9 @@ impl Session {
 
     /// Runs a command by id. Mutating commands are atomic: on error the document is restored.
     pub fn execute(&mut self, id: &str, params: &Value) -> Result<Value> {
+        if let Some(result) = cmds_stagger::zero_result(id, params) {
+            return Ok(result);
+        }
         self.require_no_array_preview()?;
         if id == "array.create" {
             // Reject before command dispatch can settle a provisional edit.
@@ -1062,6 +1066,9 @@ impl Session {
     /// and atomic like [`Session::execute`], but it records no undo step of its own, so the
     /// outer command stays one step.
     pub(crate) fn execute_nested(&mut self, id: &str, params: &Value) -> Result<Value> {
+        if let Some(result) = cmds_stagger::zero_result(id, params) {
+            return Ok(result);
+        }
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
         if let Some(c) = self.confirmation(id, params)
             && c.irreversible
@@ -1536,6 +1543,8 @@ mod motion_tests;
 #[cfg(test)]
 mod retime_tests;
 #[cfg(test)]
+mod stagger_tests;
+#[cfg(test)]
 mod ease_tests;
 #[cfg(test)]
 mod color_tests;
@@ -1615,6 +1624,8 @@ mod selection_tests;
 mod scale_grid_tests;
 #[cfg(test)]
 mod drop_tests;
+#[cfg(test)]
+mod import_tests;
 #[cfg(test)]
 mod template_tests;
 #[cfg(test)]
