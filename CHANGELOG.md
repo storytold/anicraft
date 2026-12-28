@@ -4,14 +4,19 @@
 
 * **MP4 video without ffmpeg** (#1073, ADR 0149). **Export Video**, Publish, the command line and
   assistants make MP4 (and, by file name, M4V and MOV through Export Video) with AniCraft's own
-  H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports and Publish settings; saved file
-  names don't change. MP4 colour is now BT.709, limited range, and tagged, so colours can shift
-  slightly from earlier exports. ffmpeg is still used for WebM, for video import, when the
-  `ffmpeg` parameter names one, and for video larger or faster than the built-in encoder takes at its quality (without it, that export is
-  refused before any frame is drawn). The encoder settings (quality, bitrate limit, keyframes,
-  profile) apply to the built-in encoder too; lossless, 4:2:2 and 4:4:4 colour, their profiles,
-  and a quality together with a bitrate limit need ffmpeg. The result's `encoder` says which one
-  ran.
+  H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports
+  and Publish settings; saved file names don't change. MP4 colour is now BT.709, limited range,
+  and tagged, so colours can shift slightly from earlier exports. ffmpeg is still used for WebM,
+  for video import, when the `ffmpeg` parameter names one, and for video larger or faster than the
+  built-in encoder takes at its quality (without it, that export is refused before any frame is
+  drawn). The encoder settings (quality, bitrate limit, keyframes, profile) apply to the built-in
+  encoder too; lossless, 4:2:2 and 4:4:4 colour, their profiles, and a quality together with a
+  bitrate limit need ffmpeg. The result's `encoder` says which one ran.
+* **Find Next from the Find field, panels reopening where they were, and the zoom field
+  selecting its number** (#1094). **F3** and **Shift+F3** now step through the results while
+  the cursor is in the Find field, instead of doing nothing there. A panel that was alone in
+  its dock group reopens in a group of its own where it was, instead of as a tab of the next
+  group. Clicking the zoom field selects the number already there, so typing replaces it.
 
 ## 0.4.0 (2026-12-28)
 
