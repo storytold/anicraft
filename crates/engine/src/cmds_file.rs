@@ -938,6 +938,9 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
     let tmp_name = format!(".anicraft-video-{}-{}.{ext}", std::process::id(), crate::vfs::random_suffix());
     let tmp = path.parent().map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
     let tmp = crate::access::for_program(&tmp, crate::access::Access::Write)?;
+    // Registered while it may exist, so an interrupted CLI removes it instead of leaving
+    // the hidden file beside the output (#1097).
+    let _tmp_registered = crate::temp_files::register(&tmp);
     let doc = &s.doc;
     let job = s.job.as_deref();
     let cut = LeftOut::default();
@@ -977,6 +980,10 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
         #[cfg(target_arch = "wasm32")]
         Some(never) => match never {},
         None => (|| {
+            // Held from here until the encoder is registered, so the interruption sweep
+            // cannot finish during the soundtrack write or the spawn and leave an encoder
+            // it never knew about to create the hidden file (#1097).
+            let starting = crate::temp_files::starting();
             let size = format!("{w}x{h}");
             let rate = format!("{fps}");
             // The soundtrack (when the movie has sounds) goes to ffmpeg as a WAV beside the frames.
@@ -1000,7 +1007,7 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
             }
             match &track {
                 Some(t) => {
-                    args.extend(["-i".as_ref(), t.0.as_os_str()]);
+                    args.extend(["-i".as_ref(), t.path.as_os_str()]);
                     args.extend(["-map", "0:v", "-map", "1:a"].map(std::ffi::OsStr::new));
                 }
                 None => args.push("-an".as_ref()),
@@ -1011,7 +1018,7 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
                 args.extend(audio_codec.iter().map(std::ffi::OsStr::new));
             }
             args.push(tmp.as_os_str());
-            pipe_to_ffmpeg(program, &args, batches, job, to - from + 1, |e| {
+            pipe_to_ffmpeg(program, &args, starting, batches, job, to - from + 1, |e| {
                 const GUIDE: &str = "See the guide: Exporting and Publish › Video › Setting up ffmpeg.";
                 EngineError::State(match &why_ffmpeg {
                     Some(why) => format!("{why}. (ffmpeg could make it, but could not be started: {e}.) {GUIDE}"),
@@ -1024,7 +1031,9 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
     };
     // A cancel that came after the last frame still wins: the existing file stays.
     let written = written.and_then(|n| crate::publish::tick(job, 0).map(|()| n));
-    let written = match written.and_then(|n| Ok(crate::vfs::rename(&tmp, &path).map(|()| n)?)) {
+    // The rename is serialised with recording an interruption: whichever wins decides whether
+    // the existing output is replaced (#1097).
+    let written = match written.and_then(|n| if crate::temp_files::commit_rename(&tmp, &path)? { Ok(n) } else { Err(EngineError::Cancelled) }) {
         Ok(n) => n,
         Err(e) => {
             let _ = crate::vfs::remove_file(&tmp);
@@ -1036,10 +1045,12 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
 }
 
 /// Runs ffmpeg with `args`, feeding it `batches` of RGBA frames on its input; `total` frames make
-/// a whole video. `unstartable` words the error when the program can't be started.
+/// a whole video. `starting` is dropped once ffmpeg is registered to stop with this process
+/// (#1097). `unstartable` words the error when the program can't be started.
 fn pipe_to_ffmpeg(
     program: &std::ffi::OsStr,
     args: &[&std::ffi::OsStr],
+    starting: crate::temp_files::Starting,
     batches: impl Iterator<Item = Result<Vec<Vec<u8>>>>,
     job: Option<&crate::publish::Control>,
     total: u32,
@@ -1052,7 +1063,14 @@ fn pipe_to_ffmpeg(
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
+    if crate::temp_files::interrupted() {
+        return Err(EngineError::Cancelled);
+    }
     let mut child = crate::video::spawn(&mut command).map_err(unstartable)?;
+    // The encoder stops with us if the process is interrupted, so it cannot recreate
+    // the temporary file after the sweep removes it (#1097).
+    let encoder_registered = crate::temp_files::register_child(child.id());
+    drop(starting);
     // Read ffmpeg's messages as they come, so a full pipe never stalls it.
     let mut err_pipe = child.stderr.take();
     let messages = std::thread::spawn(move || {
@@ -1090,11 +1108,13 @@ fn pipe_to_ffmpeg(
         // Cancelled while publishing: ffmpeg stops, and its unfinished temp file goes.
         let _ = child.kill();
     }
-    let status = match child.wait() {
+    // Through the guard, so the interruption sweep can never signal this encoder's
+    // process number after it has been reaped (#1097).
+    let status = match encoder_registered.wait(&mut child) {
         Ok(st) => st,
         Err(e) => {
             if child.kill().is_ok() {
-                let _ = child.wait();
+                let _ = encoder_registered.wait(&mut child);
             }
             return Err(e.into());
         }

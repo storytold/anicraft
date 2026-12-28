@@ -227,7 +227,15 @@ pub(crate) fn write(
     let mut picture = Picture { entry, timescale, track: None };
     let mut options = WriterOptions::new(if mov { Brand::Mov } else { Brand::Mp4 });
     options.movie_timescale = RATE;
-    let mut mux = Mp4Writer::new(crate::vfs::create_new_seekable(path)?, options).map_err(mux_error)?;
+    // Created under this guard, or not at all once interrupted, so the interruption sweep
+    // always sees the file (#1097).
+    let starting = crate::temp_files::starting();
+    if crate::temp_files::interrupted() {
+        return Err(EngineError::Cancelled);
+    }
+    let file = crate::vfs::create_new_seekable(path)?;
+    drop(starting);
+    let mut mux = Mp4Writer::new(file, options).map_err(mux_error)?;
     let mut sound = sound.map(Sound::new).transpose()?;
     let mut frames = 0u32;
     let (w, h) = (width as usize, height as usize);
