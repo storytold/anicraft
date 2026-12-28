@@ -4,9 +4,10 @@
 use crate::publish::{Control, tick};
 use crate::{EngineError, Result};
 use anicraft_doc::audio::{MixOptions, Voice, mix};
+use anicraft_doc::publish::{VideoContainer, VideoEncoding, VideoProfile};
 use craft_audio::aac;
 use craft_media::isobmff::{AvcConfig, Brand, ColorInfo, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
-use craft_video::h264::{Encoder, EncoderConfig, Error, Packet, PacketFormat, Preset, RateControl, YuvFrame};
+use craft_video::h264::{Encoder, EncoderConfig, Error, Packet, PacketFormat, Preset, Profile, RateControl, YuvFrame};
 use rayon::prelude::*;
 use std::fs::File;
 use std::path::Path;
@@ -17,22 +18,36 @@ const FRAME_TICKS: u32 = 100_000;
 const RATE: u32 = 48_000;
 const BITRATE: u32 = 192_000;
 
-/// The encoder's settings for a `width`×`height` picture (padded to even) at `fps`, or `None`
-/// when that is larger or faster than H.264 level 6.2 allows.
-pub(crate) fn config(width: u32, height: u32, fps: f32) -> Result<Option<EncoderConfig>> {
+/// The encoder's settings for a `width`×`height` picture (padded to even) at `fps` with `e`,
+/// which has passed [`VideoEncoding::problem`]. The inner error says why this video needs ffmpeg
+/// instead, and what to change to do without it.
+pub(crate) fn config(width: u32, height: u32, fps: f32, e: &VideoEncoding) -> Result<std::result::Result<EncoderConfig, String>> {
+    if let Some(why) = e.needs_ffmpeg() {
+        return Ok(Err(why.message()));
+    }
     let ticks = ((f64::from(fps) * f64::from(FRAME_TICKS)).round() as u32).max(1);
     let mut c = EncoderConfig::new(width.next_multiple_of(2), height.next_multiple_of(2), ticks, FRAME_TICKS);
-    c.rate = RateControl::Crf(14.0);
+    c.rate = match e.max_bitrate {
+        // The limit is both the average aimed for and the most, over a two-second buffer.
+        Some(kbps) => RateControl::Vbr { target_kbps: kbps, max_kbps: kbps },
+        None => RateControl::Crf(e.crf.unwrap_or(VideoContainer::Mp4.default_crf()) as f32),
+    };
+    c.profile = match e.h264_profile {
+        Some(VideoProfile::Baseline) => Profile::Baseline,
+        Some(VideoProfile::Main) => Profile::Main,
+        _ => Profile::High,
+    };
     c.preset = Preset::Balanced;
-    // Keyframes at most 2 seconds apart.
-    c.keyint = (ticks.saturating_mul(2) / FRAME_TICKS).max(1);
+    // Unless asked otherwise, keyframes at most 2 seconds apart.
+    c.keyint = e.keyframe_interval.unwrap_or(ticks.saturating_mul(2) / FRAME_TICKS).max(1);
     c.format = PacketFormat::LengthPrefixed;
     c.writer = concat!("AniCraft ", env!("CARGO_PKG_VERSION")).into();
+    let too_big = || format!("a {width}×{height} video at {fps} fps is larger or faster than H.264 level 6.2 allows: lower 'scale'");
     match c.level_idc() {
-        Ok(_) => Ok(Some(c)),
-        Err(Error::InvalidConfig(m)) if m.contains("level 6.2") => Ok(None),
+        Ok(_) => Ok(Ok(c)),
+        Err(Error::InvalidConfig(m)) if m.contains("level 6.2") => Ok(Err(too_big())),
         // Past the widest picture the encoder takes, which is past level 6.2 too.
-        Err(Error::InvalidDimensions(w, h)) if w.max(h) > 16_384 => Ok(None),
+        Err(Error::InvalidDimensions(w, h)) if w.max(h) > 16_384 => Ok(Err(too_big())),
         Err(e) => Err(video_error(e)),
     }
 }
@@ -253,14 +268,39 @@ mod tests {
         assert!(u[0] == v[0] && u[1] > u[0] && v[1] < v[0], "grey is neutral, blue is high Cb: {u:?} {v:?}");
     }
 
+    /// Cancel arriving while frames are being encoded, and again while the file is being
+    /// finished: the second batch, or the end of the batches, presses it.
+    #[test]
+    fn cancel_partway_through_encoding_stops_the_export() {
+        let dir = std::env::temp_dir().join(format!("anicraft-mp4-midway-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for at in [1, 3] {
+            let config = config(32, 32, 24.0, &VideoEncoding::default()).unwrap().unwrap();
+            let stop = Control::default();
+            let mut asked = 0;
+            let batches = std::iter::from_fn(|| {
+                if asked == at {
+                    stop.cancel();
+                }
+                asked += 1;
+                (asked <= 3).then(|| Ok(vec![vec![asked as u8 * 40; 32 * 32 * 4]; 8]))
+            });
+            let done = write(&dir.join(format!("{at}.mp4")), config, false, (32, 32), None, batches, Some(&stop));
+            assert!(matches!(done, Err(EngineError::Cancelled)), "cancelled at batch {at}: {done:?}");
+            assert_eq!(asked, if at == 1 { 2 } else { 4 }, "no more frames are drawn once cancelled");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn keyframes_and_level_limits_follow_the_frame_rate() {
+        let unset = VideoEncoding::default();
         for fps in [1.0f32, 23.976, 29.97, 240.0] {
-            let c = config(320, 240, fps).unwrap().unwrap();
+            let c = config(320, 240, fps, &unset).unwrap().unwrap();
             assert!(f64::from(c.keyint) / f64::from(fps) <= 2.001, "{fps}: {}", c.keyint);
         }
-        assert!(config(5120, 2880, 24.0).unwrap().is_some());
-        assert!(config(5120, 2880, 240.0).unwrap().is_none(), "too fast for level 6.2");
-        assert!(config(40_000, 16, 24.0).unwrap().is_none(), "too wide for level 6.2");
+        assert!(config(5120, 2880, 24.0, &unset).unwrap().is_ok());
+        assert!(config(5120, 2880, 240.0, &unset).unwrap().is_err(), "too fast for level 6.2");
+        assert!(config(40_000, 16, 24.0, &unset).unwrap().is_err(), "too wide for level 6.2");
     }
 }

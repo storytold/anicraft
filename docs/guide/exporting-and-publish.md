@@ -78,6 +78,7 @@ AniCraft makes **MP4** video itself, so there is nothing else to install. **WebM
 * A very large or fast video is beyond what AniCraft's encoder can write (H.264 level 6.2,
   roughly beyond 8192×4352, less at high frame rates). AniCraft then uses your ffmpeg if it
   finds one; otherwise it stops before drawing any frame and asks you to lower the **Scale**.
+  Some of the settings below need ffmpeg too.
 * On the command line, the `ffmpeg` parameter makes an MP4 with that ffmpeg instead. Setting
   `ANICRAFT_FFMPEG` alone doesn't. The result's `encoder` says which one ran: `built-in` or
   `ffmpeg`.
@@ -85,6 +86,38 @@ AniCraft makes **MP4** video itself, so there is nothing else to install. **WebM
 * Video exports need permission to create a temporary file beside the target. On success they
   replace the destination entry rather than write through it. A failed or cancelled export leaves
   an existing file in place; after an interrupted export a leftover `.anicraft-video-…` file can remain.
+
+Publish Settings also has the encoder's settings. Each is **Automatic** until you set it:
+
+* **Quality** is constant quality: a lower number is a better picture and a bigger file. MP4
+  takes 0 to 51 (14 when automatic); 0 is lossless and needs ffmpeg. WebM takes 0 to 63 (30
+  when automatic).
+* **Bitrate limit** is for sites and players that ask for one, in kilobits a second. It limits
+  the picture; the sound comes on top. An MP4 keeps to it over a two-second buffer, so it can go
+  above it for a moment (and a clip of a few seconds can average a little more); a WebM aims to
+  stay under it, and hard-to-compress content can go above it. In an MP4 the limit replaces the
+  quality: simple animation can then come out much bigger than automatic, because the limit is
+  also what the encoder aims for. Setting both a quality and a limit needs ffmpeg, and a
+  lossless video can't keep to one.
+* **Keyframe every** sets the most frames from one keyframe to the next. A video player can
+  only start or jump at a keyframe, and video sites often ask for one every 2 to 5 seconds. Left
+  automatic, an MP4 has one at least every 2 seconds; a short WebM may have a single keyframe at
+  its start.
+* **Profile** (MP4 only) says which players can decode the file: Baseline for the oldest phones,
+  High (automatic) for most players, High 4:2:2 and High 4:4:4 for more colour detail. The last
+  two need ffmpeg.
+* **Colour detail** is 4:2:0 unless you choose 4:2:2 or 4:4:4. 4:2:0 is what every player
+  reads; the others keep sharper colour edges in a bigger file that fewer players open. In an
+  MP4 they need ffmpeg.
+
+For an MP4, a setting that needs ffmpeg makes AniCraft use your ffmpeg for the whole file; its
+own automatic quality is 18. Publish Settings says when that happens. Without an ffmpeg the
+export stops before drawing any frame and says which setting to change.
+
+If the settings don't fit the file's type (a profile with a `.webm` name, say), Publish Settings
+says so in red and Publish reports it instead of making the video. Scripts and the command line
+set the same things on `file.export_video`: `crf`, `max_bitrate` (kbit/s), `keyframe_interval`
+(frames), `h264_profile` and `pixel_format`. The result's `encoding` says what was used.
 
 #### Setting up ffmpeg
 

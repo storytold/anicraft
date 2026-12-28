@@ -3067,6 +3067,90 @@ fn video_export_streams_frames_to_ffmpeg_or_explains_how_to_get_it() {
 }
 
 #[test]
+fn video_encoder_settings_that_cant_encode_are_refused_before_ffmpeg_starts() {
+    let dir = std::env::temp_dir().join(format!("anicraft-video-refuse-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new(sample::demo());
+    // A missing ffmpeg: a refusal that names the setting, not ffmpeg, comes first.
+    let nowhere = dir.join("no-such-ffmpeg").display().to_string();
+    for (name, extra, says) in [
+        ("a.webm", json!({"h264_profile": "high"}), "h264_profile"),
+        ("a.mp4", json!({"crf": 52}), "crf"),
+        ("a.mp4", json!({"crf": 0, "max_bitrate": 800}), "lossless"),
+        ("a.mp4", json!({"h264_profile": "baseline", "pixel_format": "yuv422p"}), "h264_profile"),
+        ("a.mp4", json!({"pixel_format": "rgb24"}), "pixel_format"),
+        ("a.mp4", json!({"keyframe_interval": -1}), "keyframe_interval"),
+    ] {
+        let out = dir.join(name);
+        let mut p = json!({"path": out.display().to_string(), "to": 2, "scale": 0.1, "ffmpeg": nowhere});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let e = s.execute("file.export_video", &p).unwrap_err().to_string();
+        assert!(e.contains(says) && !e.contains("could not be started"), "{extra}: {e}");
+        assert!(!out.exists(), "{extra}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn video_encoder_settings_reach_the_file() {
+    let program = std::env::var("ANICRAFT_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    // ffprobe reads the result: beside that ffmpeg, else on the PATH.
+    let beside = std::path::Path::new(&program).with_file_name(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
+    let probe = if beside.is_file() { beside.display().to_string() } else { "ffprobe".to_string() };
+    let runs = |p: &str| std::process::Command::new(p).arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|st| st.success());
+    if !runs(&program) || !runs(&probe) {
+        eprintln!("no ffmpeg and ffprobe here: encoder settings not checked in a real file");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("anicraft-video-encoding-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new(sample::demo());
+    let ask = |args: &[&str], file: &std::path::Path| -> String {
+        let out = std::process::Command::new(&probe).args(["-v", "error", "-select_streams", "v:0"]).args(args).args(["-of", "csv=p=0"]).arg(file).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    // The frames that are keyframes, from the packets' flags, at the demo's 24 fps.
+    let keyframes = |file: &std::path::Path| -> Vec<u32> {
+        ask(&["-show_entries", "packet=pts_time,flags"], file).lines().filter(|l| l.contains('K')).filter_map(|l| l.split(',').next()?.parse::<f64>().ok()).map(|t| (t * 24.0).round() as u32).collect()
+    };
+    let mut export = |name: &str, extra: Value| -> (std::path::PathBuf, Value) {
+        let out = dir.join(name);
+        let _ = std::fs::remove_file(&out);
+        let mut p = json!({"path": out.display().to_string(), "from": 0, "to": 23, "scale": 0.1, "audio": false});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let v = run(&mut s, "file.export_video", p);
+        (out, v)
+    };
+    for ext in ["mp4", "webm"] {
+        // Left to the encoder, one second gets one keyframe; asked for one every 6 frames, it
+        // gets one at least that often.
+        let (plain, _) = export(&format!("plain.{ext}"), json!({}));
+        let (often, _) = export(&format!("often.{ext}"), json!({"keyframe_interval": 6}));
+        let (k_plain, k_often) = (keyframes(&plain), keyframes(&often));
+        assert!(k_often.len() > k_plain.len(), "{ext}: {k_plain:?} {k_often:?}");
+        assert!(k_often.windows(2).all(|w| w[1] - w[0] <= 6) && 23 - k_often.last().unwrap() < 6, "{ext}: {k_often:?}");
+        // Lower crf: better and bigger.
+        let (fine, _) = export(&format!("fine.{ext}"), json!({"crf": 5}));
+        let (coarse, _) = export(&format!("coarse.{ext}"), json!({"crf": 45}));
+        assert!(std::fs::metadata(&fine).unwrap().len() > std::fs::metadata(&coarse).unwrap().len(), "{ext}");
+        // A bitrate limit holds a fine quality down to it (at 640 × 360, where crf 5 is well over it).
+        let (big, _) = export(&format!("big.{ext}"), json!({"crf": 5, "scale": 0.5}));
+        let (limited, _) = export(&format!("limited.{ext}"), json!({"crf": 5, "scale": 0.5, "max_bitrate": 100}));
+        let (big, limited) = (std::fs::metadata(&big).unwrap().len(), std::fs::metadata(&limited).unwrap().len());
+        assert!(limited < big, "{ext}: {limited} bytes with the limit, {big} without");
+        // All the colour detail, when asked.
+        let (full, _) = export(&format!("full.{ext}"), json!({"pixel_format": "yuv444p"}));
+        assert_eq!(ask(&["-show_entries", "stream=pix_fmt"], &full).trim(), "yuv444p", "{ext}");
+    }
+    // The H.264 profile is the one asked for.
+    let (base, _) = export("baseline.mp4", json!({"h264_profile": "baseline"}));
+    assert!(ask(&["-show_entries", "stream=profile"], &base).contains("Baseline"));
+    let (more, _) = export("high422.mp4", json!({"h264_profile": "high422", "pixel_format": "yuv422p"}));
+    assert!(ask(&["-show_entries", "stream=profile"], &more).contains("4:2:2"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn video_export_failed_or_cancelled_leaves_existing_file_intact() {
     struct Dir(std::path::PathBuf);
     impl Drop for Dir {
@@ -3258,6 +3342,112 @@ fn oversized_mp4_without_ffmpeg_is_refused_and_writes_nothing() {
     let e = export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path("big.mp4"), "scale": 4})).unwrap_err().to_string();
     assert!(e.contains("lower 'scale'") && e.contains("6.2"), "{e}");
     assert!(dir.names().is_empty(), "{:?}", dir.names());
+}
+
+/// A movie whose every frame is new noise: no encoder settings can make it cheap.
+fn busy_movie(frames: u32) -> Session {
+    let mut s = Session::default();
+    run(&mut s, "file.new", json!({"width": 128, "height": 96, "fps": 12}));
+    let mut seed = 7u32;
+    let mut next = |n: u32| {
+        seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        (seed >> 16) % n
+    };
+    for frame in 0..frames {
+        if frame > 0 {
+            run(&mut s, "timeline.insert_blank_keyframe", json!({"frame": frame}));
+        }
+        run(&mut s, "timeline.goto", json!({"frame": frame}));
+        for _ in 0..150 {
+            let fill = format!("#{:06x}", next(1 << 16) * 251);
+            run(&mut s, "draw.rect", json!({"x": next(120), "y": next(88), "w": 4 + next(8), "h": 4 + next(8), "fill": fill, "stroke": null}));
+        }
+    }
+    assert_eq!(s.doc.frame_count(), frames);
+    s
+}
+
+#[test]
+fn encoder_settings_reach_the_built_in_mp4() {
+    use craft_media::isobmff::{CodecConfig, open};
+    let dir = VideoDir::new("settings");
+    let mut s = busy_movie(18);
+    let mut export = |name: &str, extra: Value| -> (Value, Vec<u8>) {
+        let mut p = json!({"path": dir.path(name)});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let v = export_without_ffmpeg(&mut s, &dir, p).unwrap();
+        assert_eq!(v["encoder"], "built-in", "{name}");
+        (v, std::fs::read(dir.0.join(name)).unwrap())
+    };
+    let profile = |file: &[u8]| match &open(file).unwrap().tracks[0].entries[0].codec {
+        CodecConfig::Avc(c) => c.profile,
+        other => panic!("{other:?}"),
+    };
+    let (plain, default) = export("plain.mp4", json!({}));
+    let crf = plain["encoding"]["crf"].as_u64().unwrap();
+    assert_eq!((plain["encoding"]["h264_profile"].as_str(), plain["encoding"]["keyframe_interval"].as_u64()), (Some("high"), Some(24)), "two seconds at 12 fps");
+    // The H.264 numbers for Baseline, Main and High.
+    for (name, idc) in [("baseline", 66), ("main", 77), ("high", 100)] {
+        let (v, file) = export(&format!("{name}.mp4"), json!({"h264_profile": name}));
+        assert_eq!((profile(&file), v["encoding"]["h264_profile"].as_str()), (idc, Some(name)));
+    }
+    assert_eq!(profile(&default), 100);
+    let (v, file) = export("often.mp4", json!({"keyframe_interval": 5}));
+    assert_eq!(v["encoding"]["keyframe_interval"], 5);
+    let samples = &open(file.as_slice()).unwrap().tracks[0].samples;
+    let mut keys: Vec<usize> = samples.iter().enumerate().filter(|(_, s)| s.is_sync).map(|(i, _)| i).collect();
+    keys.push(samples.len());
+    assert!(keys.windows(2).all(|k| k[1] - k[0] <= 5), "{keys:?}");
+    let (v, fine) = export("fine.mp4", json!({"crf": crf - 10}));
+    assert_eq!(v["encoding"]["crf"], crf - 10);
+    assert!(fine.len() > default.len(), "{} {}", fine.len(), default.len());
+    let (v, limited) = export("limited.mp4", json!({"max_bitrate": 100}));
+    assert_eq!((&v["encoding"]["crf"], v["encoding"]["max_bitrate"].as_u64()), (&Value::Null, Some(100)));
+    assert!(limited.len() < default.len() / 2, "{} {}", limited.len(), default.len());
+}
+
+#[test]
+fn settings_the_built_in_encoder_lacks_need_ffmpeg() {
+    let dir = VideoDir::new("lacks");
+    let mut s = video_movie(&dir, 24.0, 2, false);
+    for (extra, says) in [
+        (json!({"crf": 0}), "crf"),
+        (json!({"crf": 20, "max_bitrate": 800}), "max_bitrate"),
+        (json!({"h264_profile": "high422"}), "high422"),
+        (json!({"h264_profile": "high444"}), "high444"),
+        (json!({"pixel_format": "yuv422p"}), "yuv422p"),
+        (json!({"pixel_format": "yuv444p"}), "yuv444p"),
+    ] {
+        let mut p = json!({"path": dir.path("a.mp4")});
+        p.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let e = export_without_ffmpeg(&mut s, &dir, p).unwrap_err().to_string();
+        assert!(e.contains(says) && e.contains("built-in") && e.contains("Setting up ffmpeg"), "{extra}: {e}");
+        assert!(dir.names().is_empty(), "{extra}: {:?}", dir.names());
+    }
+}
+
+/// Where there is an ffmpeg: its MP4 keeps the colour detail asked for, converted and tagged.
+#[test]
+fn ffmpeg_mp4_keeps_the_pixel_format_and_colour_tags() {
+    use craft_media::isobmff::{ColorInfo, open};
+    let program = std::env::var("ANICRAFT_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    if !std::process::Command::new(&program).arg("-version").output().is_ok_and(|o| o.status.success()) {
+        eprintln!("no ffmpeg here: the fallback's pixel formats are not checked");
+        return;
+    }
+    let dir = VideoDir::new("pf");
+    let mut s = video_movie(&dir, 24.0, 2, false);
+    // The H.264 numbers for the High 4:2:2 and High 4:4:4 Predictive profiles.
+    for (pixel_format, idc) in [("yuv422p", 122), ("yuv444p", 244)] {
+        let name = format!("{pixel_format}.mp4");
+        let v = run(&mut s, "file.export_video", json!({"path": dir.path(&name), "pixel_format": pixel_format}));
+        assert_eq!((v["encoder"].as_str(), v["encoding"]["pixel_format"].as_str()), (Some("ffmpeg"), Some(pixel_format)));
+        let bytes = std::fs::read(dir.0.join(&name)).unwrap();
+        let file = open(bytes.as_slice()).unwrap();
+        let entry = &file.tracks[0].entries[0];
+        assert!(matches!(&entry.codec, craft_media::isobmff::CodecConfig::Avc(c) if c.profile == idc), "{pixel_format}: {:?}", entry.codec);
+        assert_eq!(entry.video.as_ref().unwrap().color, Some(ColorInfo::Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: false }), "{pixel_format}");
+    }
 }
 
 #[test]

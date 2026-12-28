@@ -1906,6 +1906,16 @@ impl App {
                     crate::publish_panel::publish_now(self);
                 }
             }
+            Some("publishvideo") => {
+                // Publish Settings with the video on as an MP4 and encoder settings set (#752):
+                // quality, a bitrate limit, keyframes and the H.264 profile chosen, colour detail automatic.
+                let dir = std::env::temp_dir().join("anicraft-publish-shot");
+                let _ = std::fs::create_dir_all(&dir);
+                self.s.path = Some(dir.join("walk.anicraft"));
+                self.run("publish.settings_set", json!({"format": "video", "enabled": true, "output": "{name}.mp4", "crf": 21, "max_bitrate": 8000, "keyframe_interval": 48, "h264_profile": "high"}));
+                self.publish.selected = anicraft_engine::doc::publish::PublishFormat::Video;
+                crate::publish_panel::open(self);
+            }
             Some("publishanim") => {
                 // Publish Settings with the animated PNG on (ADR 0063): played three times,
                 // transparent, the WebP on beside it.
@@ -4972,6 +4982,7 @@ impl App {
                         self.set_frame_selection(Some(timeline::FrameSel { anchor: (a.id, 0), head: (b.id, last) }));
                         self.timeline_focus = true;
                         self.run("timeline.goto", json!({"frame": 0}));
+                        timeline::select_frame_art(self);
                     }
                 }
                 "view.hide_panels" => self.toggle_hide_panels(),
@@ -5332,11 +5343,11 @@ impl eframe::App for App {
     /// pressed and released over two frames before they begin, as a person's would be, then a
     /// scroll to the end of what it opened.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        crate::array_panel::isolate_count_wheel_residue(ctx, raw, self.stage_cache.canvas);
         // Native focus loss does not send a click outside the menu.
         if raw.events.iter().any(|event| matches!(event, egui::Event::WindowFocused(false))) {
             egui::Popup::close_all(ctx);
         }
-
         // Let the adapter publish pen pressure separately from actual touch input.
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(tablet) = &mut self.tablet {

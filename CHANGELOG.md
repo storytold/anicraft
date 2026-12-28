@@ -8,7 +8,24 @@
   names don't change. MP4 colour is now BT.709, limited range, and tagged, so colours can shift
   slightly from earlier exports. ffmpeg is still used for WebM, for video import, when the
   `ffmpeg` parameter names one, and for video beyond H.264 level 6.2 (without it, that export is
-  refused before any frame is drawn). The result's `encoder` says which one ran.
+  refused before any frame is drawn). The encoder settings (quality, bitrate limit, keyframes,
+  profile) apply to the built-in encoder too; lossless, 4:2:2 and 4:4:4 colour, their profiles,
+  and a quality together with a bitrate limit need ffmpeg. The result's `encoder` says which one
+  ran.
+
+## 0.4.0 (2026-12-28)
+
+* **Selecting a frame selects its artwork for Edit Multiple Frames** (#1025, #1077). Clicking a
+  frame cell with **Edit Multiple Frames** on now takes its artwork as the multi-frame selection,
+  including a shape tween's outline that only its end keyframe holds: **Delete** removes it from
+  that keyframe, and reports how many items it actually removed. Artwork on an armature layer no
+  longer disappears from the selection, and a bone, width point or pin picked with a tool no
+  longer takes **Delete** ahead of the artwork. Edit Multiple Frames changes only the keyframes
+  between its markers: an outline that shows inside them but belongs to a keyframe past them is
+  left alone, and Clear, Cut, Move and the other multi-frame edits report how many items they left.
+  A frame click on a blank frame lets go of the earlier multi-frame selection, so Delete no longer
+  reaches artwork that was selected before it. Selecting frames says in the status line how many
+  elements it selected, or that no artwork is selected on a blank frame.
 * **A step-by-step guide to setting up ffmpeg for video** (#1064, in part). The guide's Video
   section now has **Setting up ffmpeg** for Windows, macOS, Linux and FreeBSD: where to get it,
   how to put it on your path or set `ANICRAFT_FFMPEG`, how to check for the encoders WebM and
@@ -37,8 +54,19 @@
   whose outline has one gap, such as one that stops short of a corner, now fills its whole area;
   only that gap is bridged, instead of the fill cutting straight across the shape. An outline
   with several gaps still closes each run on its own, so its fill can still cut across the shape.
+* **Encoder settings for video export** (#752, reported by henok-ts): `file.export_video` and
+  Publish Settings › Video set the quality (crf), a bitrate limit for the picture, the most frames
+  between keyframes, the H.264 profile and the colour detail (4:2:0, 4:2:2, 4:4:4). Each is
+  optional, and left out the video is made as before. Settings that can't make a video are
+  refused before ffmpeg starts. A document that sets any of them is saved as format version 7,
+  so an older build refuses to open it instead of dropping the settings; with none set it is
+  written as before.
+* **Raw artwork keeps its place in the stacking order** (#961). Local brush edits and
+  partial merges no longer hide or erase distant strokes, and moving raw artwork keeps it
+  beneath Drawing Objects, groups and symbol instances instead of bringing it in front of them.
 
-## 0.4.0 (2026-12-19)
+**Known issue:** importing a legacy .fla file drops Classic tween easing, so eased tweens
+become linear (#1053).
 
 * Brush strokes respond to shared tablet pressure on Windows, macOS, X11, Xwayland,
   and native Wayland. On native Wayland, once a pen is first used over the editor, floating panels

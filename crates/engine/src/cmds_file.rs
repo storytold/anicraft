@@ -3,6 +3,7 @@
 use crate::left_out::LeftOut;
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session, format};
+use anicraft_doc::publish::{PixelFormat, VideoContainer, VideoEncoding, VideoProfile};
 use anicraft_doc::{Document, MAX_STAGE_EDGE, Stage, sample};
 use anicraft_render::{View, render};
 use rayon::prelude::*;
@@ -44,7 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Video…",
             menu: "File/Export",
             shortcut: None,
-            params: "{path (.mp4, .m4v, .mov or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, AAC in MP4, Opus in WebM), ffmpeg? (path of an ffmpeg to encode with), confirm?} → {written, frames, bytes, width, height, fps, audio, encoder: built-in | ffmpeg}. MP4, M4V and MOV are made by the built-in H.264 and AAC encoders and need nothing installed; ffmpeg makes them only when `ffmpeg` names one, or when the video is larger or faster than H.264 level 6.2 allows. WebM is always made by ffmpeg: `ffmpeg`, else ANICRAFT_FFMPEG, else ffmpeg on the PATH",
+            params: "{path (.mp4, .m4v, .mov or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, AAC in MP4, Opus in WebM), crf? (quality, lower is better: 0 to 51 for MP4, default 14; 0 to 63 for WebM, default 30), max_bitrate? (kbit/s, 50 to 200000: the video stream's limit, sound not counted; MP4 keeps to it over a 2 s buffer, and the built-in encoder also aims for it, so simple animation can come out bigger than without; WebM aims to stay under it and hard content can go above), keyframe_interval? (the most frames between keyframes, 1 to 3600; MP4 default: 2 seconds' worth), h264_profile? (MP4 only: baseline | main | high (default) | high422 | high444), pixel_format? (yuv420p (default) | yuv422p | yuv444p), ffmpeg? (path of an ffmpeg to encode with), confirm?} → {written, frames, bytes, width, height, fps, audio, encoder: built-in | ffmpeg, encoding (the settings used)}. MP4, M4V and MOV are made by the built-in H.264 and AAC encoders and need nothing installed. ffmpeg makes them only when the ffmpeg parameter names one, when the video is larger or faster than H.264 level 6.2 allows, or for what the built-in encoder lacks: crf 0, crf with max_bitrate, the high422 and high444 profiles, and yuv422p or yuv444p; its own default crf for MP4 is 18. WebM is always made by ffmpeg: the one given, else ANICRAFT_FFMPEG, else ffmpeg on the PATH",
             mutates: false,
             run: export_video,
         },
@@ -879,8 +880,8 @@ pub(crate) fn ffmpeg_program(p: &Value) -> Result<std::ffi::OsString> {
 
 /// Export Video. `.mp4`, `.m4v` and `.mov` are made by the built-in H.264 and AAC encoders
 /// (ADR 0149); `.webm` (VP9) is made by the user's own ffmpeg, as is an MP4 when the caller
-/// names one or the video is past H.264 level 6.2. Frames render in parallel batches; odd sizes
-/// are padded to even, as 4:2:0 video needs.
+/// names one, or when the video or a setting is past what the built-in encoder does. Frames
+/// render in parallel batches; odd sizes are padded to even, as 4:2:0 video needs.
 fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     let program = ffmpeg_program(p)?;
     export_video_with(s, p, &program)
@@ -894,21 +895,13 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
     }
     // ffmpeg writes the file, not `vfs`: the automation roots are asked here (ADR 0124).
     let path = crate::access::for_program(&path, crate::access::Access::Write)?;
-    let raw_ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
-    const PAD: &str = "pad=ceil(iw/2)*2:ceil(ih/2)*2";
-    // MP4 colour is BT.709, limited range, converted and tagged (ADR 0149).
-    const PAD_BT709: &str = "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709";
-    // What ffmpeg is given. Sound is Opus in WebM (royalty-free), AAC in MP4.
-    let (ext, filter, codec, audio_codec): (&str, &str, &[&str], &[&str]) = match raw_ext.as_deref() {
-        Some("webm") => ("webm", PAD, &["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "30", "-row-mt", "1"], &["-c:a", "libopus", "-b:a", "160k"]),
-        Some(ext @ ("mp4" | "m4v" | "mov")) => (
-            ext,
-            PAD_BT709,
-            &["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart+write_colr"],
-            &["-c:a", "aac", "-b:a", "192k"],
-        ),
-        _ => return Err(EngineError::Param("video goes to .mp4 or .webm".into())),
-    };
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let container = VideoContainer::from_extension(&ext).ok_or_else(|| EngineError::Param("video goes to .mp4 or .webm".into()))?;
+    // The encoder settings are checked before anything starts, so a refusal leaves no file (#752).
+    let encoding = crate::video::encoding_params(p, VideoEncoding::default())?;
+    if let Some(why) = encoding.problem(Some(container)) {
+        return Err(EngineError::Param(why.message()));
+    }
     let last = s.doc.frame_count().saturating_sub(1);
     let from = opt_u32(p, "from")?.unwrap_or(0).min(last);
     let to = opt_u32(p, "to")?.unwrap_or(last).min(last);
@@ -919,13 +912,16 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
     let (w, h, fps) = (view.width, view.height, s.doc.stage.fps);
     let want_audio = opt_bool(p, "audio")?.unwrap_or(true) && anicraft_doc::sound::has_sounds(&s.doc);
     let named = opt_str(p, "ffmpeg")?.is_some_and(|f| !f.trim().is_empty());
-    // The route is settled before anything renders.
-    let by_default = ext != "webm" && !named;
+    // The route is settled here, before anything renders: the built-in encoder's settings, or,
+    // when an MP4 it can't make goes to ffmpeg, why.
     #[cfg(not(target_arch = "wasm32"))]
-    let built_in = if by_default { crate::mp4::config(w, h, fps)? } else { None };
+    let (built_in, why_ffmpeg) = match (container == VideoContainer::Mp4 && !named).then(|| crate::mp4::config(w, h, fps, &encoding)).transpose()? {
+        Some(Ok(config)) => (Some(config), None),
+        Some(Err(why)) => (None, Some(why)),
+        None => (None, None),
+    };
     #[cfg(target_arch = "wasm32")]
-    let built_in: Option<std::convert::Infallible> = None;
-    let oversize = by_default && built_in.is_none();
+    let (built_in, why_ffmpeg): (Option<std::convert::Infallible>, Option<String>) = (None, None);
     // Write to a sibling temporary file with the same extension, then rename into place on
     // success, so a failure or cancel never destroys an existing output file.
     let tmp_name = format!(".anicraft-video-{}-{}.{ext}", std::process::id(), crate::vfs::random_suffix());
@@ -937,7 +933,30 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
     let batches = (from..=to).step_by(8).map(|at| -> Result<Vec<Vec<u8>>> {
         (at..=to.min(at.saturating_add(7))).into_par_iter().map(|f| Ok(render(&cut.evaluate(doc, f), &view)?.0.to_rgba8())).collect()
     });
-    let encoder = if built_in.is_some() { "built-in" } else { "ffmpeg" };
+    // The result says which encoder ran and what it was told; null: its own choice.
+    let (encoder, used) = match &built_in {
+        #[cfg(not(target_arch = "wasm32"))]
+        Some(config) => (
+            "built-in",
+            json!({
+                "crf": encoding.max_bitrate.is_none().then(|| encoding.crf.unwrap_or(container.default_crf())),
+                "max_bitrate": encoding.max_bitrate,
+                "keyframe_interval": config.keyint,
+                "h264_profile": encoding.h264_profile.unwrap_or(VideoProfile::High).key(),
+                "pixel_format": PixelFormat::Yuv420p.key(),
+            }),
+        ),
+        _ => (
+            "ffmpeg",
+            json!({
+                "crf": encoding.crf.unwrap_or(container.ffmpeg_crf()),
+                "max_bitrate": encoding.max_bitrate,
+                "keyframe_interval": encoding.keyframe_interval,
+                "h264_profile": encoding.h264_profile.map(VideoProfile::key),
+                "pixel_format": encoding.pixel_format.unwrap_or_default().key(),
+            }),
+        ),
+    };
     let written = match built_in {
         #[cfg(not(target_arch = "wasm32"))]
         Some(config) => {
@@ -951,6 +970,19 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
             let rate = format!("{fps}");
             // The soundtrack (when the movie has sounds) goes to ffmpeg as a WAV beside the frames.
             let track = if want_audio { Some(crate::cmds_sound::temp_track(s, from, to)?) } else { None };
+            // MP4 colour is converted to BT.709, limited range (ADR 0149), in the pixel format
+            // asked for. Sound is Opus in WebM (royalty-free), AAC in MP4.
+            let (filter, audio_codec): (String, &[&str]) = match container {
+                VideoContainer::WebM => ("pad=ceil(iw/2)*2:ceil(ih/2)*2".into(), &["-c:a", "libopus", "-b:a", "160k"]),
+                VideoContainer::Mp4 => (
+                    format!(
+                        "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=out_color_matrix=bt709:out_range=tv,format={},setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+                        encoding.pixel_format.unwrap_or_default().key()
+                    ),
+                    &["-c:a", "aac", "-b:a", "192k"],
+                ),
+            };
+            let codec = crate::video::encoder_args(container, &encoding);
             let mut args: Vec<&std::ffi::OsStr> = Vec::new();
             for a in ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "-"] {
                 args.push(a.as_ref());
@@ -962,9 +994,7 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
                 }
                 None => args.push("-an".as_ref()),
             }
-            for a in ["-vf", filter, "-pix_fmt", "yuv420p"] {
-                args.push(a.as_ref());
-            }
+            args.extend(["-vf".as_ref(), std::ffi::OsStr::new(&filter)]);
             args.extend(codec.iter().map(std::ffi::OsStr::new));
             if track.is_some() {
                 args.extend(audio_codec.iter().map(std::ffi::OsStr::new));
@@ -972,15 +1002,11 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
             args.push(tmp.as_os_str());
             pipe_to_ffmpeg(program, &args, batches, job, to - from + 1, |e| {
                 const GUIDE: &str = "See the guide: Exporting and Publish › Video › Setting up ffmpeg.";
-                const INSTALL: &str = "Install it from ffmpeg.org, or point ANICRAFT_FFMPEG at it";
-                EngineError::State(if oversize {
-                    format!("a {w}×{h} video at {fps} fps is larger or faster than H.264 level 6.2 allows: lower 'scale'. (ffmpeg could make it, but could not be started: {e}.) {GUIDE}")
-                } else if named && ext == "webm" {
-                    format!("the ffmpeg given in 'ffmpeg' could not be started ({e}). {GUIDE}")
-                } else if named {
-                    format!("the ffmpeg given in 'ffmpeg' could not be started ({e}). Leave 'ffmpeg' out to use the built-in MP4 encoder. {GUIDE}")
-                } else {
-                    format!("WebM video is made with ffmpeg, which could not be started ({e}). {INSTALL}, or export .mp4, which needs nothing installed. {GUIDE}")
+                EngineError::State(match &why_ffmpeg {
+                    Some(why) => format!("{why}. (ffmpeg could make it, but could not be started: {e}.) {GUIDE}"),
+                    None if named && container == VideoContainer::WebM => format!("the ffmpeg given in 'ffmpeg' could not be started ({e}). {GUIDE}"),
+                    None if named => format!("the ffmpeg given in 'ffmpeg' could not be started ({e}). Leave 'ffmpeg' out to use the built-in MP4 encoder. {GUIDE}"),
+                    None => format!("WebM video is made with ffmpeg, which could not be started ({e}). Install it from ffmpeg.org, or point ANICRAFT_FFMPEG at it, or export .mp4, which needs nothing installed. {GUIDE}"),
                 })
             })
         })(),
@@ -995,7 +1021,7 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
         }
     };
     let bytes = crate::vfs::len(&path).unwrap_or(0);
-    Ok(cut.noted(json!({"written": path.display().to_string(), "frames": written, "bytes": bytes, "width": w, "height": h, "fps": fps, "audio": want_audio, "encoder": encoder})))
+    Ok(cut.noted(json!({"written": path.display().to_string(), "frames": written, "bytes": bytes, "width": w, "height": h, "fps": fps, "audio": want_audio, "encoder": encoder, "encoding": used})))
 }
 
 /// Runs ffmpeg with `args`, feeding it `batches` of RGBA frames on its input; `total` frames make
