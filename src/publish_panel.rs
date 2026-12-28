@@ -633,7 +633,7 @@ fn options(app: &mut App, ui: &mut egui::Ui, f: PublishFormat) {
             scale_row(app, ui, f, p.video.scale);
             check(app, ui, f, "audio", p.video.audio, tr!("Include sound"), tr!("The movie's sounds: AAC in MP4, Opus in WebM"));
             encoding_rows(app, ui, f, &p.video);
-            form_note(ui, FORM_LABEL_DIALOG, text(Type::Caption, tr!("End the name in .mp4 (H.264) or .webm (VP9). MP4 needs nothing else unless a setting asks for ffmpeg; WebM uses the ffmpeg on this computer.")));
+            form_note(ui, FORM_LABEL_DIALOG, text(Type::Caption, tr!("End the name in .mp4 (H.264) or .webm (VP9). MP4 needs nothing else, unless its size, frame rate or a setting needs ffmpeg; WebM uses the ffmpeg on this computer.")));
         }
         PublishFormat::Lottie => {
             range_row(app, ui, f, p.lottie.range);

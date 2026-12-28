@@ -102,10 +102,11 @@ built without sound playback; use a release build.
 ## Video export doesn't work
 
 **File › Export › Export Video…** makes MP4 itself. It uses ffmpeg, which you install yourself,
-for WebM, for some encoder settings, and for an MP4 larger and faster than its own encoder takes
+for WebM, for some encoder settings, and for an MP4 larger or faster than its own encoder takes
 (such as 4K at 240 frames a second at the automatic quality). A frame of more than 16,777,216
 pixels (8K, for one) can't be exported at all, with or without ffmpeg. If it asks you to lower
-the scale, set a smaller **Scale** in Publish Settings.
+the scale, turn on **Video** in Publish Settings, set a smaller **Scale** there and choose
+**Publish**: Export Video always uses 100 %.
 For a message about ffmpeg, install it so it is on your `PATH`, or set the environment variable
 `ANICRAFT_FFMPEG` to the full path of the `ffmpeg` program. The steps for each system are in
 [Setting up ffmpeg](exporting-and-publish.md#setting-up-ffmpeg). Find the cause that matches your
@@ -128,8 +129,8 @@ message:
 * **The Flatpak says ffmpeg isn't found** even though it is installed: using ffmpeg from the
   Flatpak build is still being verified. Its sandbox may prevent it from running an ffmpeg
   installed on your computer, and no ffmpeg binary is included inside the Flatpak itself, so do
-  not rely on WebM export from it yet: export MP4, which needs no ffmpeg, to Documents, Pictures
-  or Videos, or use the `.deb`, `.rpm`, AppImage or `.tar.gz` build.
+  not rely on WebM export from it yet: export MP4 to Documents, Pictures
+  or Videos, at a size and with settings that need no ffmpeg, or use the `.deb`, `.rpm`, AppImage or `.tar.gz` build.
 * **The web version** can't export video yet. Export an animated GIF, animated PNG or WebP, a PNG
   sequence or an HTML page instead.
 

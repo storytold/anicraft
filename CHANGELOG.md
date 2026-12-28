@@ -13,6 +13,10 @@
   encoder settings (quality, bitrate limit, keyframes, profile) apply to the built-in encoder too;
   lossless, 4:2:2 and 4:4:4 colour, their profiles, and a quality together with a bitrate limit
   need ffmpeg. The result's `encoder` says which one ran.
+* **Saving through a symbolic link keeps the link.** Saving a document whose file is a symbolic
+  link now writes the file the link points at, instead of replacing the link with a regular file
+  and leaving its target unchanged. A save that fails partway also removes its temporary file
+  instead of leaving it beside the document.
 * **Help and guide corrections.** `anicraft-cli run --help` now says that a bare script array is
   not rolled back when a step fails (earlier exports stay), while a saved command leaves the
   document unchanged; the guide names Slovak and Brazilian Portuguese as the interface languages
@@ -24,6 +28,11 @@
   the cursor is in the Find field, instead of doing nothing there. A panel that was alone in
   its dock group reopens in a group of its own where it was, instead of as a tab of the next
   group. Clicking the zoom field selects the number already there, so typing replaces it.
+* **AI agents and autosave keep working while the window is covered** (#1096). With AniCraft
+  behind another window, an agent's edit no longer waits out its 60 seconds and fails
+  unapplied, and a recovery copy that falls due while the window is covered, minimized or in
+  the background is still written, so a crash then no longer loses work autosave should have
+  protected. Only painting waits for the window to be shown again.
 
 ## 0.4.0 (2026-12-28)
 
