@@ -493,7 +493,8 @@ mod tests {
         let plain = sample::demo();
         assert_eq!(version(&plain), 3, "a plain document is written as before");
 
-        let fields: [(&str, fn(&mut VideoEncoding)); 5] = [
+        type SetField = fn(&mut VideoEncoding);
+        let fields: [(&str, SetField); 5] = [
             ("crf", |e| e.crf = Some(18)), // the encoder's default value still counts: it is written
             ("max_bitrate", |e| e.max_bitrate = Some(4000)),
             ("keyframe_interval", |e| e.keyframe_interval = Some(60)),
