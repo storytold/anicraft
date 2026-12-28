@@ -91,10 +91,10 @@ impl Control {
 /// An export made `frames` more frames: counts them, and stops it when Publish was cancelled.
 pub(crate) fn tick(job: Option<&Control>, frames: u64) -> Result<()> {
     let Some(j) = job else { return Ok(()) };
-    let _before = j.done.fetch_add(frames, Ordering::Relaxed);
+    j.done.fetch_add(frames, Ordering::Relaxed);
     #[cfg(test)]
     if let at @ 1.. = j.cancel_at.load(Ordering::Relaxed)
-        && _before + frames >= at
+        && j.done.load(Ordering::Relaxed) >= at
     {
         j.cancel();
     }
