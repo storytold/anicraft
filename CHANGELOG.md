@@ -163,7 +163,9 @@
   Publish Settings › Video set the quality (crf), a bitrate limit for the picture, the most frames
   between keyframes, the H.264 profile and the colour detail (4:2:0, 4:2:2, 4:4:4). Each is
   optional, and left out the video is made as before. Settings that can't make a video are
-  refused before ffmpeg starts.
+  refused before ffmpeg starts. A document that sets any of them is saved as format version 7,
+  so an older build refuses to open it instead of dropping the settings; with none set it is
+  written as before.
 * **Lottie export includes placed bitmaps** (#755, reported by henok-ts): imported images and
   other placed bitmaps become image layers with embedded PNG assets, keeping their tweens,
   opacity and masks. Bitmap fills are still named in the export report.
