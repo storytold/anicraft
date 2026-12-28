@@ -117,9 +117,9 @@ message:
   `ANICRAFT_FFMPEG` to its full path, as the tutorial shows.
 * **An unknown encoder, such as `Unknown encoder 'libvpx-vp9'`**: this ffmpeg lacks an encoder
   the video needs. WebM needs `libvpx-vp9`, plus `libopus` if your animation has sound; an
-  oversized MP4 needs `libx264`, plus `aac` if your animation has sound. Check with
+  MP4 made with ffmpeg needs `libx264`, plus `aac` if your animation has sound. Check with
   `ffmpeg -encoders` (or the configured executable's full path, followed by `-encoders`), export
-  MP4 at a size AniCraft can make itself, or install a build that includes the missing one.
+  an MP4 at a size and with settings AniCraft can make itself, or install a build that includes the missing one.
 * **macOS says the downloaded ffmpeg can't be opened**: it was blocked by Gatekeeper because it
   came from the internet. Only allow it if you downloaded that exact build from a source you
   trust: verify where it came from first, then allow it in **System Settings › Privacy &

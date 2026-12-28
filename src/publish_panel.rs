@@ -503,7 +503,7 @@ fn encoding_rows(app: &mut App, ui: &mut egui::Ui, f: PublishFormat, v: &VideoSe
             .on_hover_text(tr!("More colour detail makes a bigger file that fewer players read"))
             .set_name(tr!("Colour detail"));
     });
-    if container == Some(VideoContainer::Mp4) {
+    if container == Some(VideoContainer::Mp4) && e.needs_ffmpeg().is_none() {
         form_note(ui, FORM_LABEL_DIALOG, text(Type::Caption, tr!("Automatic for MP4: quality 14, High profile and a keyframe at least every 2 seconds.")));
     }
     if let Some(why) = e.problem(container) {

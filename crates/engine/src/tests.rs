@@ -3655,7 +3655,10 @@ fn mp4_range_has_its_own_frames_and_stereo_sound() {
     }
     let pcm = |name: &str| -> Vec<f32> { decode(name, &["-map", "0:a", "-f", "f32le", "-ac", "2"]).as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect() };
     let (got, want) = (pcm("r.mp4"), pcm("truth.wav"));
-    assert_eq!(got.len(), want.len(), "as long as the range");
+    // ffmpeg 6 plays the last AAC packet whole, in its own files too, where later ones stop where
+    // the track does (its length is checked in `mp4_export_needs_no_ffmpeg_and_reads_back`).
+    let extra = got.len().checked_sub(want.len());
+    assert!(extra.is_some_and(|n| n < 1024 * 2), "{} samples for a range of {}", got.len(), want.len());
     for channel in 0..2 {
         let energy = |v: &mut dyn Iterator<Item = f32>| v.map(|x| x * x).sum::<f32>();
         let error = energy(&mut got.iter().zip(&want).skip(channel).step_by(2).map(|(a, b)| a - b));

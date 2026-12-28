@@ -78,9 +78,9 @@ AniCraft makes **MP4** video itself, so there is nothing else to install. **WebM
 * A frame can be at most 16,777,216 pixels (as many as 4096×4096), so 8K (7680×4320) can't be
   exported as video at all, and an MP4 side can be at most 16384 pixels. AniCraft stops and asks
   you to lower the **Scale**.
-* Its own encoder takes 4K (3840×2160) up to at least 120 frames a second. A much larger and
-  faster video, such as 4K at 240 frames a second at the automatic quality, is more than it
-  takes: AniCraft then uses your ffmpeg if it finds one; otherwise it stops before drawing any
+* At the automatic quality, its own encoder takes 4K (3840×2160) up to at least 120 frames a
+  second. A larger or faster video, such as 4K at 240 frames a second, is more than it takes, and
+  a better quality lowers the limit: AniCraft then uses your ffmpeg if it finds one; otherwise it stops before drawing any
   frame and asks you to lower the **Scale** or raise the **Quality** number. Some of the
   settings below need ffmpeg too.
 * On the command line, the `ffmpeg` parameter makes an MP4 with that ffmpeg instead. Setting
@@ -115,7 +115,7 @@ Publish Settings also has the encoder's settings. Each is **Automatic** until yo
   MP4 they need ffmpeg.
 
 For an MP4, a setting that needs ffmpeg makes AniCraft use your ffmpeg for the whole file; its
-own automatic quality is 18. Publish Settings says when that happens. Without an ffmpeg the
+own automatic quality is 18, and it places keyframes its own way. Publish Settings says when that happens. Without an ffmpeg the
 export stops before drawing any frame and says which setting to change.
 
 If the settings don't fit the file's type (a profile with a `.webm` name, say), Publish Settings
@@ -126,10 +126,10 @@ set the same things on `file.export_video`: `crf`, `max_bitrate` (kbit/s), `keyf
 #### Setting up ffmpeg
 
 **Why ffmpeg is separate.** You only need it for WebM video, for
-[importing video](images-and-sound.md), and for an MP4 too large or fast for AniCraft's own
-encoder. The ffmpeg you install is your own copy, under its own licence, and AniCraft starts it
+[importing video](images-and-sound.md), and for an MP4 that AniCraft's own encoder can't make:
+one too large or fast for it, or with a setting it lacks (see above). The ffmpeg you install is your own copy, under its own licence, and AniCraft starts it
 to do that work. WebM needs its **libvpx-vp9** encoder, plus **libopus** if your animation has
-sound. The oversized MP4 needs **libx264**, plus **aac** if your animation has sound. Do not
+sound. Such an MP4 needs **libx264**, plus **aac** if your animation has sound. Do not
 assume a given build includes these encoders; the checks below show whether yours has them.
 
 You need an `ffmpeg` program that AniCraft can find. It uses the program named by `ANICRAFT_FFMPEG`
@@ -225,8 +225,8 @@ operator in front of it, such as `& "C:\ffmpeg\ffmpeg-<version>-essentials_build
        ffmpeg -hide_banner -encoders | grep -E 'libvpx-vp9|libopus|libx264| aac '
 
    On Windows, use `ffmpeg -hide_banner -encoders | findstr "libvpx-vp9 libopus libx264 aac"`.
-   WebM needs `libvpx-vp9`, plus `libopus` if your animation has sound. An oversized MP4 needs
-   `libx264`, plus `aac` if your animation has sound. A missing line means this ffmpeg lacks that
+   WebM needs `libvpx-vp9`, plus `libopus` if your animation has sound. An MP4 made with
+   ffmpeg needs `libx264`, plus `aac` if your animation has sound. A missing line means this ffmpeg lacks that
    encoder: install a build that includes it.
 3. In AniCraft, choose **File › Export › Export Video…**. In the save window, name the file ending
    in `.webm`. A check passing in a terminal does not by itself guarantee

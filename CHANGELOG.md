@@ -5,7 +5,8 @@
 * **MP4 video without ffmpeg** (#1073, ADR 0149). **Export Video**, Publish, the command line and
   assistants make MP4 (and, by file name, M4V and MOV through Export Video) with AniCraft's own
   H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports
-  and Publish settings; saved file names don't change. MP4 colour is now BT.709, limited range,
+  and Publish settings; saved file names don't
+  change, but a saved Publish name with no extension now makes an MP4 instead of a WebM. MP4 colour is now BT.709, limited range,
   and tagged, so colours can shift slightly from earlier exports. ffmpeg is still used for WebM,
   for video import, when the `ffmpeg` parameter names one, and for video larger or faster than the
   built-in encoder takes at its quality (without it, that export is refused before any frame is
