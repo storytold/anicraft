@@ -87,7 +87,7 @@ impl PublishFormat {
             // Not {name}.png: the PNG image has that.
             PublishFormat::Apng => "{name}_animated.png",
             PublishFormat::Webp => "{name}.webp",
-            PublishFormat::Video => "{name}.webm",
+            PublishFormat::Video => "{name}.mp4",
             PublishFormat::Lottie => "{name}.json",
             PublishFormat::SpriteSheet => "{name}_sheet.png",
             PublishFormat::PngSequence => "{name}_frames",
@@ -104,7 +104,7 @@ impl PublishFormat {
             PublishFormat::Gif => &["gif"],
             PublishFormat::Apng => &["png", "apng"],
             PublishFormat::Webp => &["webp"],
-            PublishFormat::Video => &["webm", "mp4"],
+            PublishFormat::Video => &["mp4", "webm"],
             PublishFormat::Lottie => &["json"],
             PublishFormat::SpriteSheet | PublishFormat::Png => &["png"],
             PublishFormat::PngSequence => &[],
@@ -196,7 +196,7 @@ format_settings!(
     }
 );
 format_settings!(
-    /// WebM or MP4 through the user's ffmpeg (`file.export_video`).
+    /// MP4 (our own encoder, ADR 0149) or WebM through the user's ffmpeg (`file.export_video`).
     VideoSettings, PublishFormat::Video, false, {
         range: FrameRange = FrameRange::default(),
         scale: f32 = 1.0,
@@ -405,6 +405,13 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_webm_output_is_kept() {
+        let mut p: PublishProfile = serde_json::from_str(r#"{"video": {"output": "{name}.webm"}}"#).unwrap();
+        p.sanitize();
+        assert_eq!(p.video.output, "{name}.webm");
+    }
+
+    #[test]
     fn sanitize_brings_everything_into_range() {
         let mut p = PublishProfile::default();
         p.gif.scale = f32::NAN;
@@ -418,7 +425,7 @@ mod tests {
         p.lottie.range = FrameRange { from: Some(9), to: Some(2) };
         p.sanitize();
         assert_eq!((p.gif.scale, p.png.scale, p.audio.rate, p.audio.bits, p.sprite_sheet.padding), (1.0, MAX_PUBLISH_SCALE, 8_000, 16, 256));
-        assert_eq!(p.video.output, "{name}.webm");
+        assert_eq!(p.video.output, "{name}.mp4");
         assert_eq!(p.webp.plays, MAX_PLAYS);
         assert_eq!(p.html.title.chars().count(), MAX_TITLE_CHARS);
         assert_eq!(p.lottie.range, FrameRange { from: Some(2), to: Some(9) });
