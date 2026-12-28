@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+* **MP4 video without ffmpeg** (#1073, ADR 0149). **Export Video**, Publish, the command line and
+  assistants make MP4 (and, by file name, M4V and MOV through Export Video) with AniCraft's own
+  H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports and Publish settings; saved file
+  names don't change. MP4 colour is now BT.709, limited range, and tagged, so colours can shift
+  slightly from earlier exports. ffmpeg is still used for WebM, for video import, when the
+  `ffmpeg` parameter names one, and for video beyond H.264 level 6.2 (without it, that export is
+  refused before any frame is drawn). The result's `encoder` says which one ran.
 * **A step-by-step guide to setting up ffmpeg for video** (#1064, in part). The guide's Video
   section now has **Setting up ffmpeg** for Windows, macOS, Linux and FreeBSD: where to get it,
   how to put it on your path or set `ANICRAFT_FFMPEG`, how to check for the encoders WebM and
