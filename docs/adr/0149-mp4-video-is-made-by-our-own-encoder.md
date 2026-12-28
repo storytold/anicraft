@@ -18,6 +18,9 @@ the public specifications, without `unsafe` or a third-party codec library.
 
 ## Decision
 
+This record sets the policy and the design. The encoder arrives in its own pull request (#1073);
+until that merges, every video export still starts ffmpeg.
+
 1. **AniCraft may ship H.264 and AAC encoders.** Approved by the project owner, 2026-12-28.
    This replaces "never bundle encoders for patent-pool codecs" for these two encoders only.
    Writing the code ourselves settles its copyright, not the patents: whoever distributes a
@@ -43,7 +46,8 @@ the public specifications, without `unsafe` or a third-party codec library.
 
 ## Consequences
 
-* An MP4 needs nothing installed, from the window, the command line or an assistant.
+* An MP4 within H.264 level 6.2 needs nothing installed, from the window, the command line or an
+  assistant. A larger or faster one needs ffmpeg.
 * The same CRF number means different things in the two encoders, so a fallback file differs in
   size and quality from a built-in one.
 * Exported MP4 colours can shift slightly from earlier versions, to the tagged, defined ones.
