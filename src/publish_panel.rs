@@ -504,7 +504,7 @@ fn encoding_rows(app: &mut App, ui: &mut egui::Ui, f: PublishFormat, v: &VideoSe
             .set_name(tr!("Colour detail"));
     });
     if container == Some(VideoContainer::Mp4) && e.needs_ffmpeg().is_none() {
-        form_note(ui, FORM_LABEL_DIALOG, text(Type::Caption, tr!("Automatic for MP4: quality 14, High profile and a keyframe at least every 2 seconds.")));
+        form_note(ui, FORM_LABEL_DIALOG, text(Type::Caption, tr!("Automatic with AniCraft's own MP4 encoder: quality 14, High profile and a keyframe at least every 2 seconds. ffmpeg has its own.")));
     }
     if let Some(why) = e.problem(container) {
         form_note(ui, FORM_LABEL_DIALOG, text(Type::Caption, tr!("Publish can't make this video yet: {why}", why = problem_text(why))).color(T.error));
