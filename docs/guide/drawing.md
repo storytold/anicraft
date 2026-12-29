@@ -251,6 +251,10 @@ the tip sweeps. A click paints a single dab. The options set the **Size** (or pr
 The last three never cover lines. With
 a pen tablet, pressure sets the width, from 10 % to the full size.
 
+Over the stage, the pointer is the outline of the tip. A tip that looks large enough on screen
+also has a cross at its centre; a small one has none, so you can see it. The Paint Brush and the
+Eraser show the pointer the same way.
+
 **Pressure.** Under **Pressure**, tick **Size**, **Opacity** or both to choose what the pen's
 pressure changes. **Curve** shapes the response: pick one of the presets beside it, or drag
 the points of the curve (drag elsewhere on it to add a point, double-click a point to remove
