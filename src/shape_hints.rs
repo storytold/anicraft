@@ -6,8 +6,8 @@
 //! live); right-click it to remove it.
 
 use crate::app::{App, Drag, Tool};
-use crate::theme::{T, Type, font};
-use anicraft_engine::doc::{HintSide, hint_letter, placed_on};
+use crate::theme::{font, Type, T};
+use anicraft_engine::doc::{hint_letter, placed_on, HintSide};
 use anicraft_engine::geom::Vec2;
 use egui::{Align2, Painter, Pos2, Stroke};
 use serde_json::json;
@@ -83,7 +83,7 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) -> bool {
 /// Add Shape Hint, with a pointer to what to do next.
 pub fn add(app: &mut App) {
     // Mid-gesture (dragging out a shape, a pen path in progress): the shortcut isn't for this.
-    if app.drag != Drag::None || app.pen.is_some() || crate::lasso::placing(app){
+    if app.drag != Drag::None || app.pen.is_some() || crate::lasso::placing(app) {
         app.status_err(tr!("Can't add a shape hint while drawing or dragging."));
         return;
     }
@@ -93,6 +93,9 @@ pub fn add(app: &mut App) {
             app.tool = Tool::Select;
         }
         let letter = v["hint"].as_str().unwrap_or("a").to_string();
-        app.status_ok(tr!("Added shape hint {letter}: drag it onto an edge here, then onto the matching edge on the tween's last keyframe.", letter = letter));
+        app.status_ok(tr!(
+            "Added shape hint {letter}: drag it onto an edge here, then onto the matching edge on the tween's last keyframe.",
+            letter = letter
+        ));
     }
 }
