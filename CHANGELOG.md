@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* **A command that fails no longer changes the drawing** (#1078). A failed selection command used
+  to merge shapes still floating after a move, with no undo step, and a failed save, export, undo
+  or redo undid a marquee's cut and its selection. Both now stay as they were, except that a
+  failed undo or redo in the middle of a drag can still undo the cut.
 * **MP4 video without ffmpeg** (#1073, ADR 0149). **Export Video**, Publish, the command line and
   assistants make MP4 (and, by file name, M4V and MOV through Export Video) with AniCraft's own
   H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports

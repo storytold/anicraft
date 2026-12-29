@@ -644,6 +644,26 @@ fn invalid_lasso_request_preserves_live_provisional_cut() {
     assert_eq!(count(&s), (1, 4), "valid replacement healed the previous cut");
 }
 
+/// #1078: saving, undo and redo heal a live cut first; when they then fail, it is back as it was.
+#[test]
+fn a_failed_save_or_redo_preserves_the_live_provisional_cut() {
+    let mut s = rect_session();
+    run(&mut s, "raw.select_area", json!({"points": [[0, -10], [110, -10], [110, 90]]}));
+    let (doc, selection, state, revision) = (s.doc.clone(), s.selection.clone(), s.state, s.revision);
+    for id in ["file.save", "edit.redo"] {
+        assert!(s.execute(id, &json!({})).is_err(), "{id}");
+        assert!(s.doc == doc, "{id} failed and changed the document");
+        assert_eq!((&s.selection, s.state, s.revision), (&selection, state, revision), "{id}");
+    }
+    // Deselected by the editor, without a command: a failing command still leaves the cut.
+    s.selection.clear();
+    assert!(s.execute("element.select", &json!({"ids": [99999]})).is_err());
+    assert!(s.doc == doc, "element.select failed and changed the document");
+    // Still provisional: a command that works takes it back.
+    run(&mut s, "edit.deselect", json!({}));
+    assert_eq!(count(&s), (1, 4));
+}
+
 // ----- what a drag takes ------------------------------------------------------------------------------
 
 #[test]

@@ -388,6 +388,35 @@ fn a_moved_selection_floats_until_it_is_deselected() {
     assert!(o.floating.is_none());
 }
 
+/// #1078: a selection command that fails leaves shapes the selection has let go of floating; the
+/// next command that succeeds merges them, still as part of the move's undo step.
+#[test]
+fn a_failed_command_does_not_settle_floating_shapes() {
+    let mut s = blank();
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 100, "fill": "#ff0000", "stroke": null}));
+    run(&mut s, "draw.rect", json!({"x": 200, "y": 0, "w": 50, "h": 50, "fill": "#0000ff", "stroke": null}));
+    let apart = s.doc.clone();
+    s.begin_gesture("Move");
+    run(&mut s, "element.translate", json!({"dx": -175, "dy": 25}));
+    run(&mut s, "draw.float", json!({}));
+    run(&mut s, "edit.deselect", json!({}));
+    s.end_gesture();
+    assert!(s.floating.is_some() && s.selection.is_empty());
+
+    let (doc, state, revision, steps) = (s.doc.clone(), s.state, s.revision, s.history_len());
+    for (id, p) in [("edit.select_all", json!({"layers": [99999]})), ("element.select", json!({"ids": [99999]}))] {
+        assert!(s.execute(id, &p).is_err(), "{id}");
+        assert!(s.doc == doc, "{id} failed and changed the document");
+        assert_eq!((s.state, s.revision, s.history_len()), (state, revision, steps), "{id}");
+        assert!(s.floating.is_some(), "{id}");
+    }
+
+    run(&mut s, "edit.deselect", json!({}));
+    assert!(s.floating.is_none() && s.doc != doc, "the next command that succeeds merges them");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc == apart, "one undo takes back the move and the merge");
+}
+
 // #961: the last brush stroke touches the left fill and a line crossing both
 // fills. The untouched right fill sits between those two in the keyframe.
 fn partial_merge_drawing() -> Session {

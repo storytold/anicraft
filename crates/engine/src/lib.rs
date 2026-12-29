@@ -598,6 +598,10 @@ struct Provisional {
     inside: Vec<ElementId>,
 }
 
+/// The entry state of a command that heals a live cut, to put back if the command fails: the
+/// snapshot, the cut, the saved state, the recording and the revision.
+type HealedCut = (Snapshot, Option<Provisional>, Option<history::StateId>, history::Recording, u64);
+
 impl Default for Session {
     fn default() -> Self {
         Session::new(Document::default())
@@ -848,9 +852,9 @@ impl Session {
             return Err(EngineError::NeedsConfirmation(format!("{} {} (pass \"confirm\": true to proceed)", c.title, c.message)));
         }
         self.group_allows(&spec)?;
-        // If `settle_cut` heals a live provisional cut before a mutating command (such as a fresh
-        // marquee or lasso), save the entry state so a failing command restores it atomically.
-        let healed_cut = if spec.mutates && self.live_cut().is_some() {
+        // If `settle_cut` heals a live provisional cut before the command (a fresh marquee or lasso,
+        // a save, an undo), save the entry state so a failing command restores it atomically.
+        let healed_cut = if self.live_cut().is_some() {
             Some((self.snapshot(spec.label), self.provisional.clone(), self.saved_state, self.rec.clone(), self.revision))
         } else {
             None
@@ -858,11 +862,16 @@ impl Session {
         self.settle_cut(id, params);
         let healed_cut = healed_cut.filter(|_| self.provisional.is_none());
         if !spec.mutates {
-            let r = (spec.run)(self, params);
-            self.settle_cut(id, params);
-            self.hold_group_frame();
-            self.settle_floating();
-            return r;
+            // A failing command settles nothing (#1078): the next one that succeeds does.
+            let result = (spec.run)(self, params);
+            if result.is_ok() {
+                self.settle_cut(id, params);
+                self.hold_group_frame();
+                self.settle_floating();
+            } else if let Some(healed) = healed_cut {
+                self.restore_healed_cut(healed);
+            }
+            return result;
         }
         // An edit on a marquee's cut records its step from before the cut (ADR 0041).
         let cut = self.live_cut().map(|p| (history::Snapshot { label: spec.label.to_string(), ..p.before.clone() }, p.cut.clone()));
@@ -927,12 +936,8 @@ impl Session {
                 Ok(v)
             }
             Err(e) => {
-                if let Some((snap, provisional, saved_state, rec, revision)) = healed_cut {
-                    self.restore(snap);
-                    self.provisional = provisional;
-                    self.saved_state = saved_state;
-                    self.rec = rec;
-                    self.revision = revision;
+                if let Some(healed) = healed_cut {
+                    self.restore_healed_cut(healed);
                 } else {
                     // Back to the cut, which stays provisional, or to before the command.
                     self.restore(rollback.unwrap_or(before));
@@ -1038,6 +1043,15 @@ impl Session {
         if !held || fresh_marquee || id.starts_with("file.") || id == "edit.undo" || id == "edit.redo" {
             self.heal_cut();
         }
+    }
+
+    /// Puts back a provisional cut that `settle_cut` healed for a command that then failed.
+    fn restore_healed_cut(&mut self, (snap, provisional, saved_state, rec, revision): HealedCut) {
+        self.restore(snap);
+        self.provisional = provisional;
+        self.saved_state = saved_state;
+        self.rec = rec;
+        self.revision = revision;
     }
 
     /// Puts the document back as it was before a provisional cut. Selected pieces become the
