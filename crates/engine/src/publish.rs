@@ -548,6 +548,10 @@ impl Publisher {
         self.s.editing.clear();
         self.s.frame = 0;
         let result = crate::find_command(st.command).ok_or_else(|| EngineError::UnknownCommand(st.command.into())).and_then(|spec| (spec.run)(&mut self.s, &st.params));
+        // PNG frames are committed in plan order, one tick per file. Later paths may be old files.
+        if st.format == PublishFormat::PngSequence && result.is_err() {
+            out.files.extend(st.files.iter().take(self.control.progress().0 as usize).cloned());
+        }
         match result {
             Ok(v) => {
                 out.files.clone_from(&st.files);

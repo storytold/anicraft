@@ -1303,8 +1303,8 @@ fn export_sequence(s: &mut Session, p: &Value) -> Result<Value> {
         for (f, png) in batch.iter().zip(pngs) {
             crate::vfs::write_staged(&dir.join(format!("frame_{:05}.png", f + 1)), &png)?;
             files += 1;
+            crate::publish::tick(job, 1)?;
         }
-        crate::publish::tick(job, batch.len() as u64)?;
     }
     Ok(cut.noted(json!({"frames": files, "dir": dir.display().to_string()})))
 }
