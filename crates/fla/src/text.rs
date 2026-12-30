@@ -35,6 +35,12 @@
 //! r        02 · rendering (0: Animate's "standard") · antiAliasThickness f32 · f32 · 00
 //! ```
 //!
+//! CS3 and CS4 use object part revision 5; their text revisions are `0D` (CS3) and `0E` (CS4),
+//! the latter adding the variant-glyph byte before the runs. A CS4 run style starts with `0F`:
+//! the family, font face and URL fields are CArchive strings, with the font face's u32 flags
+//! after it; the colour, character flags, spacing, anti-aliasing and trailing URL fields follow
+//! the `0C` layout.
+//!
 //! A run stores at most 512 units: a longer run of one style is split into 512-unit pieces
 //! with byte-identical attribute blocks, which the decode merges back, as XFL shows them.
 //! Strings in the header and trailer are MFC `CArchive` strings (read by `Reader::cstring` in `archive`).
@@ -51,11 +57,14 @@ use std::sync::Arc;
 pub const GUTTER: f32 = 2.0;
 /// The bytes from the head to the matrix.
 const HEAD: usize = 15;
-/// The head every corpus text record starts with: `04`, any flag byte, then fixed bytes up to
-/// the `0d` kind (index 1 is not compared).
-const SIGNATURE: [u8; HEAD] = [0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x0D];
-/// The first byte of every run's attribute block.
-const RUN_KIND: u8 = 0x0C;
+/// Whether a 15-byte head is a text record: object part revision 4 or 5, the fixed point and
+/// flags bytes, and text revision `0D` (Flash 8/CS3) or `0E` (CS4).
+fn is_text_head(head: &[u8]) -> bool {
+    matches!(head.first(), Some(0x04 | 0x05))
+        && head.get(2..4) == Some(&[0, 0])
+        && head.get(12..14) == Some(&[0, 0])
+        && matches!(head.get(14), Some(0x0D | 0x0E))
+}
 /// The longest run a record stores; longer runs of one style are split into pieces this long.
 pub const CHUNK: usize = 512;
 /// Field flags: a dynamic field (either bit).
@@ -286,12 +295,19 @@ fn px(twips: i16) -> f32 {
 /// One attribute block, and its bytes (pieces of one run have byte-identical blocks).
 fn block<'a>(r: &mut Reader<'a>, approximations: &mut Vec<&'static str>) -> Result<(RunStyle, &'a [u8]), TextError> {
     let start = r.at;
-    let kind = r.u8()?;
-    if kind != RUN_KIND {
-        return Err(TextError::RunKind(kind));
+    let revision = r.u8()?;
+    if !matches!(revision, 0x0C | 0x0F) {
+        return Err(TextError::RunKind(revision));
     }
     let size = r.u16()? as f32 / 20.0;
-    let face = r.bare_string()?;
+    let face = if revision >= 0x0F {
+        let family = r.cstring()?;
+        r.cstring()?; // the font face's PostScript-style name
+        r.u32()?; // font face flags
+        family
+    } else {
+        r.bare_string()?
+    };
     let rgba: [u8; 4] = r.bytes()?;
     r.bytes::<2>()?; // vary between files; no XFL attribute follows them
     let [bold, italic, zero, auto_kern, position, align] = r.bytes::<6>()?;
@@ -299,16 +315,42 @@ fn block<'a>(r: &mut Reader<'a>, approximations: &mut Vec<&'static str>) -> Resu
     let indent = px(r.i16()?);
     let margins: [u8; 4] = r.bytes()?;
     let letter_spacing = px(r.i16()?);
-    let rest: [u8; 5] = r.bytes()?;
-    let target = r.bare_string()?;
-    let [_aa_mode, rendering] = r.bytes::<2>()?; // the first is 02 throughout the corpus
+    let mut link_text = false;
+    let target = if revision >= 0x0F {
+        let url = r.cstring()?;
+        link_text |= !url.is_empty();
+        let flags: [u8; 3] = r.bytes()?;
+        let bitmap_rendering = r.u8()?;
+        if flags != [0; 3] || bitmap_rendering != 0 {
+            note(approximations, "text attributes not decoded yet");
+        }
+        r.cstring()?
+    } else {
+        let rest: [u8; 5] = r.bytes()?;
+        if rest != [0; 5] {
+            note(approximations, "text attributes not decoded yet");
+        }
+        r.bare_string()?
+    };
+    let [_aa_revision, rendering] = r.bytes::<2>()?; // the first is 02 throughout the corpus
     let thickness = r.f32()?;
     r.f32()?; // zero throughout the corpus (the anti-alias sharpness?)
-    let end_zero = r.u8()?;
+    if revision >= 0x0F {
+        let override_url = r.cstring()?;
+        link_text |= !override_url.is_empty();
+    } else {
+        let end_zero = r.u8()?;
+        if end_zero != 0 {
+            note(approximations, "text attributes not decoded yet");
+        }
+    }
+    if link_text {
+        note(approximations, "text link settings (not decoded yet)");
+    }
     if margins != [0; 4] {
         note(approximations, "text margins (not decoded yet)");
     }
-    if zero != 0 || rest != [0; 5] || end_zero != 0 {
+    if zero != 0 {
         note(approximations, "text attributes not decoded yet");
     }
     let shift = match position {
@@ -365,9 +407,10 @@ pub(crate) fn decode_counted(data: &[u8], at: usize) -> (Result<TextRecord, Text
 
 fn decode_in(r: &mut Reader, at: usize) -> Result<TextRecord, TextError> {
     let head: [u8; HEAD] = r.bytes()?;
-    if head[0] != 0x04 || head[2..4] != [0, 0] || head[12..14] != [0, 0] || head[14] != 0x0D {
+    if !is_text_head(&head) {
         return Err(TextError::NotText);
     }
+    let text_revision = head[14];
     let mut approximations = Vec::new();
     let matrix = r.matrix()?;
     let bounds = [r.i32()?, r.i32()?, r.i32()?, r.i32()?];
@@ -388,6 +431,9 @@ fn decode_in(r: &mut Reader, at: usize) -> Result<TextRecord, TextError> {
     };
     if !r.cstring()?.is_empty() {
         note(&mut approximations, "text field strings (not decoded yet)");
+    }
+    if text_revision >= 0x0E {
+        r.u8()?; // embed variant glyphs
     }
     // The stored runs, the 512-unit pieces of one run merged back as they come.
     let mut merged: Vec<(Vec<u16>, RunStyle, &[u8])> = Vec::new();
@@ -449,7 +495,7 @@ fn decode_in(r: &mut Reader, at: usize) -> Result<TextRecord, TextError> {
 /// The offsets of every byte run in a stream that has a text record's head (the 15-byte
 /// signature, any flag byte): candidates for [`decode`].
 pub fn heads(data: &[u8]) -> Vec<usize> {
-    data.windows(HEAD).enumerate().filter(|(_, w)| w[0] == SIGNATURE[0] && w[2..] == SIGNATURE[2..]).map(|(i, _)| i).collect()
+    data.windows(HEAD).enumerate().filter(|(_, w)| is_text_head(w)).map(|(i, _)| i).collect()
 }
 
 /// Every text record in a stream that decodes whole, found by its head and checked by a

@@ -84,6 +84,13 @@ impl Bitmap {
         Bitmap::from_png(id, name, png).ok_or(ImageError::Unreadable)
     }
 
+    /// The width and height encoded by PNG, JPEG, BMP, WebP or GIF data, read from its header
+    /// without decoding the pixels.
+    pub fn image_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+        let (width, height) = craft_image_codecs::probe_size(data).ok()?;
+        (width > 0 && height > 0 && width <= MAX_BITMAP_EDGE && height <= MAX_BITMAP_EDGE).then_some((width, height))
+    }
+
     /// A bitmap from straight RGBA8 pixels, row by row (a decoded video frame, say). `None`
     /// when the size is empty, over [`MAX_BITMAP_EDGE`] or doesn't match the pixels.
     pub fn from_rgba(id: BitmapId, name: impl Into<String>, width: u32, height: u32, rgba: Vec<u8>) -> Option<Bitmap> {

@@ -35,8 +35,10 @@ use anicraft_text::Fonts;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-/// The `Contents` stream's version byte on every corpus file of the Flash 8–CS4 era.
-const CONTENTS_VERSION: u8 = 0x3F;
+/// The `Contents` stream's version byte for the Flash 8–CS4 era: Flash 8, CS3 and CS4.
+const CONTENTS_VERSIONS: [u8; 3] = [0x3F, 0x43, 0x47];
+/// The `Contents` record markers those versions write: Flash 8, CS3 and CS4.
+const CONTENTS_MARKERS: [u8; 3] = [0x17, 0x18, 0x19];
 
 /// The 3-byte prefix of a stream-name string (`01 80 17`), then a one-byte length.
 const STREAM_NAME_PREFIX: [u8; 2] = [0x01, 0x80];
@@ -140,7 +142,7 @@ pub(crate) fn import_within(data: &[u8], max_converted: usize, max_edges: usize)
 pub(crate) fn import_limited(data: &[u8], max_converted: usize, max_edges: usize, max_pixels: u64) -> Result<(Document, Report), ImportError> {
     let file = Compound::new(data)?;
     let contents = file.stream("Contents")?;
-    if contents.first() != Some(&CONTENTS_VERSION) {
+    if !contents.first().is_some_and(|version| CONTENTS_VERSIONS.contains(version)) {
         return Err(ImportError::UnsupportedVersion);
     }
     let mut report = Report::default();
@@ -297,14 +299,24 @@ fn media(file: &Compound, contents: &[u8], folders: &HashMap<ItemId, String>, do
                 continue;
             }
         };
-        let kind = item.kind.unwrap_or(if anicraft_flamedia::is_bitmap(&bytes) { MediaKind::Bitmap } else { MediaKind::Sound });
+        let kind = item.kind.unwrap_or_else(|| {
+            report.skip_named("media whose class tail didn't say bitmap or sound (read from the payload)", item.name.clone());
+            if anicraft_flamedia::is_bitmap(&bytes) { MediaKind::Bitmap } else { MediaKind::Sound }
+        });
         match kind {
             MediaKind::Bitmap => {
                 // Refused by its header, before its pixels are decoded, once the document's
                 // bitmaps are past their pixel budget (a file image is charged once decoded).
-                let over = match anicraft_flamedia::bitmap_header(&bytes) {
-                    Ok(h) if anicraft_flamedia::is_bitmap(&bytes) => u64::from(h.width) * u64::from(h.height) > pixels_left,
-                    _ => pixels_left == 0,
+                let over = if anicraft_flamedia::is_bitmap(&bytes) {
+                    match anicraft_flamedia::bitmap_header(&bytes) {
+                        Ok(h) => u64::from(h.width) * u64::from(h.height) > pixels_left,
+                        Err(_) => pixels_left == 0,
+                    }
+                } else {
+                    match Bitmap::image_dimensions(&bytes) {
+                        Some((width, height)) => u64::from(width) * u64::from(height) > pixels_left,
+                        None => pixels_left == 0,
+                    }
                 };
                 if over {
                     report.skip_named("bitmaps past the import's pixel budget (left out)", shown);
@@ -964,11 +976,11 @@ fn pages(contents: &[u8]) -> Result<Vec<Page>, ImportError> {
     while let Some(at) = contents.get(from..).and_then(|rest| find(rest, b"CDocumentPage")) {
         let at = from + at;
         let Some(name_end) = at.checked_add(b"CDocumentPage".len()) else { break };
-        // The page record: a `17` marker and a byte of attributes, then the page's
-        // stream name (UTF-16, NUL-terminated), then the scene's label behind the
-        // `ff fe ff` marker.
+        // The page record: a version marker (`17`, `18` or `19`) and a byte of attributes,
+        // then the page's stream name (UTF-16, NUL-terminated), then the scene's label behind
+        // the `ff fe ff` marker.
         let rest = contents.get(name_end..).ok_or(ImportError::BadStructure("the file ends inside a page record"))?;
-        if rest.first() != Some(&0x17) {
+        if !rest.first().is_some_and(|marker| CONTENTS_MARKERS.contains(marker)) {
             from = name_end;
             continue;
         }
@@ -1038,8 +1050,10 @@ fn collect_library_items(contents: &[u8], looks: &mut usize) -> Vec<LibraryItem>
     let mut empty_lo = 0usize;
     let mut empty_hi = 0usize;
     while i + STREAM_NAME_PREFIX.len() + 2 <= contents.len() {
-        if contents.get(i..i + 2) == Some(&STREAM_NAME_PREFIX[..]) && contents.get(i + 2) == Some(&0x17)
-            && let Some((name, from)) = marked_string(contents, i + 2, 0x17) {
+        if contents.get(i..i + 2) == Some(&STREAM_NAME_PREFIX[..])
+            && let Some(&marker) = contents.get(i + 2)
+            && CONTENTS_MARKERS.contains(&marker)
+            && let Some((name, from)) = marked_string(contents, i + 2, marker) {
                 // The label follows within the same record: take the first string ahead.
                 let to = (from + LIBRARY_LABEL_WINDOW).min(contents.len());
                 let mut found = false;
@@ -1099,8 +1113,10 @@ pub(crate) fn library_items_quadratic(contents: &[u8]) -> Vec<LibraryItem> {
     let mut out = Vec::new();
     let mut i = 0usize;
     while i + STREAM_NAME_PREFIX.len() + 2 <= contents.len() {
-        if contents.get(i..i + 2) == Some(&STREAM_NAME_PREFIX[..]) && contents.get(i + 2) == Some(&0x17)
-            && let Some((name, from)) = marked_string(contents, i + 2, 0x17) {
+        if contents.get(i..i + 2) == Some(&STREAM_NAME_PREFIX[..])
+            && let Some(&marker) = contents.get(i + 2)
+            && CONTENTS_MARKERS.contains(&marker)
+            && let Some((name, from)) = marked_string(contents, i + 2, marker) {
                 let to = (from + LIBRARY_LABEL_WINDOW).min(contents.len());
                 let mut found = false;
                 for j in from..to {

@@ -10,9 +10,19 @@
 //! u32 for numbers past 0x7FFE. Classes and objects share one numbering, from 1, in the order
 //! they first appear.
 //!
-//! Every `CPic*` object begins alike — `04`, a flag byte, its child objects up to a `00 00`,
+//! Every `CPic*` object begins alike — object schema version `04` or `05`, a flag byte, its child objects up to a `00 00`,
 //! two i32 (a point in twips, or `0x80000000` for none), a u16 and a kind byte (page 07, layer
-//! 0B, frame and shape 03, symbol instance 13, text 0D, bitmap 02) — and then its own fields:
+//! `0B` on Flash 8/CS3 and `0D` on CS4, frame and shape `03` on Flash 8 and `06` on CS3/CS4,
+//! symbol instance `13` on Flash 8/CS3 and `16` on CS4, text `0D` on Flash 8/CS3 and `0E` on
+//! CS4, bitmap 02) — and then its own fields:
+//!
+//! CS3 and CS4 keep this graph but raise the record revisions: layer `0B` (CS3) or `0D` (CS4),
+//! frame and shape `06`, instance `13` (CS3) or `16` (CS4), text `0D` or `0E`. Their frame
+//! markers are `1A`/`1D` and their frame action header is 20 bytes. Button and movie-clip extras
+//! keep their 16-byte action header on these versions. A CS4 instance carries its 3D placement,
+//! centre and per-frame settings after the common fields; a CS4 layer adds a byte.
+//! CS3/CS4 straight edges (shape part 6) have a line flag, and their cubics are variable-length
+//! (see [`crate::shape`]).
 //!
 //! ```text
 //! page      children: layers, bottom first · u16 u16 u32 · u32 n · n × 8 (ruler guides)
@@ -24,7 +34,8 @@
 //!           u8 tween (0 none, 1 classic, 2 shape) · u8 tween flags · i16 ease ·
 //!           u16 sound (a `Contents` media item id, 0 none) · u16 n · n × (u32 mark44, u16
 //!           left, u16 right) (envelope) · u16 loops · u8 sync · u32 in · u32 out (0x3FFFFFFF
-//!           unset) · u16 zoom · label · actions (16 bytes, then the frame script string) ·
+//!           unset) · u16 zoom · label · actions (16 bytes on Flash 8, 20 on CS3/CS4, then the
+//!           frame script string) ·
 //!           8 bytes · u32 label kind (1 comment) · shape-tween cache (an object) · 4 bytes ·
 //!           shape hints (an object: a `CObList` of `CMorphHintItem`s, each i32 start x, y,
 //!           end x, y in twips and a u32 key) · string · 5 × u32, the last 1 when custom eases
@@ -40,8 +51,8 @@
 //!           3 bytes · persistent data (u8 flag; u32 1, u32 n, n × (u8 5, name, value)) · u8 ·
 //!           u8 filter count · u8 blend (SWF numbering) · u16; movie clips (`CPicSprite`) and
 //!           buttons (`CPicButton`) carry more after it:
-//! button    0B · actions (16 bytes, then the handler script string) · u8 (track as menu, a
-//!           hypothesis: 0 throughout the corpus) · instance name · u32 0
+//! button    0B · actions (16 bytes, then the handler script string) ·
+//!           u8 (track as menu, a hypothesis: 0 throughout the corpus) · instance name · u32 0
 //! sprite    08 · actions (16 bytes, then the clip-event script string) · instance name ·
 //!           component settings (not decoded, skipped)
 //! text      see [`crate::text`]
@@ -87,9 +98,30 @@ const NO_POINT: [u8; 8] = [0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80];
 
 pub const KIND_PAGE: u8 = 0x07;
 pub const KIND_LAYER: u8 = 0x0B;
+/// The layer kind on CS4 streams, where Flash 8 and CS3 write [`KIND_LAYER`].
+const KIND_LAYER_CS4: u8 = 0x0D;
 pub const KIND_SHAPE: u8 = 0x03;
+/// The shape/frame kind on CS3 and CS4 streams, where Flash 8 writes [`KIND_SHAPE`].
+const KIND_SHAPE_V5: u8 = 0x06;
 pub const KIND_INSTANCE: u8 = 0x13;
+/// The CS4 instance revision: 3D placement and per-frame settings follow the common fields.
+const KIND_INSTANCE_CS4: u8 = 0x16;
 pub const KIND_BITMAP: u8 = 0x02;
+
+/// Whether `kind` is the shape/frame kind: `03` on Flash 8, `06` on CS3 and CS4.
+fn is_shape_kind(kind: u8) -> bool {
+    matches!(kind, KIND_SHAPE | KIND_SHAPE_V5)
+}
+
+/// Whether `kind` is the layer kind: `0B` on Flash 8 and CS3, `0D` on CS4.
+fn is_layer_kind(kind: u8) -> bool {
+    matches!(kind, KIND_LAYER | KIND_LAYER_CS4)
+}
+
+/// Whether `kind` is an instance revision: `13` on Flash 8/CS3, `16` on CS4.
+fn is_instance_kind(kind: u8) -> bool {
+    matches!(kind, KIND_INSTANCE | KIND_INSTANCE_CS4)
+}
 /// A frame's sound out point when none is set (the sound plays to its end).
 pub const NO_OUT_POINT: u32 = 0x3FFF_FFFF;
 /// The first byte of a button instance's own settings, and of a movie clip's.
@@ -318,6 +350,8 @@ struct Snap {
 }
 
 struct Base {
+    /// The record kind byte, e.g. `0B` for a Flash 8/CS3 layer or `0D` for a CS4 layer.
+    kind: u8,
     flag: u8,
     children: Vec<usize>,
     x: i32,
@@ -510,7 +544,7 @@ impl<'a> Parser<'a> {
             "CPicFrame" => self.frame(),
             "CPicShape" => {
                 let base = self.base(KIND_SHAPE)?;
-                let record = self.shape_body()?;
+                let record = self.shape_body(base.kind)?;
                 Ok(Node::Shape(ShapeObj { flag: base.flag, drawing_object: base.word == 1, record: Some(record), members: base.children }))
             }
             "CPicSymbol" => self.instance(InstanceClass::Graphic, parent),
@@ -556,7 +590,8 @@ impl<'a> Parser<'a> {
 
     /// The common head of a `CPic*` object; `kind` is the kind byte it must end with.
     fn base(&mut self, kind: u8) -> R<Base> {
-        if self.u8()? != 0x04 {
+        let version = self.u8()?;
+        if !matches!(version, 0x04 | 0x05) {
             return Err(Bad);
         }
         let flag = self.u8()?;
@@ -578,10 +613,15 @@ impl<'a> Parser<'a> {
         let x = self.i32()?;
         let y = self.i32()?;
         let word = self.u16()?;
-        if self.u8()? != kind {
+        let got = self.u8()?;
+        if got != kind
+            && !(is_shape_kind(kind) && is_shape_kind(got))
+            && !(is_layer_kind(kind) && is_layer_kind(got))
+            && !(is_instance_kind(kind) && is_instance_kind(got))
+        {
             return Err(Bad);
         }
-        Ok(Base { flag, children, x, y, word })
+        Ok(Base { kind: got, flag, children, x, y, word })
     }
 
     /// Skips the child object starting here (one that didn't decode): its tag, then up to
@@ -646,7 +686,7 @@ impl<'a> Parser<'a> {
     fn parent_end_at(&self, i: usize, kind: u8) -> bool {
         let d = self.d;
         let at = |o: usize| i.checked_add(o).and_then(|j| d.get(j)).copied();
-        if at(0) != Some(0) || at(1) != Some(0) || at(12) != Some(kind) {
+        if at(0) != Some(0) || at(1) != Some(0) || !matches!(at(12), Some(got) if got == kind || (is_shape_kind(kind) && is_shape_kind(got)) || (is_layer_kind(kind) && is_layer_kind(got)) || (is_instance_kind(kind) && is_instance_kind(got))) {
             return false;
         }
         let point = i.checked_add(2).and_then(|s| d.get(s..s.checked_add(8)?));
@@ -685,7 +725,7 @@ impl<'a> Parser<'a> {
         } else {
             return None;
         };
-        (byte(body) == Some(0x04) && byte(body + 1).is_some_and(|f| f < 0x10)).then_some(head)
+        (matches!(byte(body), Some(0x04 | 0x05)) && byte(body + 1).is_some_and(|f| f < 0x10)).then_some(head)
     }
 
     /// The length of a reference at `i` (`n`, or `7F FF` and a u32) to an object read before:
@@ -747,24 +787,22 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// A shape body here: matrix, `05`, the shape grammar, then the cubic hints.
-    fn shape_body(&mut self) -> R<ShapeRecord> {
-        self.shape_body_or_why().map_err(|_| Bad)
+    /// A shape body here: matrix, `05`, the shape grammar, then its cubic curves.
+    fn shape_body(&mut self, shape_rev: u8) -> R<ShapeRecord> {
+        self.shape_body_or_why(shape_rev).map_err(|_| Bad)
     }
 
     /// A shape body, or why it didn't decode.
-    fn shape_body_or_why(&mut self) -> Result<ShapeRecord, shape::ShapeError> {
+    fn shape_body_or_why(&mut self, shape_rev: u8) -> Result<ShapeRecord, shape::ShapeError> {
         let at05 = self.at.checked_add(24).ok_or(shape::ShapeError::Truncated)?;
         // A shape that doesn't decode is charged what it read, too.
-        let (record, read) = shape::decode_counted(self.d, at05);
+        let (record, read) = shape::decode_counted(self.d, at05, shape_rev);
         self.charge(read).map_err(|_| shape::ShapeError::TooLarge)?;
         let record = record?;
         self.at = record.end;
-        let n = self.u32().map_err(|_| shape::ShapeError::Truncated)? as usize;
-        if n > shape::MAX_EDGES {
-            return Err(shape::ShapeError::TooLarge);
-        }
-        self.skip(n.saturating_mul(32)).map_err(|_| shape::ShapeError::Truncated)?;
+        let (end, read) = shape::skip_cubics(self.d, self.at, shape_rev, self.budget);
+        self.charge(read).map_err(|_| shape::ShapeError::TooLarge)?;
+        self.at = end?;
         Ok(record)
     }
 
@@ -778,14 +816,15 @@ impl<'a> Parser<'a> {
         self.skip(4)?;
         let kind = self.u8()?;
         let parent = self.obj(None)?;
-        self.skip(2)?;
+        // CS4 layers carry one more byte before the next layer/object starts.
+        self.skip(if base.kind == KIND_LAYER_CS4 { 3 } else { 2 })?;
         Ok(Node::Layer(LayerRec { name, current: current != 0, hidden: hidden != 0, locked: locked != 0, outline, color, kind, parent, frames: base.children }))
     }
 
     fn frame(&mut self) -> R<Node> {
         let base = self.base(KIND_SHAPE)?;
         let start = self.at;
-        let (raw, raw_error) = match self.shape_body_or_why() {
+        let (raw, raw_error) = match self.shape_body_or_why(base.kind) {
             Ok(r) => (Some(r), None),
             Err(why) => {
                 // Artwork in a layout not decoded: find the frame's own fields.
@@ -807,7 +846,7 @@ impl<'a> Parser<'a> {
         let from = self.at;
         for i in from..self.d.len() {
             self.budget = self.budget.checked_sub(1).ok_or(Bad)?;
-            if self.d.get(i) != Some(&0x18) || self.trials >= MAX_TRIALS {
+            if !matches!(self.d.get(i).copied(), Some(0x18 | 0x1A | 0x1D)) || self.trials >= MAX_TRIALS {
                 continue;
             }
             self.trials += 1;
@@ -825,9 +864,11 @@ impl<'a> Parser<'a> {
     }
 
     fn frame_tail(&mut self) -> R<FrameRec> {
-        if self.u8()? != 0x18 {
-            return Err(Bad);
-        }
+        let actions_header = match self.u8()? {
+            0x18 => 16,
+            0x1A | 0x1D => 20,
+            _ => return Err(Bad),
+        };
         let duration = self.u16()?;
         let tween = self.u8()?;
         let tween_flags = self.u8()?;
@@ -845,7 +886,7 @@ impl<'a> Parser<'a> {
         let out_point = self.u32()?;
         self.skip(2)?; // the sound's zoom in the editor
         let label = self.string()?;
-        self.skip(16)?; // the frame actions' header
+        self.skip(actions_header)?; // the frame actions' header
         let script = self.string()?;
         self.skip(8)?;
         let label_kind = self.u32()?;
@@ -1006,7 +1047,17 @@ impl<'a> Parser<'a> {
             return Ok(Node::Instance(Box::new(rec)));
         }
         rec.blend = self.u8()?;
-        self.skip(2)?;
+        self.skip(2)?; // the selected effect's index
+        if base.kind == KIND_INSTANCE_CS4 {
+            // CS4 adds the 3D placement, the 3D centre and the per-frame settings.
+            self.skip(16 * 4 + 3 * 8)?;
+            self.skip(3 * 4)?;
+            let n = self.u16()? as usize;
+            if n > MAX_LIST {
+                return Err(Bad);
+            }
+            self.skip(n.checked_mul(4).ok_or(Bad)?)?;
+        }
         if class != InstanceClass::Graphic {
             let snap = self.snap();
             let common_name = rec.name.clone();
@@ -1057,8 +1108,8 @@ impl<'a> Parser<'a> {
     }
 
     /// A shape tween's cache: version 2, two matrices, 8 bytes, its segments (objects), then
-    /// its fill styles (RGBA, kind, a byte; a gradient adds a matrix, a count and 5-byte
-    /// stops) and strokes (10 bytes each).
+    /// its fill styles written at mode 0 (RGBA, kind, a byte; a gradient adds a matrix, a
+    /// count and 5-byte stops) and strokes (10 bytes each).
     fn morph(&mut self) -> R<Node> {
         if self.u8()? != 0x02 {
             return Err(Bad);
@@ -1076,7 +1127,7 @@ impl<'a> Parser<'a> {
             self.skip(1)?;
             match kind {
                 0x00 => {}
-                0x10 | 0x12 => {
+                0x10 | 0x12 | 0x13 => {
                     self.skip(24)?;
                     let stops = self.u8()? as usize;
                     self.skip(stops * 5)?;

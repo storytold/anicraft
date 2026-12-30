@@ -16,6 +16,12 @@
 //!         u8 · u32 1 · then a bitmap's 03 … or a sound's 0a · u8 format · u8 · u32 sample count
 //! ```
 //!
+//! CS4 writes media-record revision `07`, bitmap class revision `04`, and any importing
+//! platform; the scan accepts media revisions 6 and 7, bitmap classes 3 and 4, and any platform.
+//! It consumes each media class's tail (compression, quality, smoothing, JPEG length and CS4
+//! deblocking; or the sound's format flags, sample count and rest), so the next record starts
+//! where it should. The kind comes from that tail, not from guessing at the payload.
+//!
 //! A folder's path is its parents' names joined with `/`. The media id is what bitmap
 //! instances and frame sounds refer to; it is not the stream's number. Strings are MFC
 //! `CArchive` strings ([`crate::text::cstring`]). Every read is bounded: what doesn't parse is
@@ -199,8 +205,8 @@ pub fn symbol_parent(contents: &[u8], after: usize) -> Option<ItemId> {
 }
 
 /// The bitmap and sound items, each found at its class tag (a `CMediaBits` / `CMediaSound`
-/// declaration or a class reference) followed by version 6 and the name of a stream the file
-/// has (`has_stream`); and the names of items declared by class whose stream the file lacks.
+/// declaration or a class reference) followed by version 6 or 7 and the name of a stream the
+/// file has (`has_stream`); and the names of items declared by class whose stream the file lacks.
 pub fn media_items(contents: &[u8], has_stream: impl Fn(&str) -> bool) -> (Vec<MediaItem>, Vec<String>) {
     const BITS: &[u8] = b"CMediaBits";
     const SOUND: &[u8] = b"CMediaSound";
@@ -208,7 +214,7 @@ pub fn media_items(contents: &[u8], has_stream: impl Fn(&str) -> bool) -> (Vec<M
     let mut missing = Vec::new();
     let mut i = 2usize;
     while i < contents.len() && out.len() + missing.len() < MAX_ITEMS {
-        if contents.get(i) != Some(&0x06) {
+        if !matches!(contents.get(i).copied(), Some(0x06 | 0x07)) {
             i += 1;
             continue;
         }
@@ -243,7 +249,7 @@ pub fn media_items(contents: &[u8], has_stream: impl Fn(&str) -> bool) -> (Vec<M
 }
 
 /// One media record from just after its version byte.
-fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(MediaItem, usize)> {
+pub(crate) fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(MediaItem, usize)> {
     let mut r = Reader { d: contents, at };
     let stream = r.stream_name()?;
     // The name is decoded only once the record behind it checks out.
@@ -256,6 +262,8 @@ fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(
     let name = Reader { d: contents, at: name_at }.string()?;
     let mut item = MediaItem { kind: declared, stream, name: name.chars().take(256).collect(), id, parent, sound: None };
     let identity_end = r.at;
+    let mut decoded_kind = None;
+    let mut decoded_sound = None;
     // The common settings, then the class's own.
     let tail = (|| {
         r.expect(0)?;
@@ -276,13 +284,30 @@ fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(
         r.u8()?;
         r.skip_string()?;
         r.u8()?;
-        r.expect(1)?;
-        match r.u8()? {
-            0x03 => Some((MediaKind::Bitmap, None)),
+        r.u32()?; // the platform that imported the file; documents come from any OS
+        let class = r.u8()?;
+        match class {
+            0x03 | 0x04 => {
+                decoded_kind = Some(MediaKind::Bitmap);
+                r.u8()?; // compression mode
+                r.u8()?; // JPEG quality
+                r.u8()?; // allow smoothing
+                r.take(4)?; // JPEG data length
+                if class == 0x04 {
+                    r.u8()?; // CS4's use-deblocking setting
+                }
+                Some((MediaKind::Bitmap, None))
+            }
             0x0A => {
                 let format = r.u8()?;
                 r.u8()?;
-                Some((MediaKind::Sound, Some((format, r.u32()?))))
+                let count = r.u32()?;
+                decoded_kind = Some(MediaKind::Sound);
+                decoded_sound = Some((format, count));
+                r.take(2 + 2 + 4 + 1 + 2 + 4)?; // publish format/bits, length, quality, second format/sample count
+                r.skip_string()?; // device sound address
+                r.take(4)?; // use the 8 kHz rate
+                Some((MediaKind::Sound, Some((format, count))))
             }
             _ => None,
         }
@@ -293,7 +318,15 @@ fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(
             item.sound = sound;
             Some((item, r.at))
         }
-        _ => Some((item, identity_end)),
+        _ => {
+            if item.kind.is_none() {
+                item.kind = decoded_kind;
+                item.sound = decoded_sound;
+            } else if item.kind == decoded_kind {
+                item.sound = decoded_sound;
+            }
+            Some((item, identity_end))
+        }
     }
 }
 

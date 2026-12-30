@@ -4,8 +4,9 @@
 //! Learned differentially from the corpus's legacy files and their Animate twins (every
 //! decoded edge, style index and matrix equals the twin's XFL `DOMShape`): no Flash or
 //! Animate code involved. A shape body sits behind its MFC-style object header (the class
-//! name `CPicShape` or a `0x80nn` class reference, then 15 bytes: `04`, a flag byte, twelve
-//! bytes, `03`), and reads:
+//! name `CPicShape` or a `0x80nn` class reference, then 15 bytes: object part revision `04`
+//! (Flash 8) or `05` (CS3/CS4), a flag byte, twelve bytes, and the shape part revision `03`
+//! (Flash 8) or `06` (CS3/CS4)), and reads:
 //!
 //! ```text
 //! matrix      a b c d : i32 16.16 · tx ty : i32 twips
@@ -39,10 +40,10 @@
 //! is a style not decoded yet, drawn solid. Both are counted. Hairlines are a width of one
 //! twip.
 //!
-//! A fill is RGBA, a kind byte (00 solid, 10 linear, 12 radial) and a byte not yet
-//! understood; a gradient adds its matrix (as above), a stop count (u8), the focal point
-//! (i32, in 1/255 of the radius), four bytes (zero in every corpus file) and the stops
-//! (u8 ratio in 1/255, RGBA).
+//! A fill is RGBA and a kind byte: `00` solid, `10`/`12`/`13` a gradient (`10` linear, the
+//! others radial). A gradient adds its matrix (as above), a stop count (u8), the focal point
+//! (i32, in 1/255 of the radius), four bytes (the overflow and colour-space settings; nonzero
+//! ones are reported as drawn with defaults) and the stops (u8 ratio in 1/255, RGBA).
 //!
 //! Each edge record starts with a flag byte of four 2-bit fields, low to high: the pen
 //! move, the control point, the anchor, the style change. A point field says how its
@@ -52,7 +53,8 @@
 //! `fillStyle1`), `01` three u16 indices (bit 15 is a flag that doesn't change the index);
 //! the style data comes first, then the move, control and anchor points. A record with an
 //! anchor draws a line, or a quadratic curve when it has a control point, and the pen moves
-//! to the anchor. The pen starts at the origin.
+//! to the anchor. The pen starts at the origin. CS3/CS4 (shape part revision 6) write a line
+//! flag after every straight edge (`0` `|`, `1` `/` in XFL); it does not change the geometry.
 
 use anicraft_doc::stroke_style::{DEFAULT_MITER_LIMIT, MAX_MITER_LIMIT, MIN_MITER_LIMIT};
 use anicraft_doc::{Cap, Dash, GradientStop, Join, Paint, Rgba, Shape, Stroke, StrokeStyle, MAX_FOCAL};
@@ -156,6 +158,14 @@ impl Reader<'_> {
     fn u32(&mut self) -> Result<u32, ShapeError> {
         Ok(u32::from_le_bytes(self.bytes()?))
     }
+    fn skip(&mut self, n: usize) -> Result<(), ShapeError> {
+        let end = self.at.checked_add(n).ok_or(ShapeError::Truncated)?;
+        if end > self.data.len() {
+            return Err(ShapeError::Truncated);
+        }
+        self.at = end;
+        Ok(())
+    }
     fn i32(&mut self) -> Result<i32, ShapeError> {
         Ok(i32::from_le_bytes(self.bytes()?))
     }
@@ -198,7 +208,7 @@ fn fill(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<Option
     r.u8()?; // varies on solid fills; no observed effect
     match kind {
         0x00 => Ok(Some(Paint::Solid(color))),
-        0x10 | 0x12 => {
+        0x10 | 0x12 | 0x13 => {
             let m = r.matrix()?;
             let count = r.u8()?;
             let focal = r.i32()? as f32 / 255.0;
@@ -306,19 +316,31 @@ fn stroke(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<(Str
 
 /// Decodes the shape body whose matrix ends at `at` (the offset of its `05` byte).
 pub fn decode(data: &[u8], at: usize) -> Result<ShapeRecord, ShapeError> {
-    decode_counted(data, at).0
+    let shape_rev = at.checked_sub(MATRIX).map_or(0, |start| shape_revision(data, start));
+    decode_counted(data, at, shape_rev).0
 }
 
 /// [`decode`], and how many bytes it read, whether it decoded or not: what the object walker
 /// charges a trial against its stream's work budget.
-pub(crate) fn decode_counted(data: &[u8], at: usize) -> (Result<ShapeRecord, ShapeError>, usize) {
+pub(crate) fn decode_counted(data: &[u8], at: usize, shape_rev: u8) -> (Result<ShapeRecord, ShapeError>, usize) {
     let Some(start) = at.checked_sub(MATRIX) else { return (Err(ShapeError::NotShape), 0) };
     let mut r = Reader { data, at: start };
-    let record = decode_in(&mut r);
+    let record = decode_in(&mut r, shape_rev);
     (record, r.at.saturating_sub(start))
 }
 
-fn decode_in(r: &mut Reader) -> Result<ShapeRecord, ShapeError> {
+/// The shape part revision from the 15-byte object header before a shape: 3 on Flash 8,
+/// 6 on CS3 and CS4.
+fn shape_revision(data: &[u8], start: usize) -> u8 {
+    let Some(header) = start.checked_sub(HEADER).and_then(|at| data.get(at..start)) else { return 0 };
+    match (header.first(), header.last()) {
+        (Some(0x04), Some(0x03)) => 3,
+        (Some(0x05), Some(0x06)) => 6,
+        _ => 0,
+    }
+}
+
+fn decode_in(r: &mut Reader, shape_rev: u8) -> Result<ShapeRecord, ShapeError> {
     let matrix = r.matrix()?;
     if r.u8()? != 0x05 {
         return Err(ShapeError::NotShape);
@@ -376,6 +398,11 @@ fn decode_in(r: &mut Reader) -> Result<ShapeRecord, ShapeError> {
         let to = add(pen, anchor);
         let seg = Seg { from: px(pen), ctrl: ctrl.map(|c| px(add(pen, c))), to: px(to) };
         edges.push(Edge { stroke: styles.0, fill_left: styles.1, fill_right: styles.2, seg });
+        // CS3 and CS4 (shape part revision 6, mode 4) write a line flag after each straight
+        // edge: 0 for `|`, 1 for `/` in XFL. It does not change the geometry.
+        if shape_rev >= 4 && ctrl.is_none() && r.u8()? > 1 {
+            return Err(ShapeError::NotShape);
+        }
         pen = to;
     }
     if edges.len() != count {
@@ -384,11 +411,62 @@ fn decode_in(r: &mut Reader) -> Result<ShapeRecord, ShapeError> {
     Ok(ShapeRecord { matrix, fills, strokes, stroke_kinds, edges, approximations, end: r.at })
 }
 
+/// Skips the cubic-curve list that ends a revision-5 shape body. Returns where it ends and
+/// how many bytes it read, even when it fails. `limit` is the stream's remaining work budget:
+/// the scan is refused before it reads past it.
+pub(crate) fn skip_cubics(data: &[u8], at: usize, shape_rev: u8, limit: usize) -> (Result<usize, ShapeError>, usize) {
+    let mut r = Reader { data, at };
+    let result = (|| {
+        macro_rules! need {
+            ($n:expr) => {{
+                let read = r.at.saturating_sub(at);
+                if read.checked_add($n).is_none_or(|end| end > limit) {
+                    return Err(ShapeError::TooLarge);
+                }
+            }};
+        }
+        need!(4);
+        let count = r.u32()? as usize;
+        if count > MAX_EDGES {
+            return Err(ShapeError::TooLarge);
+        }
+        let mode = shape_rev.saturating_sub(2);
+        for _ in 0..count {
+            need!(32);
+            r.skip(32)?; // the curve's four points
+            if mode >= 3 {
+                need!(1);
+                let quadratics = r.u8()? as usize;
+                let bytes = quadratics.checked_mul(10).ok_or(ShapeError::TooLarge)?;
+                need!(bytes);
+                r.skip(bytes)?; // x, y, control flag, further value
+            }
+            if mode >= 4 {
+                need!(1);
+                let flags = r.u8()?;
+                if flags & 0x01 != 0 {
+                    need!(8);
+                    r.skip(8)?; // boundary start point
+                }
+                if flags & 0x02 != 0 {
+                    need!(8);
+                    r.skip(8)?; // boundary end point
+                }
+            }
+        }
+        Ok(r.at)
+    })();
+    (result, r.at.saturating_sub(at))
+}
+
 /// The shape body behind an object whose class tag or name ends at `at`: the 15-byte
-/// header (`04` … `03`), the matrix, then the `05` byte. Returns the `05`'s offset.
+/// header (`04`/`05` … `03`/`06`), the matrix, then the `05` byte. Returns the `05`'s offset.
 pub fn body_after_tag(data: &[u8], at: usize) -> Option<usize> {
     let header = data.get(at..at.checked_add(HEADER)?)?;
-    if header.first() != Some(&0x04) || header.last() != Some(&0x03) {
+    if !matches!(
+        (header.first(), header.last()),
+        (Some(0x04), Some(0x03)) | (Some(0x05), Some(0x06))
+    ) {
         return None;
     }
     let body = at + HEADER + MATRIX;

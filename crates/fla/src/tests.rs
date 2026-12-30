@@ -378,6 +378,34 @@ fn an_unsupported_version_is_refused_with_the_specific_sentence() {
     assert!(message.contains("unsupported Flash version"), "{message}");
 }
 
+#[test]
+fn flash_8_cs3_and_cs4_contents_versions_open() {
+    use super::doc;
+    // The version byte, second byte and page/library record markers each version writes.
+    for (version, flags, marker) in [(0x3F, 0x01, 0x17), (0x43, 0x00, 0x18), (0x47, 0x00, 0x19)] {
+        let mut contents = contents_with_marker(synthetic_contents(), marker);
+        contents[0] = version;
+        contents[1] = flags;
+        let payloads = vec![("Contents", contents), ("P 1 1", synthetic_page()), ("Symbol 9", one_frame_stream(&[]))];
+        let bytes = write(&payloads);
+        let (document, report) = doc::import(&bytes).unwrap_or_else(|e| panic!("version {version:#04x}: {e}"));
+        assert_eq!(document.scenes.len(), 1, "version {version:#04x}");
+        assert_eq!(document.library.len(), 1, "version {version:#04x}: the library symbol");
+        assert!(report.skipped.is_empty(), "version {version:#04x}: {:?}", report.skipped);
+    }
+}
+
+/// [`synthetic_contents`] with the page and library record markers set to `marker`.
+fn contents_with_marker(mut contents: Vec<u8>, marker: u8) -> Vec<u8> {
+    let class = b"CDocumentPage";
+    let page = contents.windows(class.len()).position(|w| w == class).expect("the page's class name") + class.len();
+    contents[page] = marker;
+    let label: Vec<u8> = "Symbol 9".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let item = contents.windows(label.len()).position(|w| w == label).expect("the library item's label");
+    contents[item - 2] = marker;
+    contents
+}
+
 /// A point as the edge grammar stores it, relative to the pen (`crate::shape`): the three
 /// encodings of the flag byte's 2-bit point fields.
 #[derive(Clone, Copy)]
@@ -806,8 +834,8 @@ fn edge_records_the_grammar_does_not_cover_leave_the_shape_out_and_are_counted()
     // A bitmap fill (layout not decoded) leaves the shape out, counted by kind.
     let fill2 = body + 7 + 6 + 24 + 9 + 10;
     assert_eq!(&good[fill2 + 4..fill2 + 6], &[0x00, 0x37]);
-    let bad = patch(good.clone(), fill2 + 4, &[0x41]);
-    assert_eq!(decode(&bad, body).err(), Some(ShapeError::FillKind(0x41)));
+    let bad = patch(good.clone(), fill2 + 4, &[0x40]);
+    assert_eq!(decode(&bad, body).err(), Some(ShapeError::FillKind(0x40)));
     assert!(find_all(&bad).is_empty());
     let (elements, report) = library_shapes(bad);
     assert!(elements.is_empty());
@@ -815,6 +843,24 @@ fn edge_records_the_grammar_does_not_cover_leave_the_shape_out_and_are_counted()
     let (elements, report) = library_shapes(patch(good.clone(), flag_at, &[0x0C]));
     assert!(elements.is_empty());
     assert_eq!(report.skipped.get("shapes whose edge records didn't decode"), Some(&1), "{:?}", report.skipped);
+}
+
+#[test]
+fn a_failed_cubic_scan_reports_the_bytes_it_read() {
+    let mut data = 1u32.to_le_bytes().to_vec(); // one curve, but only eight of its bytes
+    data.extend_from_slice(&[0u8; 8]);
+    let (result, read) = super::shape::skip_cubics(&data, 0, 6, usize::MAX);
+    assert!(result.is_err());
+    assert_eq!(read, 4, "the count was read and must be charged");
+}
+
+#[test]
+fn a_cubic_scan_stops_at_the_remaining_budget() {
+    let mut data = 1u32.to_le_bytes().to_vec();
+    data.extend_from_slice(&[0u8; 32]);
+    let (result, read) = super::shape::skip_cubics(&data, 0, 6, 8);
+    assert_eq!(result, Err(super::shape::ShapeError::TooLarge));
+    assert_eq!(read, 4);
 }
 
 #[test]
@@ -1418,7 +1464,7 @@ fn media_contents() -> Vec<u8> {
     // The bitmap.
     c.extend([0xFF, 0xFF, 0x01, 0x00, 0x0A, 0x00]);
     c.extend(b"CMediaBits");
-    c.push(0x06);
+    c.push(0x07);
     c.push(7);
     c.extend("Media 1".encode_utf16().flat_map(u16::to_le_bytes));
     c.extend(cstr("badge.png"));
@@ -1427,7 +1473,7 @@ fn media_contents() -> Vec<u8> {
     c.extend(1_300_000_000u32.to_le_bytes());
     c.extend(identity(ART, (0x5A00_0003, 0x41)));
     c.extend(common_settings());
-    c.extend([0x03, 0x01, 0x32, 0x01, 0, 0, 0, 0]);
+    c.extend([0x04, 0x01, 0x32, 0x01, 0, 0, 0, 0, 0]);
     // The sound: 44.1 kHz 16-bit mono, 4 frames.
     c.extend([0xFF, 0xFF, 0x01, 0x00, 0x0B, 0x00]);
     c.extend(b"CMediaSound");
@@ -1442,8 +1488,9 @@ fn media_contents() -> Vec<u8> {
     c.extend(common_settings());
     c.extend([0x0A, 0x0E, 0x00]);
     c.extend(4u32.to_le_bytes());
-    c.extend(u32::MAX.to_le_bytes());
-    c.extend([0; 12]);
+    c.extend([0u8; 15]); // publish format/bits, encoded length, quality, second format/sample count
+    c.extend(cstr("")); // the device sound address
+    c.extend(0u32.to_le_bytes()); // use the 8 kHz rate
     // The folders: a count, then each.
     c.extend(1u32.to_le_bytes());
     c.extend(2u32.to_le_bytes());
@@ -1610,6 +1657,55 @@ fn texts_bitmaps_buttons_sounds_scripts_and_hints_come_in_on_their_keyframes() {
 }
 
 #[test]
+fn a_cs4_bitmap_media_record_ends_at_the_next_class() {
+    let contents = media_contents();
+    let class = b"CMediaBits";
+    let at = contents.windows(class.len()).position(|w| w == class).expect("the bitmap class") + class.len();
+    assert_eq!(contents[at], 0x07, "the CS4 media-record revision");
+    let (item, end) = super::library::media_at(&contents, at + 1, Some(super::library::MediaKind::Bitmap)).expect("the bitmap record");
+    assert_eq!(item.name, "badge.png");
+    assert_eq!(&contents[end..end + 6], &[0xFF, 0xFF, 0x01, 0x00, 0x0B, 0x00]);
+    assert_eq!(&contents[end + 6..end + 17], b"CMediaSound");
+}
+
+#[test]
+fn a_sound_media_record_ends_at_the_next_contents_field() {
+    let contents = media_contents();
+    let class = b"CMediaSound";
+    let at = contents.windows(class.len()).position(|w| w == class).expect("the sound class") + class.len();
+    assert_eq!(contents[at], 0x06);
+    let (item, end) = super::library::media_at(&contents, at + 1, Some(super::library::MediaKind::Sound)).expect("the sound record");
+    assert_eq!(item.name, "beep");
+    assert_eq!(item.sound, Some((0x0E, 4)));
+    assert_eq!(&contents[end..end + 4], &1u32.to_le_bytes());
+}
+
+#[test]
+fn a_sound_record_cut_after_its_sample_count_keeps_its_kind_and_format() {
+    let contents = media_contents();
+    let class = b"CMediaSound";
+    let at = contents.windows(class.len()).position(|w| w == class).expect("the sound class") + class.len();
+    let (_, end) = super::library::media_at(&contents, at + 1, None).expect("the full sound record");
+    // The new suffix is the 15-byte tail, an empty device string, and the use-8k flag.
+    let truncated = &contents[..end - (15 + 4 + 4)];
+    let (item, _) = super::library::media_at(truncated, at + 1, None).expect("the truncated sound record");
+    assert_eq!(item.kind, Some(super::library::MediaKind::Sound));
+    assert_eq!(item.sound, Some((0x0E, 4)));
+}
+
+#[test]
+fn a_bitmap_record_cut_after_its_class_keeps_its_kind() {
+    let contents = media_contents();
+    let class = b"CMediaBits";
+    let at = contents.windows(class.len()).position(|w| w == class).expect("the bitmap class") + class.len();
+    let (_, end) = super::library::media_at(&contents, at + 1, None).expect("the full bitmap record");
+    // Compression, JPEG quality, smoothing, JPEG data length and the CS4 deblocking flag follow.
+    let truncated = &contents[..end - (1 + 1 + 1 + 4 + 1)];
+    let (item, _) = super::library::media_at(truncated, at + 1, None).expect("the truncated bitmap record");
+    assert_eq!(item.kind, Some(super::library::MediaKind::Bitmap));
+}
+
+#[test]
 fn media_that_does_not_decode_is_reported_by_name_and_its_uses_are_counted() {
     // The bitmap's stream holds damaged pixels; the sound's is not its sample count long and
     // no sound file either.
@@ -1714,5 +1810,14 @@ fn bitmaps_past_the_pixel_budget_are_left_out_by_their_header_and_named() {
     assert_eq!(doc.bitmaps.len(), 1, "two pixels fit a budget of two");
     let (doc, report) = super::doc::import_limited(&bytes, usize::MAX, usize::MAX, 1).expect("opens");
     assert!(doc.bitmaps.is_empty());
+    assert_eq!(report.names.get("bitmaps past the import's pixel budget (left out)").map(Vec::len), Some(1), "{:?}", report.names);
+}
+
+#[test]
+fn a_standard_image_over_the_pixel_budget_is_left_out_by_its_header() {
+    let image = anicraft_doc::Bitmap::from_rgba(anicraft_doc::BitmapId(0), "four-by-four.png", 4, 4, vec![0; 4 * 4 * 4]).expect("a PNG");
+    let bytes = write(&[("Contents", media_contents()), ("P 1 1", media_page()), ("Symbol 9", one_frame_stream(&rectangle_body())), ("Media 1", image.png.to_vec())]);
+    let (doc, report) = super::doc::import_limited(&bytes, usize::MAX, usize::MAX, 8).expect("opens");
+    assert!(doc.bitmaps.is_empty(), "a 16-pixel image does not fit a budget of 8");
     assert_eq!(report.names.get("bitmaps past the import's pixel budget (left out)").map(Vec::len), Some(1), "{:?}", report.names);
 }

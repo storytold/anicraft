@@ -126,6 +126,70 @@ pub(crate) fn units(s: &str) -> Vec<u16> {
     s.encode_utf16().collect()
 }
 
+/// A CS4 run's attributes: the family and face are CStrings, and the two URL fields are too.
+fn block_cs4(s: &Style) -> Vec<u8> {
+    let mut out = vec![0x0F];
+    out.extend(s.size.to_le_bytes());
+    out.extend(cstring(s.face));
+    out.extend(cstring(s.face)); // the font face's PostScript-style name
+    out.extend(0u32.to_le_bytes()); // font face flags
+    out.extend(s.rgba);
+    out.extend([0x22, 0x00, s.bold as u8, s.italic as u8, 0, s.kern as u8, s.position, s.align]);
+    out.extend(s.line.to_le_bytes());
+    out.extend(s.indent.to_le_bytes());
+    out.extend([0; 4]);
+    out.extend(s.letter.to_le_bytes());
+    out.extend(cstring("")); // URL
+    out.extend([0; 3]); // vertical, right-to-left and rotation flags
+    out.push(0); // bitmap rendering
+    out.extend(cstring(s.target));
+    out.extend([0x02, s.render]);
+    out.extend(s.thickness.to_le_bytes());
+    out.extend(0f32.to_le_bytes());
+    out.extend(cstring("")); // URL override
+    out
+}
+
+/// A CS4 record: object part revision 5, text revision `0E`, the variant-glyph byte, runs.
+fn record_cs4(h: &Head, runs: &[(Vec<u16>, Style)]) -> Vec<u8> {
+    let mut out = vec![0x05, h.flags, 0, 0];
+    out.extend(0x8000_0000u32.to_le_bytes());
+    out.extend(0x8000_0000u32.to_le_bytes());
+    out.extend([0, 0, 0x0E]);
+    for v in h.matrix.iter().chain(&h.bounds) {
+        out.extend(v.to_le_bytes());
+    }
+    out.extend([h.auto as u8, 0]);
+    out.extend(h.field.to_le_bytes());
+    out.extend([h.selectable as u8, 0, 0, 0]);
+    out.extend(cstring(&h.name));
+    out.push(0); // embed variant glyphs
+    for (units, style) in runs {
+        out.extend((units.len() as u16).to_le_bytes());
+        out.extend(block_cs4(style));
+        out.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+    }
+    out.extend([0, 0]);
+    out.extend(cstring(""));
+    out.extend([0; 8]);
+    out.extend(cstring(""));
+    out.extend(cstring(""));
+    out.extend([0; 3]);
+    out
+}
+
+#[test]
+fn a_cs4_text_record_reads_its_standard_font_style() {
+    let style = Style { face: "Gill Sans", bold: true, align: 2, target: "_blank", ..Style::default() };
+    let bytes = record_cs4(&Head::default(), &[(units("8"), style)]);
+    let t = text::decode(&bytes, 0).unwrap();
+    assert_eq!(t.end, bytes.len());
+    assert_eq!(t.runs[0].text, "8");
+    assert_eq!((t.runs[0].style.face.as_str(), t.runs[0].style.bold, t.runs[0].style.align), ("Gill Sans", true, Alignment::Center));
+    assert_eq!(t.runs[0].style.target, "_blank");
+    assert!(t.approximations.is_empty(), "{:?}", t.approximations);
+}
+
 fn fonts() -> Option<&'static Fonts> {
     let f = Fonts::get();
     f.resolve("")?;

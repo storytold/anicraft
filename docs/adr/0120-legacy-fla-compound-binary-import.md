@@ -73,7 +73,7 @@ document model came after it, and the Decision and Consequences below record bot
   `ff fe ff` (names) or `01 80 17` (library stream names) markers.
 - **Shape records:** a `CPicShape` body (behind its class name or `0x80nn` class
   reference and a 15-byte object header) holds the full matrix (a–d 16.16, tx/ty i32
-  twips), `05`, the edge count, the fill styles (solid RGBA; linear `10` and radial `12`
+  twips), `05`, the edge count, the fill styles (solid RGBA; linear `10` and radial `12`/`13`
   gradients with matrix, focal point and stops), the stroke styles (RGBA, width in twips,
   ten style bytes, a fill), then edge records. Each record's flag byte holds four
   2-bit fields — move, control, anchor, style — whose point codes pick the storage
@@ -102,7 +102,10 @@ document model came after it, and the Decision and Consequences below record bot
   `01` byte and one object graph. Objects are tagged as MFC's `CArchive` tags them — `FF FF`,
   schema, length and name to declare a class; `0x8000 | n` for an object of class `n`; a
   bare `n` for an object written before; `00 00` for none — with classes and objects sharing
-  one count. Every `CPic*` object starts with `04`, a flag byte, its children up to `00 00`,
+  one count. The grammar in this bullet is the Flash 8 reading; CS3 raises object part 05 and
+  frame/shape 06, CS4 raises instance 16 and layer 0D, and both use 20-byte frame action headers
+  and variable cubics (see the CS3 and CS4 section). Every `CPic*` object starts with `04` (or
+  `05` on CS3/CS4), a flag byte, its children up to `00 00`,
   two i32 (a point in twips, `0x80000000` for none), a u16 and a kind byte. A page's
   children are its layers (bottom-first); a layer's are its keyframes, then its name,
   current/hidden/locked bytes, colour (RGBA), outline, type (0 normal, 1 guide, 3 folder,
@@ -124,7 +127,7 @@ document model came after it, and the Decision and Consequences below record bot
 - **The keyframe's sound block** (after the ease): u16 sound (a `Contents` media id, 0 none),
   u16 n and n envelope points (u32 position in samples at 44.1 kHz, u16 left and right level
   `0..=32768`), u16 loops, u8 sync, u32 in and out points (`0x3FFFFFFF`: none), u16 zoom.
-  The frame actions are a 16-byte header and the frame script (a UTF-16 string, line ends as
+  The frame actions are a 16-byte header (20 bytes on CS3/CS4) and the frame script (a UTF-16 string, line ends as
   written); the shape-hint list is a `CObList` of `CMorphHintItem`s (i32 start x, y, end x,
   y in twips, u32 key).
 - **Buttons and movie clips** carry their own settings after the common instance fields: a
@@ -259,12 +262,36 @@ they asked for.
   The bounded file read that opens a `.fla` now applies the automation read root itself
   (ADR 0124), as every other read in `engine::vfs` does.
 
+## CS3 and CS4 (2026-12-26)
+
+The binary importer now reads the CS3 and CS4 revisions of the format it advertises.
+`Contents` accepts record versions `3F`, `43` and `47` with page and library markers `17`,
+`18` and `19`. The object graph keeps its shape but changes record revisions: object part 5;
+shape/frame part 6; layer kind `0B` (CS3) or `0D` (CS4); frame markers `18`, `1A` and `1D`,
+with a 20-byte frame action header; and the CS4 layer's extra byte. Instance revision `13` is shared
+by Flash 8/CS3, and `16` on CS4 adds the 16 f32 and 3 f64 3D placement, the three centre values
+and a u16 plus per-frame settings. CS4 cubics are variable-length: a curve count, 32 bytes a
+curve, then a quadratic count and 10 bytes a quadratic, then a flag byte with optional boundary
+start/end. CS3/CS4 straight edges carry a line flag. Shape gradients also accept kind `13`
+(radial) and report nonzero overflow and colour-space flags. Text records accept object part 5,
+revisions `0D`/`0E`, the CS4 variant-glyph byte and style revision `0F` (CString family, face
+and URLs). Media records accept revision 7, the platform field of any importer and the
+bitmap/sound class tails, so an intact class tail gives the media kind. A malformed record
+still falls back to reading the payload for its kind, and the report names that fallback.
+
+A local corpus of 43 files in the Flash 8–CS4 range was read. The CS3/CS4 files now open; the
+corpus is not committed. Bitmap fills and palette-indexed bitmaps remain outside this change
+and are tracked separately; the “What stays open” list above still applies.
+
 ## References
 
 - Microsoft `[MS-CFB]`: Compound File Binary Format specification (public).
 - `craft-cfb` in storytold/craft-libs (`crates/cfb`): the shared reader of that specification.
 - Microsoft's MFC documentation of `CArchive` object serialization (`CArchive::WriteObject`,
   `CRuntimeClass` schemas): the public description of the object framing.
+- `fileformats.org`, the public Flash file-format notes
+  (`https://fileformats.org/code/project/fla/unicode/`), for the CS3/CS4 record revisions,
+  variable-length cubics, media tails and lossless bitmap formats.
 - EDAP Tools' sample rigs and templates, https://flash-powertools.com/downloads/ (CC BY-NC-SA 3.0,
   not committed): every file the format was learned from, pinned by URL and sha256 in
   `crates/fla/tests/corpus.tsv`.
