@@ -118,10 +118,10 @@ impl Format {
 
     /// Told apart by content, not by file name.
     pub fn sniff(data: &[u8]) -> Option<Format> {
-        match craft_audio::detect_container(data, None)? {
-            craft_audio::Container::Wav => Some(Format::Wav),
-            craft_audio::Container::Ogg => Some(Format::Vorbis),
-            craft_audio::Container::MpegAudio => Some(Format::Mp3),
+        match craft::audio::detect_container(data, None)? {
+            craft::audio::Container::Wav => Some(Format::Wav),
+            craft::audio::Container::Ogg => Some(Format::Vorbis),
+            craft::audio::Container::MpegAudio => Some(Format::Mp3),
             _ => None,
         }
     }
@@ -159,11 +159,11 @@ impl std::error::Error for AudioError {}
 /// Decodes a WAV, Ogg Vorbis or MP3 file (told apart by content).
 pub fn decode(data: &[u8]) -> Result<Pcm, AudioError> {
     let _ = Format::sniff(data).ok_or(AudioError::UnknownFormat)?;
-    let opts = craft_audio::DecodeOptions::default().with_max_samples(MAX_SAMPLES as u64);
-    let (_, buf) = craft_audio::decode_with(data, None, &opts).map_err(|e| match e {
-        craft_audio::AudioError::TooLarge(_) => AudioError::TooLong,
-        craft_audio::AudioError::Unsupported(what) => AudioError::Unsupported(what),
-        craft_audio::AudioError::Malformed(_) | craft_audio::AudioError::Encode(_) | craft_audio::AudioError::Io(_) => AudioError::Unreadable,
+    let opts = craft::audio::DecodeOptions::default().with_max_samples(MAX_SAMPLES as u64);
+    let (_, buf) = craft::audio::decode_with(data, None, &opts).map_err(|e| match e {
+        craft::audio::AudioError::TooLarge(_) => AudioError::TooLong,
+        craft::audio::AudioError::Unsupported(what) => AudioError::Unsupported(what),
+        craft::audio::AudioError::Malformed(_) | craft::audio::AudioError::Encode(_) | craft::audio::AudioError::Io(_) => AudioError::Unreadable,
         _ => AudioError::Unreadable,
     })?;
     let frames = buf.frames();

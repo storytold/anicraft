@@ -8,7 +8,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-craft-video.workspace = true
+craft = { workspace = true, features = ["video", "video-screen-video"] }
 anicraft-geom.workspace = true
 anicraft-doc.workspace = true
 anicraft-xml.workspace = true
@@ -22,7 +22,7 @@ thiserror.workspace = true
 [dev-dependencies]
 # Synthetic Screen Video key-frame fixture compression only.
 miniz_oxide = "0.8"
-craft-image-codecs.workspace = true
+craft = { workspace = true, features = ["image-codecs"] }
 serde_json.workspace = true
 
 [lints]

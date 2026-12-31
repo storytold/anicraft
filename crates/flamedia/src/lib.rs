@@ -364,7 +364,7 @@ impl RawSound<'_> {
     /// The sound as a 16-bit PCM WAV file (the payload is already WAV's sample layout, so this
     /// is lossless). `None` only past WAV's 4 GB limit, which [`MAX_SOUND_SAMPLES`] rules out.
     pub fn to_wav(&self) -> Option<Vec<u8>> {
-        let mut wav = craft_audio::wav_stream::header(self.format.rate, self.format.channels, craft_audio::wav_stream::Bits::Int16, self.frames)?;
+        let mut wav = craft::audio::wav_stream::header(self.format.rate, self.format.channels, craft::audio::wav_stream::Bits::Int16, self.frames)?;
         wav.extend_from_slice(self.pcm);
         Some(wav)
     }

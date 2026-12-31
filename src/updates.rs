@@ -1,7 +1,7 @@
 //! Native release checks and verified installation through craft-update's platform helpers.
 use crate::interface::EditorUi as _;
-use craft_update::pins::{Choice, Pins};
-use craft_update::{App, Http, Paths, Platform, Release, Stop, self_update};
+use craft::update::pins::{Choice, Pins};
+use craft::update::{App, Http, Paths, Platform, Release, Stop, self_update};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 // i18n-exempt: stable release identity, not interface text.
@@ -79,7 +79,7 @@ impl Updates {
         self.check_using(ctx, || {
             let result = stable_choice()
                 .and_then(|()| Http::new(concat!("AniCraft/", env!("CARGO_PKG_VERSION"))))
-                .and_then(|http| craft_update::check_for_update(&APP, &http, VERSION).map_err(|e| e.to_string()));
+                .and_then(|http| craft::update::check_for_update(&APP, &http, VERSION).map_err(|e| e.to_string()));
             let installable = result
                 .as_ref()
                 .ok()
@@ -353,7 +353,7 @@ mod tests {
         let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
             .args(["--exact", "updates::tests::a_launcher_pin_stops_the_real_check_before_network_access"])
             .env(CHILD, "1")
-            .env(craft_update::pins::PATH_ENV, &path)
+            .env(craft::update::pins::PATH_ENV, &path)
             .env("XDG_DATA_HOME", dir.join("data"))
             .status()
             .expect("isolated pin test");
@@ -475,7 +475,7 @@ mod tests {
     #[test]
     fn a_successful_restart_reports_the_installed_version() {
         let mut updates = Updates::default();
-        let version = craft_update::version::parse("1.2.3").expect("valid test version");
+        let version = craft::update::version::parse("1.2.3").expect("valid test version");
         updates.apply_outcome(Some(self_update::Outcome::Installed(version)));
         assert!(updates.open);
         assert!(updates.message.contains("1.2.3"));

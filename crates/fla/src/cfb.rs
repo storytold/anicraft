@@ -7,7 +7,7 @@
 //! depth, and a budget for all paths together). Every chain walk, cycle guard and directory
 //! bound is `craft-cfb`'s. Nothing is extracted to disk, and only stream contents are copied.
 
-use craft_cfb::{CompoundFile, EntryKind, Limits};
+use craft::cfb::{CompoundFile, EntryKind, Limits};
 use std::collections::HashMap;
 use std::fmt;
 
@@ -42,15 +42,15 @@ pub enum Error {
     NotFound(String),
 }
 
-impl From<craft_cfb::Error> for Error {
-    fn from(e: craft_cfb::Error) -> Self {
+impl From<craft::cfb::Error> for Error {
+    fn from(e: craft::cfb::Error) -> Self {
         match e {
             // The signature was already checked, so what `craft-cfb` refuses here is the rest of
             // the header's frame.
-            craft_cfb::Error::NotCfb => Error::Damaged("its header is cut short or isn't little-endian".to_string()),
-            craft_cfb::Error::Invalid(why) => Error::Damaged(why),
-            craft_cfb::Error::LimitExceeded(why) => Error::OverLimit(why),
-            craft_cfb::Error::NotFound(path) => Error::NotFound(path),
+            craft::cfb::Error::NotCfb => Error::Damaged("its header is cut short or isn't little-endian".to_string()),
+            craft::cfb::Error::Invalid(why) => Error::Damaged(why),
+            craft::cfb::Error::LimitExceeded(why) => Error::OverLimit(why),
+            craft::cfb::Error::NotFound(path) => Error::NotFound(path),
             other => Error::Damaged(other.to_string()),
         }
     }

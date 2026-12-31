@@ -1489,12 +1489,12 @@ fn export_gif(s: &mut Session, p: &Value) -> Result<Value> {
     let doc = &s.doc;
     let job = s.job.as_deref();
     let cut = LeftOut::default();
-    let frames: Vec<(craft_gif::write::PreparedFrame, u16)> = picks
+    let frames: Vec<(craft::gif::write::PreparedFrame, u16)> = picks
         .into_par_iter()
         .map(|(offset, delay)| {
             let (pm, _) = render(&cut.evaluate(doc, from.saturating_add(offset as u32)), &view)?;
             let rgba = pm.to_rgba8();
-            let frame = craft_gif::write::prepare_frame(u32::from(w), u32::from(h), rgba, 10)
+            let frame = craft::gif::write::prepare_frame(u32::from(w), u32::from(h), rgba, 10)
                 .map_err(|e| EngineError::Format(e.to_string()))?;
             crate::publish::tick(job, 1)?;
             Ok((frame, delay))
@@ -1504,8 +1504,8 @@ fn export_gif(s: &mut Session, p: &Value) -> Result<Value> {
     crate::publish::tick(job, (n as u64).saturating_sub(shown))?;
     // Staged: an encoder failure part-way leaves the previous GIF whole.
     crate::vfs::stage::<EngineError>(&path, |out| {
-        let opts = craft_gif::write::Options { loop_forever: looping, ..Default::default() };
-        let mut enc = craft_gif::write::AnimationWriter::new(out, u32::from(w), u32::from(h), opts).map_err(|e| EngineError::Format(e.to_string()))?;
+        let opts = craft::gif::write::Options { loop_forever: looping, ..Default::default() };
+        let mut enc = craft::gif::write::AnimationWriter::new(out, u32::from(w), u32::from(h), opts).map_err(|e| EngineError::Format(e.to_string()))?;
         for (fr, delay) in frames {
             enc.write_prepared_frame(fr, delay).map_err(|e| EngineError::Format(e.to_string()))?;
         }

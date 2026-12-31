@@ -52,7 +52,7 @@ pub fn tools() -> Value {
 #[cfg(not(target_arch = "wasm32"))]
 fn with_folders_tool(mut tools: Value) -> Value {
     if let Value::Array(list) = &mut tools {
-        let mut folders = craft_control::agents::folders_tool();
+        let mut folders = craft::control::agents::folders_tool();
         folders["title"] = json!("Where AniCraft opens and saves files");
         folders["annotations"] = json!({"readOnlyHint": true, "openWorldHint": false});
         list.push(folders);
@@ -177,7 +177,7 @@ pub fn tool_changes_document(name: &str) -> bool {
 
 /// The tool that tells an agent which folders its commands may use (craft-control's name).
 #[cfg(not(target_arch = "wasm32"))]
-pub use craft_control::agents::FOLDERS_TOOL;
+pub use craft::control::agents::FOLDERS_TOOL;
 #[cfg(target_arch = "wasm32")]
 pub const FOLDERS_TOOL: &str = "agent_folders";
 

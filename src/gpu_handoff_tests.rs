@@ -200,8 +200,8 @@ fn a_failed_publish_leaves_the_old_screenshot_intact() {
     });
 }
 
-fn launch(root: &Path, args: Vec<std::ffi::OsString>) -> craft_nightly::Launch {
-    let launch = crate::launch_profile::prepare_launch(craft_nightly::BuildFlavor::NightlyV1, args).unwrap();
+fn launch(root: &Path, args: Vec<std::ffi::OsString>) -> craft::nightly::Launch {
+    let launch = crate::launch_profile::prepare_launch(craft::nightly::BuildFlavor::NightlyV1, args).unwrap();
     assert_eq!(crate::launch_profile::current().root(), Some(root));
     assert_eq!(crate::platform::recovery_dir(), Some(root.join("Recovery")));
     launch
@@ -212,7 +212,7 @@ fn original(root: &Path, painter: bool) {
     use anicraft_engine::{cmds_brush::PaintMode, format, geom::Vec2};
     use serde_json::json;
 
-    launch(root, craft_nightly::launch_arguments(root, &[]));
+    launch(root, craft::nightly::launch_arguments(root, &[]));
     let session = crate::nightly_session::Session::begin(Some(root), "original", None).unwrap().unwrap();
     let health = std::sync::Arc::new(Mutex::new(Some(session)));
     begin(Some(root.join("Logs")));

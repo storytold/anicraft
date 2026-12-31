@@ -115,10 +115,10 @@ impl Bitmap {
 
 /// Decodes PNG data to straight RGBA8, whatever its colour type and bit depth.
 pub fn decode_png(data: &[u8]) -> Option<Pixels> {
-    let mut opts = craft_image_codecs::DecodeOptions::default();
+    let mut opts = craft::image_codecs::DecodeOptions::default();
     opts.limits.max_width = MAX_BITMAP_EDGE;
     opts.limits.max_height = MAX_BITMAP_EDGE;
-    let img = craft_image_codecs::decode_as_with(craft_image_codecs::Format::Png, data, &opts).ok()?;
+    let img = craft::image_codecs::decode_as_with(craft::image_codecs::Format::Png, data, &opts).ok()?;
     let (width, height) = img.dimensions();
     if width == 0 || height == 0 || width > MAX_BITMAP_EDGE || height > MAX_BITMAP_EDGE {
         return None;
@@ -152,16 +152,16 @@ impl std::error::Error for ImageError {}
 /// PNG, JPEG, BMP, WebP or GIF data as PNG: PNG passes through; the others are decoded
 /// (first frame only for animated GIF or WebP) and re-encoded losslessly.
 pub fn image_to_png(data: Vec<u8>) -> Result<Vec<u8>, ImageError> {
-    use craft_image_codecs::{CodecError, Format};
-    let format = match craft_image_codecs::detect(&data) {
+    use craft::image_codecs::{CodecError, Format};
+    let format = match craft::image_codecs::detect(&data) {
         Some(Format::Png) => return Ok(data),
         Some(f @ (Format::Jpeg | Format::Bmp | Format::WebP | Format::Gif)) => f,
         _ => return Err(ImageError::UnknownFormat),
     };
-    let mut opts = craft_image_codecs::DecodeOptions::default();
+    let mut opts = craft::image_codecs::DecodeOptions::default();
     opts.limits.max_width = MAX_BITMAP_EDGE;
     opts.limits.max_height = MAX_BITMAP_EDGE;
-    let img = craft_image_codecs::decode_as_with(format, &data, &opts).map_err(|e| match e {
+    let img = craft::image_codecs::decode_as_with(format, &data, &opts).map_err(|e| match e {
         CodecError::LimitExceeded(_) => ImageError::BadSize,
         _ => ImageError::Unreadable,
     })?;
@@ -174,8 +174,8 @@ pub fn image_to_png(data: Vec<u8>) -> Result<Vec<u8>, ImageError> {
 
 /// Straight RGBA8 pixels as PNG.
 fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<u8>> {
-    let img = craft_image_codecs::Image::from_u8(w, h, craft_image_codecs::ChannelLayout::Rgba, rgba.to_vec()).ok()?;
-    craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).ok()
+    let img = craft::image_codecs::Image::from_u8(w, h, craft::image_codecs::ChannelLayout::Rgba, rgba.to_vec()).ok()?;
+    craft::image_codecs::encode(&img, craft::image_codecs::Format::Png, &craft::image_codecs::EncodeOptions::default()).ok()
 }
 
 /// Bytes as base64 text in files.
@@ -185,7 +185,7 @@ pub(crate) mod base64_bytes {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
     pub fn encode(data: &[u8]) -> String {
-        craft_mime::base64::STANDARD.encode(data)
+        craft::mime::base64::STANDARD.encode(data)
     }
 
     pub fn decode(text: &str) -> Option<Vec<u8>> {
@@ -235,7 +235,7 @@ mod tests {
     /// magenta, yellow and grey comes out in those colours, opaque, every pixel in its place.
     #[test]
     fn a_cmyk_jpeg_imports_in_its_own_colours() {
-        use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+        use craft::image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
         // Ink amounts: full cyan, full magenta, full yellow, half black.
         let quarter = |x: u32, y: u32| -> [u8; 4] {
             match (x < 8, y < 8) {
@@ -248,11 +248,11 @@ mod tests {
         let cmyk: Vec<u8> = (0..16).flat_map(|y| (0..16).flat_map(move |x| quarter(x, y))).collect();
         let img = Image::from_u8(16, 16, ChannelLayout::Cmyk, cmyk).unwrap();
         let opts = EncodeOptions { jpeg_quality: 95, jpeg_chroma_subsampling: false, ..EncodeOptions::default() };
-        let jpeg = craft_image_codecs::encode(&img, Format::Jpeg, &opts).unwrap();
+        let jpeg = craft::image_codecs::encode(&img, Format::Jpeg, &opts).unwrap();
         assert!(jpeg.starts_with(&[0xff, 0xd8, 0xff]));
 
         let png = image_to_png(jpeg).unwrap();
-        let back = craft_image_codecs::decode(&png).unwrap();
+        let back = craft::image_codecs::decode(&png).unwrap();
         assert_eq!(back.dimensions(), (16, 16));
         let rgba = back.to_rgba8();
         let px = |x: usize, y: usize| -> [u8; 4] { [rgba[(y * 16 + x) * 4], rgba[(y * 16 + x) * 4 + 1], rgba[(y * 16 + x) * 4 + 2], rgba[(y * 16 + x) * 4 + 3]] };
@@ -324,13 +324,13 @@ mod tests {
 
     #[test]
     fn bmp_webp_and_gif_import_and_truncated_files_fail_cleanly() {
-        use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+        use craft::image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
         let opaque = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
         let with_alpha = [255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255, 255, 255, 0, 0];
 
         // 24-bit BMP: RGB pixels survive lossless re-encoding to PNG.
         let rgb: Vec<u8> = opaque.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
-        let bmp = craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgb, rgb).unwrap(), Format::Bmp, &EncodeOptions::default()).unwrap();
+        let bmp = craft::image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgb, rgb).unwrap(), Format::Bmp, &EncodeOptions::default()).unwrap();
         assert!(bmp.starts_with(b"BM"));
         let b = Bitmap::from_image(BitmapId(10), "tile.bmp", bmp.clone()).unwrap();
         assert_eq!((b.width, b.height), (2, 2));
@@ -341,7 +341,7 @@ mod tests {
 
         // Lossless WebP: dimensions, colours and alpha channel survive.
         let webp_opts = EncodeOptions { webp_lossless: true, ..EncodeOptions::default() };
-        let webp = craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, with_alpha.to_vec()).unwrap(), Format::WebP, &webp_opts).unwrap();
+        let webp = craft::image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, with_alpha.to_vec()).unwrap(), Format::WebP, &webp_opts).unwrap();
         assert!(webp.starts_with(b"RIFF") && &webp[8..12] == b"WEBP");
         let w = Bitmap::from_image(BitmapId(11), "tile.webp", webp.clone()).unwrap();
         assert_eq!((w.width, w.height), (2, 2));
@@ -350,7 +350,7 @@ mod tests {
         assert!(image_to_png(webp[..16].to_vec()).is_err(), "truncated WebP fails cleanly");
 
         // GIF: dimensions and palette colours survive; truncated GIF errors cleanly.
-        let gif = craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, opaque.to_vec()).unwrap(), Format::Gif, &EncodeOptions::default()).unwrap();
+        let gif = craft::image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, opaque.to_vec()).unwrap(), Format::Gif, &EncodeOptions::default()).unwrap();
         assert!(gif.starts_with(b"GIF8"));
         let g = Bitmap::from_image(BitmapId(12), "tile.gif", gif.clone()).unwrap();
         assert_eq!((g.width, g.height), (2, 2));

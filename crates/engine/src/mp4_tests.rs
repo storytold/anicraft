@@ -57,7 +57,7 @@ fn video_movie(dir: &VideoDir, fps: f32, frames: u32, sound: bool) -> Session {
 
 #[test]
 fn mp4_export_needs_no_ffmpeg_and_reads_back() {
-    use craft_media::isobmff::{ColorInfo, TrackKind, open};
+    use craft::media::isobmff::{ColorInfo, TrackKind, open};
     let dir = VideoDir::new("read");
     for (name, fps, frames, sound) in [("a.mp4", 24.0, 30, true), ("b.m4v", 29.97, 11, false), ("c.mov", 12.0, 1, true)] {
         let mut s = video_movie(&dir, fps, frames, sound);
@@ -99,7 +99,7 @@ fn mp4_sound_is_stored_beside_its_pictures() {
     let dir = VideoDir::new("interleave");
     let mut s = video_movie(&dir, 24.0, 72, true);
     export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path("i.mp4")})).unwrap();
-    let file = craft_media::isobmff::open(std::fs::read(dir.0.join("i.mp4")).unwrap().as_slice()).unwrap();
+    let file = craft::media::isobmff::open(std::fs::read(dir.0.join("i.mp4")).unwrap().as_slice()).unwrap();
     // Every sample in the order it is stored, with the second of the movie it belongs to.
     let mut samples: Vec<(u64, usize, f64)> = Vec::new();
     for (track, t) in file.tracks.iter().enumerate() {
@@ -123,7 +123,7 @@ fn mp4_keyframes_are_at_most_two_seconds_apart() {
     let (fps, frames) = (6.0, 40);
     let mut s = video_movie(&dir, fps, frames, false);
     export_without_ffmpeg(&mut s, &dir, json!({"path": dir.path("k.mp4")})).unwrap();
-    let file = craft_media::isobmff::open(std::fs::read(dir.0.join("k.mp4")).unwrap().as_slice()).unwrap();
+    let file = craft::media::isobmff::open(std::fs::read(dir.0.join("k.mp4")).unwrap().as_slice()).unwrap();
     let samples = &file.tracks[0].samples;
     let mut keys: Vec<usize> = samples.iter().enumerate().filter(|(_, s)| s.is_sync).map(|(i, _)| i).collect();
     assert_eq!(keys.first(), Some(&0));
@@ -237,7 +237,7 @@ fn busy_movie(frames: u32) -> Session {
 
 #[test]
 fn encoder_settings_reach_the_built_in_mp4() {
-    use craft_media::isobmff::{CodecConfig, open};
+    use craft::media::isobmff::{CodecConfig, open};
     let dir = VideoDir::new("settings");
     let mut s = busy_movie(18);
     let mut export = |name: &str, extra: Value| -> (Value, Vec<u8>) {
@@ -297,7 +297,7 @@ fn settings_the_built_in_encoder_lacks_need_ffmpeg() {
 /// Where there is an ffmpeg: its MP4 keeps the colour detail asked for, converted and tagged.
 #[test]
 fn ffmpeg_mp4_keeps_the_pixel_format_and_colour_tags() {
-    use craft_media::isobmff::{ColorInfo, open};
+    use craft::media::isobmff::{ColorInfo, open};
     let program = std::env::var("ANICRAFT_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
     if !std::process::Command::new(&program).arg("-version").output().is_ok_and(|o| o.status.success()) {
         eprintln!("no ffmpeg here: the fallback's pixel formats are not checked");
@@ -313,7 +313,7 @@ fn ffmpeg_mp4_keeps_the_pixel_format_and_colour_tags() {
         let bytes = std::fs::read(dir.0.join(&name)).unwrap();
         let file = open(bytes.as_slice()).unwrap();
         let entry = &file.tracks[0].entries[0];
-        assert!(matches!(&entry.codec, craft_media::isobmff::CodecConfig::Avc(c) if c.profile == idc), "{pixel_format}: {:?}", entry.codec);
+        assert!(matches!(&entry.codec, craft::media::isobmff::CodecConfig::Avc(c) if c.profile == idc), "{pixel_format}: {:?}", entry.codec);
         assert_eq!(entry.video.as_ref().unwrap().color, Some(ColorInfo::Nclx { primaries: 1, transfer: 1, matrix: 1, full_range: false }), "{pixel_format}");
     }
 }

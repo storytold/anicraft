@@ -1,7 +1,7 @@
 //! Build-time channel is distinct from a launch selector. A runtime environment cannot promote a
 //! stable build.
 
-pub use craft_nightly::BuildFlavor;
+pub use craft::nightly::BuildFlavor;
 
 pub const COMPILED: BuildFlavor = if cfg!(anicraft_nightly_v1) { BuildFlavor::NightlyV1 } else { BuildFlavor::Stable };
 
@@ -23,7 +23,7 @@ pub fn version(flavor: BuildFlavor, stable: &str) -> String {
 mod tests {
     use super::*;
     use crate::launch_profile;
-    use craft_nightly::Profile;
+    use craft::nightly::Profile;
     use std::ffi::OsString;
     use std::path::Path;
 
@@ -37,7 +37,7 @@ mod tests {
 
     #[test]
     fn direct_nightly_launch_self_isolates_into_canonical_profile_root() {
-        let expected_root = craft_nightly::canonical_profile_root("anicraft").unwrap();
+        let expected_root = craft::nightly::canonical_profile_root("anicraft").unwrap();
         let launch = launch_profile::parse_startup(BuildFlavor::NightlyV1, [OsString::from("walk.anicraft")]).unwrap();
         assert_eq!(launch.profile, Profile::NightlyV1(expected_root));
         assert!(launch.profile.is_nightly());
@@ -51,10 +51,10 @@ mod tests {
         assert!(!stable.profile.is_nightly());
 
         let root = if cfg!(windows) { Path::new(r"C:\NightlyData\profiles\anicraft") } else { Path::new("/nightly-data/profiles/anicraft") };
-        let launcher_args = craft_nightly::launch_arguments(root, &[]);
+        let launcher_args = craft::nightly::launch_arguments(root, &[]);
         assert!(matches!(
             launch_profile::parse_startup(BuildFlavor::Stable, launcher_args.clone()),
-            Err(craft_nightly::ProfileError::NightlyFlagsInStableBuild)
+            Err(craft::nightly::ProfileError::NightlyFlagsInStableBuild)
         ));
 
         let nightly = launch_profile::parse_startup(BuildFlavor::NightlyV1, launcher_args).unwrap();

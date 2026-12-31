@@ -11,7 +11,7 @@ repository.workspace = true
 # Inflates the bitmap payload's zlib stream (already in the tree through craft-xfl and the PNG stack).
 miniz_oxide = "0.8"
 # Wraps raw sound payloads as WAV files (its streaming WAV header writer).
-craft-audio.workspace = true
+craft = { workspace = true, features = ["audio", "audio-decode", "audio-pcm-encode"] }
 thiserror.workspace = true
 
 [lints]

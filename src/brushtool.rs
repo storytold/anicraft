@@ -240,7 +240,7 @@ pub fn frame_pressure(ctx: &egui::Context) -> Option<f32> {
         })
     });
     #[cfg(not(target_arch = "wasm32"))]
-    let touch = touch.or_else(|| craft_tablet::egui::pen_force(ctx));
+    let touch = touch.or_else(|| craft::tablet::egui::pen_force(ctx));
     touch
 }
 

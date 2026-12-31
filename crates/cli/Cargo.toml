@@ -33,8 +33,7 @@ clap.workspace = true
 getrandom = "0.3"
 # Plain `mcp`: the open window while agents may use AniCraft, through the shared live client and
 # its challenge sign-in (src/agents.rs).
-craft-control.workspace = true
-craft-automation.workspace = true
+craft = { workspace = true, features = ["control", "control-agents", "automation", "automation-agents"] }
 
 # Ctrl-C and termination signals remove an export's registered temporary files before the
 # process exits (#1097). Both MIT OR Apache-2.0; signal-hook is already in the tree.

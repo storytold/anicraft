@@ -416,7 +416,7 @@ pub fn wait_for_recovery_copies(timeout: std::time::Duration) -> std::io::Result
 #[cfg(not(target_arch = "wasm32"))]
 fn replacement_command(
     exe: &std::path::Path,
-    profile: &craft_nightly::Profile,
+    profile: &craft::nightly::Profile,
     failed: WindowBackend,
     files: &[PathBuf],
     options: &crate::WindowOptions,
@@ -468,7 +468,7 @@ fn replacement_command(
     if let Some(root) = profile.root() {
         // The shared bootstrap removes its own separator. The application separator in
         // `args` still protects document names, including a sole file named "--version".
-        child.env_remove(anicraft_cli::control::PORT_ENV).args(craft_nightly::launch_arguments(root, &args));
+        child.env_remove(anicraft_cli::control::PORT_ENV).args(craft::nightly::launch_arguments(root, &args));
     } else {
         child.args(args);
     }
@@ -622,7 +622,7 @@ mod tests {
     use super::*;
     use WindowBackend::*;
     use crate::launch_profile;
-    use craft_nightly::{BuildFlavor, Launch, Profile};
+    use craft::nightly::{BuildFlavor, Launch, Profile};
     use std::ffi::OsString;
     use std::path::Path;
 

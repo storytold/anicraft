@@ -22,7 +22,7 @@ use anicraft_doc::{
     SymbolId, SymbolKind, Timeline, Track,
 };
 use anicraft_geom::{Affine, Decomposed, Vec2};
-use craft_lottie::{Animated, Animation, Json, LayerContent, PropValue, Tangents};
+use craft::lottie::{Animated, Animation, Json, LayerContent, PropValue, Tangents};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -83,7 +83,7 @@ pub fn sniff(bytes: &[u8]) -> bool {
     if head != Some(&b'{') {
         return false;
     }
-    craft_lottie::parse_document(bytes).is_ok_and(|j| craft_lottie::Header::read(&j).is_ok() && j.get("layers").is_some_and(Json::is_array))
+    craft::lottie::parse_document(bytes).is_ok_and(|j| craft::lottie::Header::read(&j).is_ok() && j.get("layers").is_some_and(Json::is_array))
 }
 
 /// Reads a Lottie JSON document or a dotLottie archive (its first animation) into a new
@@ -101,7 +101,7 @@ fn dotlottie_animation(bytes: &[u8]) -> Result<Vec<u8>, LottieImportError> {
     if bytes.len() as u64 > MAX_DOTLOTTIE_BYTES {
         return Err(LottieImportError::Format("the archive is too large".into()));
     }
-    let entries = craft_lottie::zip::read_entries(bytes).map_err(|e| LottieImportError::Format(format!("not a dotLottie archive: {e}")))?;
+    let entries = craft::lottie::zip::read_entries(bytes).map_err(|e| LottieImportError::Format(format!("not a dotLottie archive: {e}")))?;
     let manifest = entries.iter().find(|(n, _)| n == "manifest.json").and_then(|(_, d)| serde_json::from_slice::<Json>(d).ok());
     let first = manifest
         .as_ref()
@@ -167,7 +167,7 @@ struct Xf<'a> {
 }
 
 impl<'a> Xf<'a> {
-    fn of(t: &'a Option<craft_lottie::model::Transform>) -> Option<Xf<'a>> {
+    fn of(t: &'a Option<craft::lottie::model::Transform>) -> Option<Xf<'a>> {
         let t = t.as_ref()?;
         Some(Xf {
             anchor: &t.anchor,
@@ -181,7 +181,7 @@ impl<'a> Xf<'a> {
 
     fn animated(&self) -> bool {
         [self.position, self.scale, self.rotation, self.opacity].iter().any(|p| p.as_ref().is_some_and(is_keyed))
-            || self.position.as_ref().and_then(Animated::split).is_some_and(|d| d.iter().flatten().any(|j| craft_lottie::is_animated(j)))
+            || self.position.as_ref().and_then(Animated::split).is_some_and(|d| d.iter().flatten().any(|j| craft::lottie::is_animated(j)))
     }
 
     /// The values at the first key: position, scale (fractions), rotation (degrees), opacity
@@ -218,8 +218,8 @@ fn is_keyed(a: &Animated) -> bool {
 pub(crate) fn first_nums(a: &Option<Animated>) -> Option<Vec<f64>> {
     let a = a.as_ref()?;
     match a.read().value {
-        PropValue::Static(j) => craft_lottie::nums(j),
-        PropValue::Keys(keys) => keys.first().and_then(|k| k.s).and_then(craft_lottie::nums),
+        PropValue::Static(j) => craft::lottie::nums(j),
+        PropValue::Keys(keys) => keys.first().and_then(|k| k.s).and_then(craft::lottie::nums),
         PropValue::None => None,
     }
 }
@@ -241,9 +241,9 @@ impl Cx<'_> {
 
     /// The layers of the composition (or of a precomposition), topmost first as in the file and
     /// in AniCraft, over `frames` frames from the file's frame `ip`.
-    fn timeline(&mut self, layers: &[craft_lottie::Layer], ip: f64, frames: u32) -> Timeline {
+    fn timeline(&mut self, layers: &[craft::lottie::Layer], ip: f64, frames: u32) -> Timeline {
         let mut tl = Timeline::default();
-        let by_index: HashMap<i64, &craft_lottie::Layer> = layers.iter().filter_map(|l| l.index.map(|i| (i, l))).collect();
+        let by_index: HashMap<i64, &craft::lottie::Layer> = layers.iter().filter_map(|l| l.index.map(|i| (i, l))).collect();
         for l in layers {
             if let Some(layer) = self.layer(l, &by_index, ip, frames) {
                 tl.layers.push(Arc::new(layer));
@@ -252,7 +252,7 @@ impl Cx<'_> {
         tl
     }
 
-    fn layer(&mut self, l: &craft_lottie::Layer, by_index: &HashMap<i64, &craft_lottie::Layer>, ip: f64, frames: u32) -> Option<Layer> {
+    fn layer(&mut self, l: &craft::lottie::Layer, by_index: &HashMap<i64, &craft::lottie::Layer>, ip: f64, frames: u32) -> Option<Layer> {
         let name = l.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Layer".to_string());
         // The artwork, in the layer's own space.
         let artwork: Vec<Element> = match &l.content {
@@ -389,7 +389,7 @@ impl Cx<'_> {
 
     /// The transforms of the layers `l` follows, composed, at their first keys. `None` without a
     /// parent.
-    fn parents(&mut self, l: &craft_lottie::Layer, by_index: &HashMap<i64, &craft_lottie::Layer>) -> Option<Affine> {
+    fn parents(&mut self, l: &craft::lottie::Layer, by_index: &HashMap<i64, &craft::lottie::Layer>) -> Option<Affine> {
         let mut m: Option<Affine> = None;
         let mut at = l.parent;
         let mut seen = 0;
@@ -446,13 +446,13 @@ impl Cx<'_> {
 
     /// The keys of dimension `dim` of an animated property, `None` when it isn't animated.
     fn track(&mut self, property: Property, j: &Json, dim: usize, from: f64, scale: f64, add: f64) -> Option<Track> {
-        let PropValue::Keys(keys) = craft_lottie::read_prop(j).value else { return None };
-        if craft_lottie::read_prop(j).expression.is_some() {
+        let PropValue::Keys(keys) = craft::lottie::read_prop(j).value else { return None };
+        if craft::lottie::read_prop(j).expression.is_some() {
             self.report.note("expressions (their keys are kept)");
         }
         let mut out: Vec<PropertyKey> = Vec::new();
         for (i, k) in keys.iter().enumerate() {
-            let Some(v) = k.s.and_then(craft_lottie::nums).and_then(|v| v.get(dim).copied()) else { continue };
+            let Some(v) = k.s.and_then(craft::lottie::nums).and_then(|v| v.get(dim).copied()) else { continue };
             let t = k.t - from;
             if (t - t.round()).abs() > 1e-3 {
                 self.report.note("keys between frames (moved to the nearest frame)");
@@ -545,7 +545,7 @@ fn push_key(keys: &mut Vec<PropertyKey>, k: PropertyKey) {
 
 /// Whether a position has spatial tangents (a curved path between its keys).
 fn spatial(j: &Json) -> bool {
-    let PropValue::Keys(keys) = craft_lottie::read_prop(j).value else { return false };
+    let PropValue::Keys(keys) = craft::lottie::read_prop(j).value else { return false };
     keys.iter().any(|k| k.to.iter().chain(k.ti.iter()).any(|v| v.abs() > 1e-6))
 }
 

@@ -183,7 +183,7 @@ pub fn parse(bytes: &[u8], name: &str, format: Option<Format>) -> Result<Parsed,
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(format!("the file is larger than {} MB, the most a data table is read from", MAX_FILE_BYTES >> 20));
     }
-    let text = craft_csv::decode_text(bytes);
+    let text = craft::csv::decode_text(bytes);
     match format.unwrap_or_else(|| Format::detect(name, &text)) {
         Format::Json => parse_json(&text),
         Format::Tsv => parse_delimited(&text, Some('\t')),
@@ -193,11 +193,11 @@ pub fn parse(bytes: &[u8], name: &str, format: Option<Format>) -> Result<Parsed,
 
 /// Reads delimited text; `delimiter` `None` detects comma, semicolon or tab.
 pub fn parse_delimited(text: &str, delimiter: Option<char>) -> Result<Parsed, String> {
-    let delim = delimiter.unwrap_or_else(|| char::from(craft_csv::sniff_delimiter(text, '"')));
+    let delim = delimiter.unwrap_or_else(|| char::from(craft::csv::sniff_delimiter(text, '"')));
     let decimal_comma = delim != ',';
     let mut b = Builder::default();
     let mut first = true;
-    craft_csv::parse_records(text, delim, '"', MAX_COLUMNS + 1, |record| {
+    craft::csv::parse_records(text, delim, '"', MAX_COLUMNS + 1, |record| {
         // A blank line is no row.
         if record.iter().all(|f| f.trim().is_empty()) {
             return true;

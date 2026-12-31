@@ -5,9 +5,9 @@ use crate::publish::{Control, tick};
 use crate::{EngineError, Result};
 use anicraft_doc::audio::{MixOptions, Voice, mix};
 use anicraft_doc::publish::{VideoContainer, VideoEncoding, VideoProfile};
-use craft_audio::aac;
-use craft_media::isobmff::{AvcConfig, Brand, ColorInfo, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
-use craft_video::h264::{Encoder, EncoderConfig, Error, Packet, PacketFormat, Preset, Profile, RateControl, YuvFrame};
+use craft::audio::aac;
+use craft::media::isobmff::{AvcConfig, Brand, ColorInfo, Mp4Writer, SampleEntry, TrackConfig, WriteSample, WriterOptions};
+use craft::video::h264::{Encoder, EncoderConfig, Error, Packet, PacketFormat, Preset, Profile, RateControl, YuvFrame};
 use rayon::prelude::*;
 use std::fs::File;
 use std::path::Path;
@@ -62,9 +62,9 @@ fn video_error(e: Error) -> EngineError {
     EngineError::Format(format!("the built-in H.264 encoder failed: {e}"))
 }
 
-fn mux_error(e: craft_media::isobmff::Error) -> EngineError {
+fn mux_error(e: craft::media::isobmff::Error) -> EngineError {
     match e {
-        craft_media::isobmff::Error::Io(e) => EngineError::Io(e),
+        craft::media::isobmff::Error::Io(e) => EngineError::Io(e),
         e => EngineError::Format(format!("could not write the video file: {e}")),
     }
 }
@@ -125,7 +125,7 @@ impl Sound {
             Some(t) => t,
             None => {
                 let mut entry = SampleEntry::aac(self.encoder.audio_specific_config(), 2, RATE);
-                if let craft_media::isobmff::CodecConfig::Aac(c) = &mut entry.codec {
+                if let craft::media::isobmff::CodecConfig::Aac(c) = &mut entry.codec {
                     c.avg_bitrate = BITRATE;
                 }
                 let mut track = TrackConfig::new(entry, RATE);

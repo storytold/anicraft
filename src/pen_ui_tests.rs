@@ -13,7 +13,7 @@ fn stroke(force: Option<f32>) -> Vec<Option<f32>> {
     let mut t = 0.0;
     let mut frame = |app: &mut App, events: Vec<Event>| {
         t += 0.05;
-        craft_tablet::egui::set_pen_force(&ctx, force);
+        craft::tablet::egui::set_pen_force(&ctx, force);
         let input =
             egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), time: Some(t), events, ..Default::default() };
         ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();

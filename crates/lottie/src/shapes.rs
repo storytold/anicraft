@@ -8,8 +8,8 @@
 use crate::{Cx, first_nums, rgba};
 use anicraft_doc::{Cap, ColorEffect, Element, ElementId, ElementKind, GradientStop, Join, Paint, Shape, Spread, Stroke, StrokeStyle};
 use anicraft_geom::{Affine, FillRule, Path, Vec2};
-use craft_lottie::model::ShapeKind;
-use craft_lottie::{Animated, Gradient, Json, PropValue};
+use craft::lottie::model::ShapeKind;
+use craft::lottie::{Animated, Gradient, Json, PropValue};
 use std::sync::Arc;
 
 /// Paths inside one shape layer, at most (a bound on the work, not on what files hold).
@@ -69,7 +69,7 @@ fn path_of(subs: &[Sub]) -> Path {
 }
 
 /// The artwork of a shape layer, bottom first, in the layer's space.
-pub(crate) fn artwork(cx: &mut Cx, items: &[craft_lottie::Shape]) -> Vec<Element> {
+pub(crate) fn artwork(cx: &mut Cx, items: &[craft::lottie::Shape]) -> Vec<Element> {
     let mut top_first = Vec::new();
     let mut count = 0;
     group(cx, items, &Affine::IDENTITY, &mut top_first, &mut count, 0);
@@ -78,7 +78,7 @@ pub(crate) fn artwork(cx: &mut Cx, items: &[craft_lottie::Shape]) -> Vec<Element
 }
 
 /// A solid layer: a rectangle of its size and colour.
-pub(crate) fn solid(cx: &mut Cx, s: &craft_lottie::model::SolidLayer) -> Vec<Element> {
+pub(crate) fn solid(cx: &mut Cx, s: &craft::lottie::model::SolidLayer) -> Vec<Element> {
     let (w, h) = (s.width.unwrap_or(0.0) as f32, s.height.unwrap_or(0.0) as f32);
     let Some(c) = s.color.as_deref().and_then(hex) else { return Vec::new() };
     if !(w > 0.0 && h > 0.0) {
@@ -101,7 +101,7 @@ fn element(cx: &mut Cx, name: String, path: Path, fill: Option<Paint>, stroke: O
 
 /// Reads one group's items into drawing objects (pushed top first) and returns the paths it
 /// holds, for the fills and strokes after it in its parent.
-fn group(cx: &mut Cx, items: &[craft_lottie::Shape], parent: &Affine, out: &mut Vec<Element>, count: &mut usize, depth: usize) -> Vec<Sub> {
+fn group(cx: &mut Cx, items: &[craft::lottie::Shape], parent: &Affine, out: &mut Vec<Element>, count: &mut usize, depth: usize) -> Vec<Sub> {
     if depth > MAX_DEPTH {
         cx.report.note("groups nested too deep");
         return Vec::new();
@@ -285,7 +285,7 @@ fn color(cx: &mut Cx, a: &Option<Animated>) -> [f64; 4] {
         PropValue::Keys(k) => k.first().and_then(|k| k.s).cloned(),
         PropValue::None => None,
     });
-    j.as_ref().and_then(craft_lottie::color).unwrap_or([0.0, 0.0, 0.0, 1.0])
+    j.as_ref().and_then(craft::lottie::color).unwrap_or([0.0, 0.0, 0.0, 1.0])
 }
 
 /// A rectangle centred on `p`, `s` wide and high, its corners rounded by `r`.
@@ -330,7 +330,7 @@ fn ellipse(p: Vec2, s: Vec2) -> Sub {
 
 /// A star (`sy` 1) or polygon (`sy` 2), its first point straight up from the centre, turned
 /// by `r` degrees. Rounded points are drawn sharp (noted).
-fn star(cx: &mut Cx, s: &craft_lottie::model::PolyStar) -> Option<Sub> {
+fn star(cx: &mut Cx, s: &craft::lottie::model::PolyStar) -> Option<Sub> {
     let p = vec2(cx, &s.position);
     let n = scalar(cx, &s.points)?.round();
     if !(3.0..=1000.0).contains(&n) {
@@ -365,7 +365,7 @@ fn bezier(cx: &mut Cx, a: &Option<Animated>, closed: bool) -> Option<Sub> {
         }
         PropValue::None => return None,
     };
-    let b = craft_lottie::Bezier::from_json(&j, closed)?;
+    let b = craft::lottie::Bezier::from_json(&j, closed)?;
     let v = |i: usize| b.vertices.get(i).map(|p| Vec2::new(p[0] as f32, p[1] as f32));
     let o = |i: usize| b.out_tangents.get(i).map_or(Vec2::ZERO, |p| Vec2::new(p[0] as f32, p[1] as f32));
     let inn = |i: usize| b.in_tangents.get(i).map_or(Vec2::ZERO, |p| Vec2::new(p[0] as f32, p[1] as f32));
@@ -389,7 +389,7 @@ fn bezier(cx: &mut Cx, a: &Option<Animated>, closed: bool) -> Option<Sub> {
 /// A linear (`t` 1) or radial (`t` 2) gradient fill, its points placed by `m`.
 fn gradient(
     cx: &mut Cx,
-    colors: Option<&craft_lottie::model::GradientColors>,
+    colors: Option<&craft::lottie::model::GradientColors>,
     start: &Option<Animated>,
     end: &Option<Animated>,
     kind: Option<i64>,

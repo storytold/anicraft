@@ -4,8 +4,8 @@ use crate::EngineError;
 use anicraft_doc::publish::VideoEncoding;
 use anicraft_doc::{Document, path_table};
 use anicraft_geom::Path;
-use craft_anicraft_format::PayloadDecoder;
-pub use craft_anicraft_format::{FORMAT_NAME, MAX_FILE_BYTES};
+use craft::anicraft_format::PayloadDecoder;
+pub use craft::anicraft_format::{FORMAT_NAME, MAX_FILE_BYTES};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -15,7 +15,7 @@ use std::sync::Arc;
 pub const FORMAT_VERSION: u32 = VIDEO_ENCODING_VERSION;
 /// The version a document is written as unless it needs a later one: the shared envelope's.
 /// Builds from before ADR 0098 read up to this.
-pub const BASE_VERSION: u32 = craft_anicraft_format::FORMAT_VERSION;
+pub const BASE_VERSION: u32 = craft::anicraft_format::FORMAT_VERSION;
 /// The first version that may hold mixed armatures.
 pub const MIXED_ARMATURES_VERSION: u32 = 4;
 /// The first version that reads explicit path timing and exact affine path evaluation.
@@ -307,11 +307,11 @@ pub fn to_json(doc: &Document) -> Result<String, EngineError> {
     let paths = path_table::build_table(doc);
     let generator = format!("AniCraft {}", env!("CARGO_PKG_VERSION"));
     let version = version_for(doc);
-    path_table::write_with_paths(&paths, || craft_anicraft_format::write_version(version, &generator, &paths, &Val(doc))).map_err(|e| EngineError::Format(e.to_string()))
+    path_table::write_with_paths(&paths, || craft::anicraft_format::write_version(version, &generator, &paths, &Val(doc))).map_err(|e| EngineError::Format(e.to_string()))
 }
 
 pub fn from_json(text: &str) -> Result<Document, EngineError> {
-    let env = craft_anicraft_format::read::<Arc<Path>, _>(text, &mut DocumentDecoder)
+    let env = craft::anicraft_format::read::<Arc<Path>, _>(text, &mut DocumentDecoder)
         .map_err(|e| EngineError::Format(format!("not a valid .anicraft file: {e}")))?;
     if env.format != FORMAT_NAME {
         return Err(EngineError::Format(format!("unexpected format '{}'", env.format)));

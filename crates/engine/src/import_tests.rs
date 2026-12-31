@@ -4,7 +4,7 @@
 //! masked drawing takes its folder and imports as usual.
 
 use super::*;
-use craft_psd::{LayerSpec, PixelData, PsdBuilder};
+use craft::psd::{LayerSpec, PixelData, PsdBuilder};
 use serde_json::json;
 use std::path::PathBuf;
 

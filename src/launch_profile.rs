@@ -1,9 +1,9 @@
-//! Nightly-v1 bootstrap backed by [`craft_nightly`]. Selected before logging, updates, fonts or
+//! Nightly-v1 bootstrap backed by [`craft::nightly`]. Selected before logging, updates, fonts or
 //! saved state. Stable launches retain their original arguments and directory policy.
 
 use std::ffi::OsString;
 
-use craft_nightly::{BuildFlavor, Launch, Profile, ProfileError, StartupOptions};
+use craft::nightly::{BuildFlavor, Launch, Profile, ProfileError, StartupOptions};
 
 /// Environment variable allowing a distribution wrapper to specify the nightly profile root when
 /// it cannot prepend `--launch-profile` / `--profile-root` arguments. Read only by nightly builds
@@ -13,15 +13,15 @@ pub const ROOT_ENV: &str = "ANICRAFT_PROFILE_ROOT";
 static STABLE: Profile = Profile::Stable;
 
 pub fn current() -> &'static Profile {
-    craft_nightly::current().unwrap_or(&STABLE)
+    craft::nightly::current().unwrap_or(&STABLE)
 }
 
 /// Parses startup CLI arguments and environment overrides for `flavor` using AniCraft's profile
-/// specification. Direct nightly launches self-isolate into `craft_nightly::canonical_profile_root("anicraft")`.
+/// specification. Direct nightly launches self-isolate into `craft::nightly::canonical_profile_root("anicraft")`.
 #[cfg(test)]
 pub fn parse_startup(flavor: BuildFlavor, args: impl IntoIterator<Item = OsString>) -> Result<Launch, ProfileError> {
     let spec = crate::profile_root::app_profile_spec();
-    craft_nightly::parse_startup(flavor, &spec, args, &StartupOptions::default())
+    craft::nightly::parse_startup(flavor, &spec, args, &StartupOptions::default())
 }
 
 /// Parses startup arguments for `flavor`, validates and prepares the isolated nightly profile root
@@ -30,7 +30,7 @@ pub fn parse_startup(flavor: BuildFlavor, args: impl IntoIterator<Item = OsStrin
 /// install a profile.
 pub fn prepare_launch(flavor: BuildFlavor, args: impl IntoIterator<Item = OsString>) -> Result<Launch, ProfileError> {
     let spec = crate::profile_root::app_profile_spec();
-    craft_nightly::prepare_launch(flavor, &spec, args, &StartupOptions::default())
+    craft::nightly::prepare_launch(flavor, &spec, args, &StartupOptions::default())
 }
 
 #[cfg(test)]
@@ -47,7 +47,7 @@ mod tests {
     }
 
     fn nightly(user_args: &[&str]) -> Vec<OsString> {
-        craft_nightly::launch_arguments(Path::new(absolute()), &args(user_args))
+        craft::nightly::launch_arguments(Path::new(absolute()), &args(user_args))
     }
 
     #[test]
@@ -62,7 +62,7 @@ mod tests {
 
     #[test]
     fn direct_nightly_launch_self_isolates_and_preserves_user_arguments() {
-        let expected_root = craft_nightly::canonical_profile_root("anicraft").unwrap();
+        let expected_root = craft::nightly::canonical_profile_root("anicraft").unwrap();
         let launch = parse_startup(BuildFlavor::NightlyV1, args(&["--theme", "dark", "walk.anicraft"])).unwrap();
         assert_eq!(launch.profile, Profile::NightlyV1(expected_root));
         assert_eq!(launch.passthrough_args, args(&["--theme", "dark", "walk.anicraft"]));
@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn missing_duplicate_unknown_and_misplaced_profile_arguments_are_refused() {
-        let contract = craft_nightly::NIGHTLY_V1_CONTRACT;
+        let contract = craft::nightly::NIGHTLY_V1_CONTRACT;
         for argv in [
             args(&["--launch-profile", contract]),
             args(&["--profile-root", absolute()]),
@@ -97,7 +97,7 @@ mod tests {
 
     #[test]
     fn launcher_and_plain_version_queries_are_recognized() {
-        let contract = craft_nightly::NIGHTLY_V1_CONTRACT;
+        let contract = craft::nightly::NIGHTLY_V1_CONTRACT;
         for flag in ["--version", "-V"] {
             assert!(parse_startup(BuildFlavor::NightlyV1, args(&[flag])).unwrap().is_version_query());
             assert!(parse_startup(BuildFlavor::Stable, args(&[flag])).unwrap().is_version_query());

@@ -265,11 +265,6 @@ dependencies = [
  "arboard",
  "cpal",
  "craft",
- "craft-automation",
- "craft-control",
- "craft-nightly",
- "craft-tablet",
- "craft-update",
  "eframe",
  "egui",
  "fmv-macos-events",
@@ -302,7 +297,7 @@ dependencies = [
 name = "anicraft-audio"
 version = "0.4.0"
 dependencies = [
- "craft-audio",
+ "craft",
 ]
 
 [[package]]
@@ -318,8 +313,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_mangen",
- "craft-automation",
- "craft-control",
+ "craft",
  "ctrlc",
  "getrandom 0.3.4",
  "serde_json",
@@ -335,10 +329,8 @@ dependencies = [
  "anicraft-actions",
  "anicraft-audio",
  "anicraft-geom",
+ "craft",
  "craft-ease",
- "craft-image-codecs",
- "craft-mime",
- "craft-palette",
  "serde",
  "serde_json",
 ]
@@ -357,15 +349,7 @@ dependencies = [
  "anicraft-text",
  "anicraft-xfl",
  "anicraft-xml",
- "craft-anicraft-format",
- "craft-audio",
- "craft-csv",
- "craft-gif",
- "craft-image-codecs",
- "craft-media",
- "craft-psd",
- "craft-video",
- "craft-webp",
+ "craft",
  "miniz_oxide 0.8.9",
  "rayon",
  "regex",
@@ -388,7 +372,7 @@ dependencies = [
  "anicraft-geom",
  "anicraft-text",
  "anicraft-xml",
- "craft-cfb",
+ "craft",
  "craft-xfl",
  "craft-xml 0.1.0 (git+https://github.com/storytold/craft-libs?rev=ac3014720fcd6be775fcb45f18463cc8ef5657cf)",
  "thiserror 2.0.21",
@@ -398,7 +382,7 @@ dependencies = [
 name = "anicraft-flamedia"
 version = "0.4.0"
 dependencies = [
- "craft-audio",
+ "craft",
  "miniz_oxide 0.8.9",
  "thiserror 2.0.21",
 ]
@@ -432,7 +416,7 @@ dependencies = [
 name = "anicraft-guide"
 version = "0.4.0"
 dependencies = [
- "craft-html",
+ "craft",
  "pulldown-cmark",
  "serde_json",
 ]
@@ -443,7 +427,7 @@ version = "0.4.0"
 dependencies = [
  "anicraft-doc",
  "anicraft-geom",
- "craft-lottie",
+ "craft",
  "serde_json",
  "thiserror 2.0.21",
 ]
@@ -466,9 +450,7 @@ dependencies = [
  "anicraft-doc",
  "anicraft-geom",
  "boa_engine",
- "craft-html",
- "craft-image-codecs",
- "craft-lottie",
+ "craft",
  "craft-svg",
  "rayon",
  "serde_json",
@@ -508,8 +490,7 @@ dependencies = [
  "anicraft-geom",
  "anicraft-text",
  "anicraft-xml",
- "craft-image-codecs",
- "craft-video",
+ "craft",
  "craft-xfl",
  "miniz_oxide 0.8.9",
  "serde_json",
@@ -1679,29 +1660,45 @@ name = "craft"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=ab3f6a7693b1012044e97451f6c4ac07919c92d5#ab3f6a7693b1012044e97451f6c4ac07919c92d5"
 dependencies = [
+ "craft-anicraft-format",
  "craft-audio",
  "craft-automation",
  "craft-behavior",
  "craft-browse",
+ "craft-cfb",
  "craft-color-ui",
+ "craft-control",
+ "craft-csv",
  "craft-dialogs",
  "craft-draw",
  "craft-font-manager",
+ "craft-gif",
  "craft-host",
+ "craft-html",
  "craft-i18n",
+ "craft-image-codecs",
  "craft-imaging",
  "craft-keymap",
+ "craft-lottie",
+ "craft-media",
+ "craft-mime",
+ "craft-nightly",
  "craft-pages",
+ "craft-palette",
  "craft-print",
+ "craft-psd",
  "craft-quit",
  "craft-review",
  "craft-table",
+ "craft-tablet",
  "craft-text",
  "craft-theme",
  "craft-theme-store",
  "craft-timeline",
  "craft-ui",
  "craft-update",
+ "craft-video",
+ "craft-webp",
  "craft-window",
  "egui",
  "toml",

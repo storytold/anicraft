@@ -444,7 +444,7 @@ pub struct App {
     /// The pen of the main window (craft-tablet): its pressure reaches the frame as the pen
     /// force, which `brushtool::frame_pressure` reads. `None` headless and in tests.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) tablet: Option<craft_tablet::egui::Tablet>,
+    pub(crate) tablet: Option<craft::tablet::egui::Tablet>,
     /// Whether a pen seen through the native Wayland reader has embedded the other viewports.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) pen_embedded: bool,
@@ -898,7 +898,7 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let tablet = craft_tablet::egui::Tablet::start(&cc.egui_ctx, cc.winit_window().cloned(), craft_tablet::egui::Options::new("anicraft"));
+            let tablet = craft::tablet::egui::Tablet::start(&cc.egui_ctx, cc.winit_window().cloned(), craft::tablet::egui::Options::new("anicraft"));
             app.tablet = Some(tablet);
         }
         app

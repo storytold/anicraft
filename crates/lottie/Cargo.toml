@@ -11,7 +11,7 @@ repository.workspace = true
 anicraft-geom.workspace = true
 anicraft-doc.workspace = true
 # The Lottie document model and its bounded reader, shared by the Craft apps (also our export's).
-craft-lottie.workspace = true
+craft = { workspace = true, features = ["lottie"] }
 serde_json.workspace = true
 thiserror.workspace = true
 

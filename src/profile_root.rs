@@ -1,9 +1,9 @@
-//! AniCraft's [`craft_nightly::AppProfileSpec`] configuration for nightly profile isolation.
+//! AniCraft's [`craft::nightly::AppProfileSpec`] configuration for nightly profile isolation.
 //!
 //! Nightly keeps every piece of user state in one private folder: `prefs.json`, `Recovery`,
 //! `Logs`, `plugins`, `Templates`, `Commands`, `themes`, `Thumbnails`, the user guide's cache, and
 //! the Nightly session record (`src/platform.rs`, `src/nightly_session.rs`). The filesystem and
-//! environment security fence itself lives in [`craft_nightly`].
+//! environment security fence itself lives in [`craft::nightly`].
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -23,9 +23,9 @@ pub const PORTABLE_MARKERS: &[&str] = &[crate::platform::PORTABLE_MARKER];
 // i18n-exempt: these are fixed on-disk profile directory names.
 pub const FOLDER_ONLY_ENTRIES: &[&str] = &["Recovery", "Logs", "plugins", "Templates", "Commands", "themes", "Thumbnails"];
 
-/// Builds AniCraft's [`craft_nightly::AppProfileSpec`].
-pub fn app_profile_spec() -> craft_nightly::AppProfileSpec {
-    craft_nightly::AppProfileSpec {
+/// Builds AniCraft's [`craft::nightly::AppProfileSpec`].
+pub fn app_profile_spec() -> craft::nightly::AppProfileSpec {
+    craft::nightly::AppProfileSpec {
         app_id: "anicraft",
         display_name: "AniCraft",
         stable_dir_names: STABLE_DIR_NAMES,
@@ -50,7 +50,7 @@ fn non_empty_abs(env: &impl Fn(&str) -> Option<OsString>, key: &str) -> Option<P
 }
 
 /// Platform-specific install directories and stable package state paths beyond the standard OS
-/// config/data/cache bases that `craft_nightly` fences automatically.
+/// config/data/cache bases that `craft::nightly` fences automatically.
 fn extra_forbidden_roots(env: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
     #[cfg(target_os = "windows")]
     {
@@ -153,31 +153,31 @@ mod tests {
         let spec = app_profile_spec();
 
         let clean = tmp.path().join("nightly-profile");
-        let canonical = craft_nightly::validate_and_prepare_root(&clean, &spec).unwrap();
+        let canonical = craft::nightly::validate_and_prepare_root(&clean, &spec).unwrap();
         assert_eq!(canonical, std::fs::canonicalize(&clean).unwrap());
 
         assert!(matches!(
-            craft_nightly::validate_and_prepare_root(Path::new("relative/profile"), &spec),
-            Err(craft_nightly::ProfileError::RelativeProfileRoot(_))
+            craft::nightly::validate_and_prepare_root(Path::new("relative/profile"), &spec),
+            Err(craft::nightly::ProfileError::RelativeProfileRoot(_))
         ));
         // Use a non-verbatim absolute path: on Windows `fs::canonicalize` returns a `\\?\`
         // verbatim prefix where `Path::components()` does not parse `..` as `ParentDir`.
         let traversal = std::env::temp_dir().join("sub").join("..").join("escape");
         assert!(matches!(
-            craft_nightly::validate_and_prepare_root(&traversal, &spec),
-            Err(craft_nightly::ProfileError::ParentTraversalInProfileRoot(_))
+            craft::nightly::validate_and_prepare_root(&traversal, &spec),
+            Err(craft::nightly::ProfileError::ParentTraversalInProfileRoot(_))
         ));
 
         let file_root = tmp.path().join("not-a-dir");
         std::fs::write(&file_root, b"file").unwrap();
-        assert!(matches!(craft_nightly::validate_and_prepare_root(&file_root, &spec), Err(craft_nightly::ProfileError::NotADirectory(_))));
+        assert!(matches!(craft::nightly::validate_and_prepare_root(&file_root, &spec), Err(craft::nightly::ProfileError::NotADirectory(_))));
 
         for entry in FOLDER_ONLY_ENTRIES {
             let profile = tmp.path().join(format!("bad-entry-{entry}"));
             std::fs::create_dir_all(&profile).unwrap();
             std::fs::write(profile.join(entry), b"not a directory").unwrap();
             assert!(
-                matches!(craft_nightly::validate_and_prepare_root(&profile, &spec), Err(craft_nightly::ProfileError::ExpectedDirectoryEntry(_))),
+                matches!(craft::nightly::validate_and_prepare_root(&profile, &spec), Err(craft::nightly::ProfileError::ExpectedDirectoryEntry(_))),
                 "expected directory check for {entry}"
             );
         }
@@ -187,8 +187,8 @@ mod tests {
         let mut custom_spec = spec;
         custom_spec.extra_forbidden_roots.push(forbidden.clone());
         assert!(matches!(
-            craft_nightly::validate_and_prepare_root(&forbidden.join("nested"), &custom_spec),
-            Err(craft_nightly::ProfileError::ForbiddenRootOverlap { .. })
+            craft::nightly::validate_and_prepare_root(&forbidden.join("nested"), &custom_spec),
+            Err(craft::nightly::ProfileError::ForbiddenRootOverlap { .. })
         ));
     }
 
@@ -197,7 +197,7 @@ mod tests {
         let tmp = TempDir::new("saved-state");
         let spec = app_profile_spec();
         let profile = tmp.path().join("nightly-profile");
-        let root = craft_nightly::validate_and_prepare_root(&profile, &spec).unwrap();
+        let root = craft::nightly::validate_and_prepare_root(&profile, &spec).unwrap();
         let preferences = br#"{"recent_files":[]}"#;
         std::fs::write(root.join("prefs.json"), preferences).unwrap();
         std::fs::create_dir(root.join("Recovery")).unwrap();
@@ -205,7 +205,7 @@ mod tests {
         assert!(!first.previous_unclean());
         drop(first);
 
-        let reopened = craft_nightly::validate_and_prepare_root(&profile, &spec).unwrap();
+        let reopened = craft::nightly::validate_and_prepare_root(&profile, &spec).unwrap();
         assert_eq!(reopened, root);
         assert_eq!(std::fs::read(reopened.join("prefs.json")).unwrap(), preferences);
         assert!(reopened.join("Recovery").is_dir());
@@ -237,6 +237,6 @@ mod tests {
         std::fs::create_dir_all(&profile).unwrap();
         std::os::unix::fs::symlink(&outside, profile.join("Recovery")).unwrap();
 
-        assert!(matches!(craft_nightly::validate_and_prepare_root(&profile, &spec), Err(craft_nightly::ProfileError::SymlinkEntry(_))));
+        assert!(matches!(craft::nightly::validate_and_prepare_root(&profile, &spec), Err(craft::nightly::ProfileError::SymlinkEntry(_))));
     }
 }

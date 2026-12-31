@@ -8,7 +8,7 @@ publish.workspace = true
 repository.workspace = true
 
 [dependencies]
-craft-audio.workspace = true
+craft = { workspace = true, features = ["audio", "audio-decode", "audio-pcm-encode"] }
 
 [lints]
 workspace = true

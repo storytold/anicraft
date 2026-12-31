@@ -84,7 +84,7 @@ pub fn port(app: &App) -> Option<u16> {
 }
 
 /// Where the agents link stands, while the window serves agents (not with `--control`).
-pub fn agents_status(app: &App) -> Option<&craft_automation::agents::AgentLinkStatus> {
+pub fn agents_status(app: &App) -> Option<&craft::automation::agents::AgentLinkStatus> {
     agents(app).map(crate::agents::Agents::status)
 }
 
@@ -284,8 +284,8 @@ mod tests {
 
     // ----- agents in the open window (the ArtCraft Launcher's switch) -----
 
-    use craft_automation::agents::{AgentSwitch, LinkProblem};
-    use craft_control::agents::{AgentSettings, CONNECTION_FILE, Consent, TOKEN_FILE};
+    use craft::automation::agents::{AgentSwitch, LinkProblem};
+    use craft::control::agents::{AgentSettings, CONNECTION_FILE, Consent, TOKEN_FILE};
     use serde_json::{Value, json};
     use std::path::Path;
 
@@ -327,7 +327,7 @@ mod tests {
     fn live(dir: &Path, allowed: bool, roots: Option<&Path>) -> anicraft_cli::agents::LiveBackend {
         let consent = move |_: &Path| Consent::new(allowed, AgentSettings::default());
         let read = roots.map(|r| vec![r.to_path_buf()]).unwrap_or_default();
-        let when_closed = Some(craft_control::agents::WhenAppClosed::Error);
+        let when_closed = Some(craft::control::agents::WhenAppClosed::Error);
         let mut cfg = anicraft_cli::agents::config(dir.to_path_buf(), consent, when_closed, read, roots.map(Path::to_path_buf));
         cfg.default_folder = Some(dir.join("Agents"));
         anicraft_cli::agents::LiveBackend::new(cfg)
@@ -392,14 +392,14 @@ mod tests {
         std::fs::create_dir_all(&inside).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         let mut app = listening(&ctx, &dir);
-        let connection = craft_control::agents::read_connection(&dir).unwrap().expect("the window publishes where agents connect");
+        let connection = craft::control::agents::read_connection(&dir).unwrap().expect("the window publishes where agents connect");
         assert!(std::fs::read_to_string(dir.join(TOKEN_FILE)).is_ok_and(|t| !t.trim().is_empty()));
         let before = app.s.revision;
 
         let (cli_dir, save_in, save_out) = (dir.clone(), inside.join("a.anicraft"), outside.join("a.anicraft"));
         let (calls, stranger) = while_drawing(&mut app, &ctx, move || {
             let addr: std::net::SocketAddr = format!("127.0.0.1:{}", connection.port).parse().unwrap();
-            let stranger = craft_automation::client::ControlClient::connect_challenged(addr, &"0".repeat(64)).is_err();
+            let stranger = craft::automation::client::ControlClient::connect_challenged(addr, &"0".repeat(64)).is_err();
             let mut cli = live(&cli_dir, true, None);
             let mut run = |name: &str, args: Value| cli.call(name, &args).unwrap_or_else(|e| json!({"protocol error": e}));
             let save = |path: &PathBuf| json!({"command": "file.save_as", "params": {"path": path, "confirm": true}});

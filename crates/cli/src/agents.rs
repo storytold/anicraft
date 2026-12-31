@@ -17,8 +17,8 @@
 use crate::mcp::{self, Backend};
 use anicraft_engine::Session;
 use anicraft_engine::access::Roots;
-use craft_automation::client::ControlClient;
-use craft_control::agents::{
+use craft::automation::client::ControlClient;
+use craft::control::agents::{
     AgentSettings, Consent, HeadlessFolders, Live, LiveConfig, Route, WhenAppClosed, Window, agents_allowed, launcher, launcher_allows, mcp_flag,
 };
 use serde_json::{Value, json};
@@ -33,7 +33,7 @@ pub const APP_ID: &str = "anicraft";
 /// AniCraft's name in messages and its default agent folder (`Documents/ArtCraft/Agents/AniCraft`).
 pub const APP_NAME: &str = "AniCraft";
 /// The agent settings in the settings folder: the control port, the folders agents may open
-/// from and save to, and the closed-app choice (`craft_control::agents::AgentSettings`, camelCase).
+/// from and save to, and the closed-app choice (`craft::control::agents::AgentSettings`, camelCase).
 pub const SETTINGS_FILE: &str = "agents.json";
 /// The largest settings file read; the settings are a few lines.
 const MAX_SETTINGS: u64 = 64 * 1024;

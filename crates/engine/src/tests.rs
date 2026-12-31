@@ -653,7 +653,7 @@ fn animated_gif_export() {
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(&bytes[..6], b"GIF89a");
     // decode: 48 frames, 160×90, total delay ≈ 2 s at 24 fps
-    let info = craft_gif::scan(&bytes, 1024).unwrap();
+    let info = craft::gif::scan(&bytes, 1024).unwrap();
     assert_eq!((info.width, info.height), (160, 90));
     let n = info.frames.len();
     let total: u32 = info.frames.iter().map(|f| u32::from(f.delay_cs)).sum();
@@ -3107,7 +3107,7 @@ fn sprite_sheet_export_lays_frames_in_a_grid_with_a_frame_map() {
     let total: u64 = frames.values().map(|f| f["duration"].as_u64().unwrap()).sum();
     assert!((200..=220).contains(&total), "5 frames at 24 fps ≈ 208 ms: {total}");
     // The PNG is that size, transparent between frames, and each cell matches a plain render.
-    let img = craft_image_codecs::decode_as(craft_image_codecs::Format::Png, &std::fs::read(&sheet).unwrap()).unwrap();
+    let img = craft::image_codecs::decode_as(craft::image_codecs::Format::Png, &std::fs::read(&sheet).unwrap()).unwrap();
     assert_eq!(img.dimensions(), (388, 146));
     let buf = img.to_rgba8();
     let at = |x: usize, y: usize| buf[(y * 388 + x) * 4 + 3];
@@ -3452,17 +3452,17 @@ fn images_import_as_bitmaps_render_save_and_export() {
 
 #[test]
 fn bmp_webp_and_gif_import_to_stage_and_library() {
-    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    use craft::image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
     let dir = std::env::temp_dir().join(format!("anicraft-bmp-import-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
     let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
     let bmp_path = dir.join("sprite.bmp");
-    std::fs::write(&bmp_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgb, rgb).unwrap(), Format::Bmp, &EncodeOptions::default()).unwrap()).unwrap();
+    std::fs::write(&bmp_path, craft::image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgb, rgb).unwrap(), Format::Bmp, &EncodeOptions::default()).unwrap()).unwrap();
     let webp_path = dir.join("sprite.webp");
-    std::fs::write(&webp_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, rgba.to_vec()).unwrap(), Format::WebP, &EncodeOptions::default()).unwrap()).unwrap();
+    std::fs::write(&webp_path, craft::image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, rgba.to_vec()).unwrap(), Format::WebP, &EncodeOptions::default()).unwrap()).unwrap();
     let gif_path = dir.join("sprite.gif");
-    std::fs::write(&gif_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, rgba.to_vec()).unwrap(), Format::Gif, &EncodeOptions::default()).unwrap()).unwrap();
+    std::fs::write(&gif_path, craft::image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, rgba.to_vec()).unwrap(), Format::Gif, &EncodeOptions::default()).unwrap()).unwrap();
 
     let mut s = Session::default();
     let v = run(&mut s, "file.import", json!({"path": bmp_path.display().to_string(), "x": 10, "y": 20}));

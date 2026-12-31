@@ -4,8 +4,8 @@ use crate::{EngineError, Result, Session};
 use anicraft_doc::{Bitmap, BitmapId, ElementKind, Paint, Shape};
 use anicraft_geom::{Affine, FillRule, Path};
 use anicraft_svg::ImportedElement;
-use craft_psd::layer::{CHANNEL_REAL_USER_MASK, CHANNEL_TRANSPARENCY, CHANNEL_USER_MASK, LayerMask};
-use craft_psd::{BlendMode, ColorMode, GrayImage, LayerNode, LayerRecord, PsdFile, RgbaImage, SectionType};
+use craft::psd::layer::{CHANNEL_REAL_USER_MASK, CHANNEL_TRANSPARENCY, CHANNEL_USER_MASK, LayerMask};
+use craft::psd::{BlendMode, ColorMode, GrayImage, LayerNode, LayerRecord, PsdFile, RgbaImage, SectionType};
 use std::sync::Arc;
 
 /// Maximum group nesting depth traversed when importing a PSD.
@@ -680,7 +680,7 @@ fn apply_user_mask(img: &mut RgbaImage, mask: &GrayImage, relative: bool, invert
 mod tests {
     use crate::Session;
     use anicraft_doc::LayerKind;
-    use craft_psd::{GroupSpec, LayerSpec, MaskData, MaskSpec, PixelData, PsdBuilder};
+    use craft::psd::{GroupSpec, LayerSpec, MaskData, MaskSpec, PixelData, PsdBuilder};
     use serde_json::json;
 
     #[test]
@@ -813,7 +813,7 @@ mod tests {
         // 2x2 channel payload: if rgba8() were called, it would fail with a channel-size error
         // instead of the 512 MiB budget error.
         if let Some(rec) = psd.layers_mut().get_mut(1) {
-            rec.rect = craft_psd::Rect { top: 0, left: 0, bottom: 12000, right: 12000 };
+            rec.rect = craft::psd::Rect { top: 0, left: 0, bottom: 12000, right: 12000 };
         }
         let bytes = psd.to_bytes().unwrap_or_default();
         assert!(!bytes.is_empty());
@@ -838,7 +838,7 @@ mod tests {
         let mut b = PsdBuilder::new(4, 4);
         let mut layer = LayerSpec::new("Masked", 0, 0, 2, 2, PixelData::Rgba8([255, 0, 0, 255].repeat(4)));
         layer.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
             data: vec![128, 128, 128, 128],
             default_color: 255,
             disabled: false,
@@ -868,12 +868,12 @@ mod tests {
         assert!(built.is_ok());
         if let Ok(mut psd) = built {
             if let Some(rec) = psd.layers_mut().get_mut(0) {
-                rec.channels.push(craft_psd::ChannelData::new(super::CHANNEL_REAL_USER_MASK, Some(craft_psd::Compression::Raw), vec![255; 4]));
+                rec.channels.push(craft::psd::ChannelData::new(super::CHANNEL_REAL_USER_MASK, Some(craft::psd::Compression::Raw), vec![255; 4]));
                 if let MaskData::Mask(m) = &mut rec.mask {
-                    m.real = Some(craft_psd::RealMask {
+                    m.real = Some(craft::psd::RealMask {
                         flags: 0,
                         background: 0,
-                        rect: craft_psd::Rect { top: 0, left: 0, bottom: 10, right: 10 },
+                        rect: craft::psd::Rect { top: 0, left: 0, bottom: 10, right: 10 },
                     });
                 }
             }
@@ -886,7 +886,7 @@ mod tests {
         let mut b = PsdBuilder::new(16, 16);
         let mut layer = LayerSpec::new("L", 0, 0, 2, 2, PixelData::Rgba8([255, 0, 0, 255].repeat(4)));
         layer.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 3, right: 10 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 3, right: 10 },
             data: vec![255; 30],
             default_color: 255,
             disabled: false,
@@ -914,7 +914,7 @@ mod tests {
         let mut b = PsdBuilder::new(4, 4);
         let mut layer = LayerSpec::new("Small32BitWithMask", 0, 0, 2, 2, PixelData::Rgba8([255, 0, 0, 255].repeat(4)));
         layer.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
             data: vec![255; 4],
             default_color: 255,
             disabled: false,
@@ -932,7 +932,7 @@ mod tests {
         if let Some(rec) = psd.layers_mut().get_mut(0)
             && let MaskData::Mask(m) = &mut rec.mask
         {
-            m.rect = craft_psd::Rect { top: 0, left: 0, bottom: 22000, right: 22000 };
+            m.rect = craft::psd::Rect { top: 0, left: 0, bottom: 22000, right: 22000 };
         }
         let bytes = psd.to_bytes().unwrap_or_default();
         assert!(!bytes.is_empty());
@@ -957,7 +957,7 @@ mod tests {
         let mut b = PsdBuilder::new(4, 4);
         let mut layer = LayerSpec::new("SmallWithHugeMask", 0, 0, 2, 2, PixelData::Rgba8([255, 0, 0, 255].repeat(4)));
         layer.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
             data: vec![255; 4],
             default_color: 255,
             disabled: false,
@@ -974,7 +974,7 @@ mod tests {
         if let Some(rec) = psd.layers_mut().get_mut(0)
             && let MaskData::Mask(m) = &mut rec.mask
         {
-            m.rect = craft_psd::Rect { top: 0, left: 0, bottom: 25000, right: 25000 };
+            m.rect = craft::psd::Rect { top: 0, left: 0, bottom: 25000, right: 25000 };
         }
         let bytes = psd.to_bytes().unwrap_or_default();
         assert!(!bytes.is_empty());
@@ -1233,7 +1233,7 @@ mod tests {
         let mut rel = PsdBuilder::new(4, 4);
         let mut rel_layer = LayerSpec::new("Rel", 2, 1, 2, 1, PixelData::Rgba8([255, 0, 0, 255].repeat(2)));
         rel_layer.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 1, right: 1 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 1, right: 1 },
             data: vec![255],
             default_color: 0,
             disabled: false,
@@ -1258,7 +1258,7 @@ mod tests {
         let mut abs = PsdBuilder::new(4, 4);
         let mut abs_layer = LayerSpec::new("Abs", 2, 1, 2, 1, PixelData::Rgba8([255, 0, 0, 255].repeat(2)));
         abs_layer.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 1, left: 2, bottom: 2, right: 3 },
+            rect: craft::psd::Rect { top: 1, left: 2, bottom: 2, right: 3 },
             data: vec![255],
             default_color: 0,
             disabled: false,
@@ -1271,13 +1271,13 @@ mod tests {
 
         // When CHANNEL_REAL_USER_MASK (-3) is present, user_mask_is_relative must read real.flags.
         if let Some(rec) = psd_rel.layers_mut().get_mut(0) {
-            rec.channels.push(craft_psd::ChannelData::new(super::CHANNEL_REAL_USER_MASK, Some(craft_psd::Compression::Raw), vec![255]));
+            rec.channels.push(craft::psd::ChannelData::new(super::CHANNEL_REAL_USER_MASK, Some(craft::psd::Compression::Raw), vec![255]));
             if let MaskData::Mask(m) = &mut rec.mask {
                 m.flags = super::LayerMask::FLAG_RELATIVE;
-                m.real = Some(craft_psd::RealMask {
+                m.real = Some(craft::psd::RealMask {
                     flags: 0,
                     background: 0,
-                    rect: craft_psd::Rect { top: 1, left: 2, bottom: 2, right: 3 },
+                    rect: craft::psd::Rect { top: 1, left: 2, bottom: 2, right: 3 },
                 });
             }
             assert!(!super::user_mask_is_relative(rec), "real mask flags must take precedence when -3 is present");
@@ -1543,7 +1543,7 @@ mod tests {
         let mut dis = PsdBuilder::new(4, 4);
         let mut dis_layer = LayerSpec::new("DisabledMask", 0, 0, 2, 2, PixelData::Rgba8([255, 0, 0, 255].repeat(4)));
         dis_layer.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
             data: vec![0; 4],
             default_color: 0,
             disabled: true,
@@ -1557,7 +1557,7 @@ mod tests {
         let mut en = PsdBuilder::new(4, 4);
         let mut en_layer = LayerSpec::new("EnabledMask", 0, 0, 2, 2, PixelData::Rgba8([255, 0, 0, 255].repeat(4)));
         en_layer.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
             data: vec![0; 4],
             default_color: 0,
             disabled: false,
@@ -1571,7 +1571,7 @@ mod tests {
         let mut real_dis = PsdBuilder::new(4, 4);
         let mut real_layer = LayerSpec::new("DisabledReal", 0, 0, 2, 2, PixelData::Rgba8([0, 255, 0, 255].repeat(4)));
         real_layer.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
             data: vec![0; 4],
             default_color: 0,
             disabled: false,
@@ -1588,10 +1588,10 @@ mod tests {
                     }
                 }
                 if let MaskData::Mask(m) = &mut rec.mask {
-                    m.real = Some(craft_psd::RealMask {
+                    m.real = Some(craft::psd::RealMask {
                         flags: super::LayerMask::FLAG_DISABLED,
                         background: 0,
-                        rect: craft_psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
+                        rect: craft::psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
                     });
                 }
             }
@@ -1606,7 +1606,7 @@ mod tests {
         b.push_layer(LayerSpec::new("Good", 0, 0, 2, 2, PixelData::Rgba8([0, 255, 0, 255].repeat(4))));
         let mut bad = LayerSpec::new("CorruptMaskLayer", 0, 0, 2, 2, PixelData::Rgba8([255, 0, 0, 255].repeat(4)));
         bad.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
             data: vec![255; 4],
             default_color: 0,
             disabled: false,
@@ -1622,7 +1622,7 @@ mod tests {
         if let Some(rec) = psd.layers_mut().get_mut(1) {
             for ch in &mut rec.channels {
                 if ch.id == super::CHANNEL_USER_MASK {
-                    ch.compression = Some(craft_psd::Compression::Rle);
+                    ch.compression = Some(craft::psd::Compression::Rle);
                     ch.data = vec![0xFF];
                 }
             }
@@ -1707,11 +1707,11 @@ mod tests {
         assert!(s_flat.timeline().layers.iter().any(|l| l.name == flat_stem), "flattened PSD should fall back to filename stem");
     }
 
-    fn attach_group_user_mask(psd: &mut craft_psd::PsdFile, group_name: &str, disabled: bool) {
+    fn attach_group_user_mask(psd: &mut craft::psd::PsdFile, group_name: &str, disabled: bool) {
         let mut donor = PsdBuilder::new(4, 4);
         let mut donor_layer = LayerSpec::new("Donor", 0, 0, 2, 2, PixelData::Rgba8([0, 0, 0, 255].repeat(4)));
         donor_layer.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
             data: vec![0; 4],
             default_color: 0,
             disabled,
@@ -1869,7 +1869,7 @@ mod tests {
             return;
         };
         if let Some(rec) = psd.layers_mut().get_mut(0) {
-            rec.rect = craft_psd::Rect { top: 0, left: 0, bottom: 11000, right: 11000 };
+            rec.rect = craft::psd::Rect { top: 0, left: 0, bottom: 11000, right: 11000 };
         }
         let bytes = psd.to_bytes().unwrap_or_default();
         assert!(!bytes.is_empty());
@@ -1933,7 +1933,7 @@ mod tests {
         let Ok(mut psd) = b.build() else {
             return;
         };
-        psd.global_blocks.push(craft_psd::TaggedBlock {
+        psd.global_blocks.push(craft::psd::TaggedBlock {
             signature: *b"8BIM",
             key: *b"Lr16",
             data: vec![0, 1],
@@ -1962,7 +1962,7 @@ mod tests {
         let mut orphan = LayerSpec::new("HugeOrphan", 0, 0, 2, 2, PixelData::Rgba8([255, 0, 0, 255].repeat(4)));
         orphan.clipping = true;
         orphan.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
             data: vec![255; 4],
             default_color: 0,
             disabled: false,
@@ -1977,7 +1977,7 @@ mod tests {
         if let Some(rec) = psd.layers_mut().iter_mut().find(|r| r.name() == "HugeOrphan")
             && let MaskData::Mask(m) = &mut rec.mask
         {
-            m.rect = craft_psd::Rect { top: 0, left: 0, bottom: 25000, right: 25000 };
+            m.rect = craft::psd::Rect { top: 0, left: 0, bottom: 25000, right: 25000 };
         }
 
         let path = std::env::temp_dir().join(format!("anicraft-psd-orphan-mask-{}.psd", std::process::id()));
@@ -2026,7 +2026,7 @@ mod tests {
         hidden_clip.clipping = true;
         hidden_clip.visible = false;
         hidden_clip.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 2, right: 2 },
             data: vec![255; 4],
             default_color: 0,
             disabled: false,
@@ -2040,7 +2040,7 @@ mod tests {
         if let Some(rec) = psd.layers_mut().iter_mut().find(|r| r.name() == "HugeHidden")
             && let MaskData::Mask(m) = &mut rec.mask
         {
-            m.rect = craft_psd::Rect { top: 0, left: 0, bottom: 25000, right: 25000 };
+            m.rect = craft::psd::Rect { top: 0, left: 0, bottom: 25000, right: 25000 };
         }
 
         let path = std::env::temp_dir().join(format!("anicraft-psd-hidden-clip-mask-{}.psd", std::process::id()));
@@ -2069,7 +2069,7 @@ mod tests {
         let mut b = PsdBuilder::new(4, 4);
         let mut layer = LayerSpec::new("Inverted", 0, 0, 2, 1, PixelData::Rgba8([255, 0, 0, 255].repeat(2)));
         layer.mask = Some(MaskSpec {
-            rect: craft_psd::Rect { top: 0, left: 0, bottom: 1, right: 1 },
+            rect: craft::psd::Rect { top: 0, left: 0, bottom: 1, right: 1 },
             data: vec![255],
             default_color: 0,
             disabled: false,
@@ -2166,7 +2166,7 @@ mod tests {
             let mut clipped = LayerSpec::new(format!("Clip{i}"), 0, 0, 4, 4, PixelData::Rgba8([255, 0, 0, 128].repeat(16)));
             clipped.clipping = true;
             clipped.mask = Some(MaskSpec {
-                rect: craft_psd::Rect { top: 0, left: 0, bottom: 4, right: 4 },
+                rect: craft::psd::Rect { top: 0, left: 0, bottom: 4, right: 4 },
                 data: vec![255; 16],
                 default_color: 0,
                 disabled: false,

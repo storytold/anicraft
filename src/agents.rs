@@ -13,8 +13,8 @@
 
 use anicraft_cli::{agents as cli_agents, control, mcp};
 use anicraft_engine::access::Roots;
-use craft_automation::agents::{AgentLink, AgentLinkStatus, AgentSettings, AgentSwitch, LinkProblem};
-use craft_automation::control::{ControlChannel, result_reply};
+use craft::automation::agents::{AgentLink, AgentLinkStatus, AgentSettings, AgentSwitch, LinkProblem};
+use craft::automation::control::{ControlChannel, result_reply};
 use craft::ui::runtime::windows::WindowHost;
 use serde_json::json;
 use std::path::PathBuf;
@@ -57,7 +57,7 @@ impl Agents {
             settings_dir,
             channel: None,
             roots: None,
-            default_folder: craft_control::agents::default_folder(cli_agents::APP_NAME),
+            default_folder: craft::control::agents::default_folder(cli_agents::APP_NAME),
             settings_problem: None,
             noted_settings_problem: None,
         }
@@ -68,7 +68,7 @@ impl Agents {
     /// settings apply. A settings file that can't be read keeps agents out and says why.
     pub fn start(settings_dir: Option<PathBuf>, ctx: &egui::Context) -> Self {
         if let Some(dir) = &settings_dir {
-            craft_control::agents::remove_stale_connection(dir);
+            craft::control::agents::remove_stale_connection(dir);
         }
         let wake = ctx.clone();
         let switch = AgentSwitch::watch(cli_agents::APP_ID, move || wake.request_repaint());

@@ -94,7 +94,7 @@ fn a_layer_shows_only_between_its_in_and_out_points() {
 fn a_dotlottie_archive_opens_its_first_animation() {
     let json = doc(json!([layer(still([100.0, 60.0]), json!([red_square()]))]));
     let manifest = json!({"version": "1", "animations": [{"id": "walk"}]}).to_string().into_bytes();
-    let zip = craft_lottie::zip::store(&[("manifest.json".to_string(), manifest), ("animations/walk.json".to_string(), json)]);
+    let zip = craft::lottie::zip::store(&[("manifest.json".to_string(), manifest), ("animations/walk.json".to_string(), json)]);
     assert!(sniff(&zip));
     let (d, _) = import(&zip).expect("imports");
     assert!(!bounds_at(&d, 0).is_empty());

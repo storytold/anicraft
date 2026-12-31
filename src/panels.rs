@@ -535,7 +535,7 @@ pub fn status_bar(app: &mut App, ui: &mut egui::Ui) {
             // allowed, with why.
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(status) = crate::remote::agents_status(app) {
-                if let Some(problem) = status.problem.as_ref().filter(|p| !matches!(p, craft_automation::agents::LinkProblem::NotAllowed)) {
+                if let Some(problem) = status.problem.as_ref().filter(|p| !matches!(p, craft::automation::agents::LinkProblem::NotAllowed)) {
                     ui.selectable_caption(Type::Label, tr!("AI agents can't connect"), T.error).on_hover_text(problem.to_string());
                     ui.add_space(12.0);
                 } else if status.port.is_some() {

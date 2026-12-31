@@ -180,8 +180,8 @@ fn a_stream_larger_than_the_file_is_refused_before_it_is_read() {
 /// A container whose `Contents` stream sits `depth` levels below the root (inside
 /// `depth - 1` nested storages), written with `craft-cfb`'s own writer.
 fn nested(depth: usize) -> Vec<u8> {
-    let mut w = craft_cfb::Writer::new(craft_cfb::Version::V3);
-    let mut parent = craft_cfb::Writer::ROOT;
+    let mut w = craft::cfb::Writer::new(craft::cfb::Version::V3);
+    let mut parent = craft::cfb::Writer::ROOT;
     for i in 1..depth {
         parent = w.storage(parent, &format!("Storage {i}"), [0; 16]).unwrap();
     }

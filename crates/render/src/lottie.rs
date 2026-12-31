@@ -163,7 +163,7 @@ impl Bez {
         let (i, o) = rest.split_at(k.min(rest.len()));
         // Geometry/easing stay application-owned; the shared path schema uses our
         // existing compact numeric policy without a second rounding pass.
-        craft_lottie::Bezier { closed, vertices: v.to_vec(), in_tangents: i.to_vec(), out_tangents: o.to_vec() }.to_json_with(num)
+        craft::lottie::Bezier { closed, vertices: v.to_vec(), in_tangents: i.to_vec(), out_tangents: o.to_vec() }.to_json_with(num)
     }
 }
 
@@ -402,7 +402,7 @@ fn gradient_values(stops: &[(f32, Rgba)]) -> Vec<f64> {
         (f64::from(o.clamp(0.0, 1.0)), [f64::from(c.r), f64::from(c.g), f64::from(c.b)])
     });
     let opacities = stops.iter().map(|(o, c)| (f64::from(o.clamp(0.0, 1.0)), f64::from(c.sanitized().a)));
-    craft_lottie::flat_gradient_values(colors, opacities).collect()
+    craft::lottie::flat_gradient_values(colors, opacities).collect()
 }
 
 fn rgb(c: Rgba) -> Vec<f64> {
@@ -956,22 +956,22 @@ impl Writer<'_> {
 
 fn write_keys(keys: &[Kf], enc: Enc) -> Value {
     match keys {
-        [] => craft_lottie::write_prop(json!(0), &[], None),
-        [k] => craft_lottie::write_prop(enc.value(&k.s), &[], None),
+        [] => craft::lottie::write_prop(json!(0), &[], None),
+        [k] => craft::lottie::write_prop(enc.value(&k.s), &[], None),
         _ => {
-            let out: Vec<craft_lottie::KeyOut> = keys
+            let out: Vec<craft::lottie::KeyOut> = keys
                 .iter()
                 .map(|k| {
                     let (hold, ease) = match k.out {
                         Out::Hold => (true, Vec::new()),
-                        Out::Ease(out, inn) => (false, vec![craft_lottie::Tangents { ox: out.0, oy: out.1, ix: inn.0, iy: inn.1 }]),
+                        Out::Ease(out, inn) => (false, vec![craft::lottie::Tangents { ox: out.0, oy: out.1, ix: inn.0, iy: inn.1 }]),
                         Out::End => (false, Vec::new()),
                     };
                     // Keep the timestamp precision used before the shared writer cutover.
-                    craft_lottie::KeyOut { t: crate::lottie_keys::r3(k.t), s: enc.key(&k.s), hold, ease, spatial: None }
+                    craft::lottie::KeyOut { t: crate::lottie_keys::r3(k.t), s: enc.key(&k.s), hold, ease, spatial: None }
                 })
                 .collect();
-            craft_lottie::write_prop(Value::Null, &out, None)
+            craft::lottie::write_prop(Value::Null, &out, None)
         }
     }
 }
