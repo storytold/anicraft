@@ -106,11 +106,15 @@ pub enum Icon {
     PanelOutput,
     PanelActions,
     PanelFramePicker,
+    Undo,
+    Redo,
 }
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 92] = [
+    pub const ALL: [Icon; 94] = [
+        Icon::Undo,
+        Icon::Redo,
         Icon::PanelFramePicker,
         Icon::Lasso,
         Icon::PolygonLasso,
@@ -349,6 +353,9 @@ impl Icon {
             Icon::Flip => ("anicraft-flip-x", false),
             // The Frame Picker: a strip of frames, one ticked.
             Icon::PanelFramePicker => ("anicraft-panel-frame-picker", false),
+            // A curved arrow back, mirrored for redo (AniCraft original, on Lucide's grid).
+            Icon::Undo => ("anicraft-undo", false),
+            Icon::Redo => ("anicraft-undo", true),
         }
     }
 }
@@ -444,6 +451,7 @@ static FILES: &[(&str, &str)] = &[
     ("anicraft-panel-output", include_str!("../assets/icons/anicraft-panel-output.svg")),
     ("anicraft-panel-actions", include_str!("../assets/icons/anicraft-panel-actions.svg")),
     ("anicraft-panel-frame-picker", include_str!("../assets/icons/anicraft-panel-frame-picker.svg")),
+    ("anicraft-undo", include_str!("../assets/icons/anicraft-undo.svg")),
 ];
 
 /// The value of attribute `name` in an element's tag text.

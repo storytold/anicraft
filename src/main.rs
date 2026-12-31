@@ -121,6 +121,7 @@ mod start;
 mod startup;
 mod templates;
 mod test_movie;
+mod svg_import;
 mod video_import;
 mod theme;
 mod theme_file;

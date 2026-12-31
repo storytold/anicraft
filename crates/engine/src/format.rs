@@ -429,8 +429,9 @@ fn save_expecting_within(doc: &Document, path: &std::path::Path, expected: Optio
     // the link itself would replace it with a regular file and leave its target unchanged.
     let path = &crate::vfs::resolve_links(path)?;
     // The rename below would replace a read-only file too (the folder's permissions decide that),
-    // so the refusal is made here, before anything is written, and again at publish.
-    read_only_refusal(path)?;
+    // so the refusal is made here, before anything is written, and again at publish. Existing
+    // permissions are applied to the temporary file before any document bytes are written.
+    let existing = read_only_refusal(path)?;
     let fingerprint = Fingerprint::of(json.as_bytes());
     // Write next to the target, then rename: a crash mid-write never corrupts the old file.
     // The temp name is short, unguessable and created exclusively, so a planted file or symlink
@@ -438,7 +439,7 @@ fn save_expecting_within(doc: &Document, path: &std::path::Path, expected: Optio
     // filename limit (a short link to a long-named target saves as it did before).
     let tmp_name = format!(".anicraft-save-{}.tmp", crate::vfs::random_suffix());
     let tmp = path.parent().map_or_else(|| std::path::PathBuf::from(&tmp_name), |dir| dir.join(&tmp_name));
-    crate::vfs::write_new(&tmp, json)?;
+    crate::vfs::write_new_with_permissions(&tmp, json, existing.as_ref())?;
     if let Err(e) = publish(&tmp, path, expected) {
         let _ = crate::vfs::remove_file(&tmp);
         return Err(e);
@@ -679,6 +680,56 @@ mod tests {
         save(&d, &dir.join("real").join("short.anicraft")).unwrap();
         assert!(dir.join("real").join("short.anicraft").symlink_metadata().unwrap().file_type().is_symlink(), "the short link was replaced");
         assert_eq!(load(&long_target).unwrap(), d, "the long-named target holds the saved document");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_symlink_with_parent_components_handles_long_chains_and_missing_targets() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("anicraft-save-chain-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(dir.join("real").join("sub")).unwrap();
+        std::fs::create_dir_all(dir.join("chain")).unwrap();
+        // A deep directory detour makes each hop exceed 110 bytes so naive joining overflows
+        // Linux's 4096-byte PATH_MAX before the 38th hop.
+        let deep = ["pad_alpha_1", "pad_alpha_2", "pad_alpha_3", "pad_alpha_4", "pad_alpha_5", "pad_alpha_6", "pad_alpha_7", "pad_alpha_8"];
+        let mut deep_path = dir.clone();
+        for seg in deep {
+            deep_path.push(seg);
+        }
+        std::fs::create_dir_all(&deep_path).unwrap();
+        let detour = format!("../{}/{}", deep.join("/"), "../".repeat(deep.len()));
+        assert!(detour.len() > 110);
+
+        let target = dir.join("real").join("walk.anicraft");
+        std::fs::write(&target, "old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        std::os::unix::fs::symlink(format!("{detour}real/walk.anicraft"), dir.join("chain").join("l38.anicraft")).unwrap();
+        for n in (1..38).rev() {
+            std::os::unix::fs::symlink(format!("{detour}chain/l{}.anicraft", n + 1), dir.join("chain").join(format!("l{n}.anicraft"))).unwrap();
+        }
+        let d = sample::demo();
+        save(&d, &dir.join("chain").join("l1.anicraft")).unwrap();
+        assert!(dir.join("chain").join("l1.anicraft").symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600, "0600 preserved through symlink save");
+        assert_eq!(load(&target).unwrap(), d);
+
+        // Parent component after a symlinked directory must resolve through the OS, not lexically.
+        std::os::unix::fs::symlink("real/sub", dir.join("alias")).unwrap();
+        std::os::unix::fs::symlink("alias/../walk.anicraft", dir.join("via_dir_link.anicraft")).unwrap();
+        let mut changed = d.clone();
+        changed.stage.fps = if d.stage.fps == 30.0 { 24.0 } else { 30.0 };
+        save(&changed, &dir.join("via_dir_link.anicraft")).unwrap();
+        assert_eq!(load(&target).unwrap(), changed);
+        assert!(!dir.join("walk.anicraft").exists(), "must not collapse alias/.. lexically");
+
+        // A missing final target reached through relative parent components still saves through.
+        let missing = dir.join("real").join("created.anicraft");
+        std::os::unix::fs::symlink("../real/created.anicraft", dir.join("chain").join("dangling.anicraft")).unwrap();
+        save(&d, &dir.join("chain").join("dangling.anicraft")).unwrap();
+        assert!(dir.join("chain").join("dangling.anicraft").symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(load(&missing).unwrap(), d);
         std::fs::remove_dir_all(&dir).ok();
     }
 

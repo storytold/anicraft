@@ -243,10 +243,17 @@ pub fn write(path: &Path, data: impl AsRef<[u8]>) -> io::Result<()> {
 /// recovery copy's are (`recovery::write_atomic`). Without that a power cut soon after the
 /// rename can leave the new name on an empty file, with the old document already gone.
 pub fn write_new(path: &Path, data: impl AsRef<[u8]>) -> io::Result<()> {
+    write_new_with_permissions(path, data, None)
+}
+
+/// Like [`write_new`], applying `perms` to the newly created empty temporary file before writing
+/// any bytes so a restrictive mode (such as `0600`) is in place from the first byte written.
+/// On Unix, the file is created with mode `0600` first, then `perms` is applied via `fchmod`.
+pub fn write_new_with_permissions(path: &Path, data: impl AsRef<[u8]>, perms: Option<&std::fs::Permissions>) -> io::Result<()> {
     check(path, Access::Write)?;
     match mem(|m| m.write(path, data.as_ref().to_vec())) {
         Some(r) => r,
-        None => write_new_disk(path, |f| {
+        None => write_new_disk_with_permissions(path, perms, |f| {
             io::Write::write_all(f, data.as_ref())?;
             f.sync_all()
         }),
@@ -266,15 +273,51 @@ pub fn create_new_seekable(path: &Path) -> io::Result<std::fs::File> {
 /// Creates `path` exclusively and fills it with `write`; a failure partway removes the partial
 /// file, so a failed save leaves no temporary file behind. A file that was already there is
 /// left alone: the exclusive create fails before anything is written or removed.
+#[cfg(test)]
 fn write_new_disk(path: &Path, write: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<()> {
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-    match write(&mut file) {
+    write_new_disk_with_permissions(path, None, write)
+}
+
+fn write_new_disk_with_permissions(
+    path: &Path,
+    perms: Option<&std::fs::Permissions>,
+    write: impl FnOnce(&mut std::fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    if perms.is_some() {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(path)?;
+    let res = (|| {
+        if let Some(p) = perms {
+            file.set_permissions(p.clone())?;
+        }
+        write(&mut file)
+    })();
+    match res {
         Ok(()) => Ok(()),
         Err(e) => {
             drop(file);
             let _ = std::fs::remove_file(path);
             Err(e)
         }
+    }
+}
+
+/// Resolves `path`'s existing parent directory through the OS without collapsing `..` lexically
+/// across symbolic links, leaving missing parents and paths without a final file name intact.
+fn normalize_parent(path: PathBuf) -> PathBuf {
+    let Some(name) = path.file_name() else { return path };
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => return path,
+    };
+    match std::fs::canonicalize(dir) {
+        Ok(real) => real.join(name),
+        Err(_) => path,
     }
 }
 
@@ -289,10 +332,21 @@ pub fn resolve_links(path: &Path) -> io::Result<PathBuf> {
     }
     let mut target = path.to_path_buf();
     // The same bound the operating system puts on following links: forty traversals, and the
-    // path they land on may still be the file itself.
+    // path they land on may still be the file itself. Existing parent directories are resolved
+    // between hops via the OS so long relative chains with `..` neither exceed PATH_MAX nor
+    // collapse `..` lexically across directory symlinks.
     for _ in 0..40 {
         let Ok(link) = std::fs::read_link(&target) else { return Ok(target) };
-        target = if link.is_absolute() { link } else { target.parent().map_or_else(|| link.clone(), |dir| dir.join(&link)) };
+        target = if link.is_absolute() {
+            normalize_parent(link)
+        } else {
+            let base = match target.parent() {
+                Some(dir) if !dir.as_os_str().is_empty() => dir,
+                _ => Path::new("."),
+            };
+            let base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+            normalize_parent(base.join(&link))
+        };
     }
     if std::fs::read_link(&target).is_err() {
         return Ok(target);
@@ -755,6 +809,28 @@ mod tests {
         std::fs::write(&f, b"kept").unwrap();
         assert_eq!(write_new_disk(&f, |_| Ok(())).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&f).unwrap(), b"kept");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_new_with_permissions_sets_mode_before_writing() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("anicraft-vfs-mode-{}-{}", std::process::id(), random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("secret.tmp");
+        let restricted = std::fs::Permissions::from_mode(0o600);
+        write_new_disk_with_permissions(&f, Some(&restricted), |file| {
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600, "mode is set before writing bytes");
+            io::Write::write_all(file, b"secret")
+        })
+        .unwrap();
+        assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o600);
+
+        let group_rw = dir.join("shared.tmp");
+        let exact = std::fs::Permissions::from_mode(0o640);
+        write_new_with_permissions(&group_rw, b"shared", Some(&exact)).unwrap();
+        assert_eq!(std::fs::metadata(&group_rw).unwrap().permissions().mode() & 0o777, 0o640);
         std::fs::remove_dir_all(&dir).ok();
     }
 

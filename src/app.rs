@@ -684,6 +684,8 @@ pub struct App {
     pub find: crate::find_panel::FindState,
     /// File › Publish Settings and the publish running or last run (ADR 0060).
     pub publish: crate::publish_panel::PublishState,
+    /// File › Import › Import to Stage for SVG drawings while its window is open (P-038, #155).
+    pub svg_import: Option<crate::svg_import::SvgImport>,
     /// File › Import › Import Video while its window is open (ADR 0116).
     pub video_import: Option<crate::video_import::VideoImport>,
     /// The reference videos' pictures for the stage: decoded on demand, within a memory budget.
@@ -1057,6 +1059,7 @@ impl App {
             output_log: Vec::new(),
             find: Default::default(),
             publish: Default::default(),
+            svg_import: None,
             video_import: None,
             video: Default::default(),
             video_failed: None,
@@ -3909,7 +3912,7 @@ impl App {
     }
 
     pub(crate) fn document_modal_open(&self) -> bool {
-        self.prompt.is_some() || self.convert.is_some() || self.new_symbol.is_some() || self.shape_dialog.is_some() || self.trace.is_some() || self.doc_settings.is_some() || self.audio_keys.is_some() || self.confirm.is_some() || self.tabs.asking() || self.plugin_dialog.is_some() || self.templates.save.is_some() || self.video_import.is_some()
+        self.prompt.is_some() || self.convert.is_some() || self.new_symbol.is_some() || self.shape_dialog.is_some() || self.trace.is_some() || self.doc_settings.is_some() || self.audio_keys.is_some() || self.confirm.is_some() || self.tabs.asking() || self.plugin_dialog.is_some() || self.templates.save.is_some() || self.svg_import.is_some() || self.video_import.is_some()
     }
 
     /// The single entry point for user-initiated commands: asks first when the engine says the
@@ -3966,6 +3969,12 @@ impl App {
         if id == "file.publish" {
             // File › Publish runs in the background, with its own progress view (ADR 0060).
             crate::publish_panel::start(self, &params);
+            return None;
+        }
+        if let Some(path) = crate::svg_import::is_bare_svg_import(id, &params) {
+            // From the menu, command palette, or picker: ask whether to match the stage to the
+            // SVG size before running file.import (P-038, #155).
+            crate::svg_import::open(self, path, params);
             return None;
         }
         if id == "file.import_video" && params.get("mode").is_none() && !platform::WEB {
@@ -5773,6 +5782,7 @@ impl App {
         crate::find_panel::show(self, &ctx);
         crate::brush_panel::show(self, &ctx);
         crate::publish_panel::show(self, &ctx);
+        crate::svg_import::window(self, &ctx);
         crate::video_import::window(self, &ctx);
         crate::test_movie::show(self, &ctx);
         crate::envelope::show(self, &ctx);

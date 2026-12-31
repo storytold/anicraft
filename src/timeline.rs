@@ -47,6 +47,9 @@ const FOOTER_H: f32 = 38.0;
 /// The bottom bar's frame zoom and Frame View at its right end: the 56 pt slider, its field, the
 /// menu button and spacing.
 const ZOOM_W: f32 = 168.0;
+/// Undo and Redo beside the frame zoom controls in the timeline's bottom bar (keeping the
+/// header row within the default window width).
+const HISTORY_W: f32 = 2.0 * TARGET + 16.0;
 /// Frame View › Short (ADR 0061): row height (points). Layers 200 % and 300 % tall are that
 /// many short rows.
 const SHORT_ROW_H: f32 = 20.0;
@@ -465,18 +468,34 @@ pub fn icon_button(ui: &mut egui::Ui, tip: &str, on: Option<bool>, icon: Icon) -
 
 /// [`icon_button`] at another width: narrower at the end of a row of fields in a narrow panel.
 pub fn icon_button_wide(ui: &mut egui::Ui, tip: &str, on: Option<bool>, icon: Icon, width: f32) -> egui::Response {
-    let active = on == Some(true);
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, TARGET), Sense::click());
+    icon_button_wide_enabled(ui, tip, on, icon, width, true)
+}
+
+/// [`icon_button_wide`] that can be unavailable: drawn faint and non-clickable, and published as
+/// unavailable to assistive technology.
+pub fn icon_button_wide_enabled(ui: &mut egui::Ui, tip: &str, on: Option<bool>, icon: Icon, width: f32, enabled: bool) -> egui::Response {
+    let active = enabled && on == Some(true);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, TARGET), sense);
     // Same language as the tools: a toggle that is on is a lighter gray block, icon white.
     let bg = if active {
         T.active
-    } else if resp.hovered() {
+    } else if enabled && resp.hovered() {
         T.header
     } else {
         Color32::TRANSPARENT
     };
     ui.painter().rect_filled(rect, T.rc(), bg);
-    icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), icon, if active { T.on_active } else if resp.hovered() { T.icon_hot } else { T.icon });
+    let colour = if !enabled {
+        T.text_faint
+    } else if active {
+        T.on_active
+    } else if resp.hovered() {
+        T.icon_hot
+    } else {
+        T.icon
+    };
+    icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), icon, colour);
     a11y::control(ui, &resp, Role::Button, tip, on);
     resp.on_hover_text(tip)
 }
@@ -1969,10 +1988,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let bar = Rect::from_min_max(pos2(grid.left(), body.bottom() - FOOTER_H), body.right_bottom());
     painter.rect_filled(bar, 0.0, T.panel_alt);
     painter.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, T.border));
-    // Frame zoom and Frame View at the bar's right end, as Animate has them; the scroll track
-    // takes the rest.
+    // Frame zoom and Frame View at the bar's right end, Undo and Redo beside them; the scroll
+    // track takes the rest.
     let zoom_area = Rect::from_min_max(pos2((bar.right() - ZOOM_W).max(bar.left()), bar.top()), bar.right_bottom());
-    let bar = Rect::from_min_max(bar.left_top(), pos2(zoom_area.left(), bar.bottom()));
+    let history_area = Rect::from_min_max(pos2((zoom_area.left() - HISTORY_W).max(bar.left()), bar.top()), pos2(zoom_area.left(), bar.bottom()));
+    let bar = if history_area.width() >= HISTORY_W - 0.5 {
+        let mut hist = ui.new_child(egui::UiBuilder::new().max_rect(history_area.shrink2(vec2(6.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        hist.spacing_mut().item_spacing.x = 4.0;
+        history_buttons(app, &mut hist);
+        painter.line_segment([pos2(zoom_area.left(), history_area.top() + 8.0), pos2(zoom_area.left(), history_area.bottom() - 8.0)], Stroke::new(1.0, T.border));
+        Rect::from_min_max(bar.left_top(), pos2(history_area.left(), bar.bottom()))
+    } else {
+        Rect::from_min_max(bar.left_top(), pos2(zoom_area.left(), bar.bottom()))
+    };
     let track = bar.shrink2(vec2(10.0, (FOOTER_H - 12.0) * 0.5));
     let content = (scroll_extent + 30).max(visible_cols) as f32;
     let frac = (visible_cols as f32 / content).clamp(0.05, 1.0);
@@ -2279,6 +2307,36 @@ const FIELD_PAD: f32 = 3.0;
 /// A typed frame rate: the number, with or without "fps" after it.
 fn parse_fps(s: &str) -> Option<f64> {
     s.trim().trim_end_matches(|c: char| c.is_alphabetic() || c.is_whitespace()).replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn history_buttons(app: &mut App, ui: &mut egui::Ui) {
+    let items: [(&'static str, String, Icon); 2] = [
+        (
+            "edit.undo",
+            if app.s.array_preview_active() {
+                tr!("Undo Array edit").to_string()
+            } else {
+                app.s.undo_label().map_or_else(|| tr!("Undo").to_string(), |l| tr!("Undo {action}", action = crate::i18n::t_dyn(l)))
+            },
+            Icon::Undo,
+        ),
+        (
+            "edit.redo",
+            if app.s.array_preview_active() {
+                tr!("Redo Array edit").to_string()
+            } else {
+                app.s.history().redo_label().map_or_else(|| tr!("Redo").to_string(), |l| tr!("Redo {action}", action = crate::i18n::t_dyn(l)))
+            },
+            Icon::Redo,
+        ),
+    ];
+    for (id, label, icon) in items {
+        let can = menus::enabled(app, id);
+        let tip = a11y::with_key(&label, app.keymap.primary(id));
+        if icon_button_wide_enabled(ui, &tip, None, icon, TARGET, can).clicked() && can {
+            app.invoke(id);
+        }
+    }
 }
 
 fn header(app: &mut App, ui: &mut egui::Ui) {
@@ -2659,6 +2717,53 @@ mod tests {
         assert!(spill <= 0.5, "the timeline header overflows by {spill:.0} pt at 1600 × 940");
         // The measure is real: at the smallest window the header scrolls sideways instead.
         assert!(header_spill(960.0) > 0.5);
+    }
+
+    #[test]
+    fn undo_and_redo_buttons_follow_history_and_run_commands() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        let find = |ctx: &egui::Context, app: &mut App, prefix: &str| -> (String, bool, Pos2) {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            let tree = out.platform_output.accesskit_update.expect("the accessibility tree");
+            let (_, node) = tree
+                .nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::Button && n.label().is_some_and(|l| l.starts_with(prefix)))
+                .unwrap_or_else(|| panic!("no button starting with {prefix:?}"));
+            let b = node.bounds().expect("button bounds");
+            let pos = Pos2::new(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32);
+            (node.label().unwrap_or("").to_string(), !node.is_disabled(), pos)
+        };
+
+        // Initially no history: both buttons are present but unavailable.
+        assert!(!find(&ctx, &mut app, "Undo").1, "undo starts disabled");
+        assert!(!find(&ctx, &mut app, "Redo").1, "redo starts disabled");
+
+        // After a layer edit, Undo names the action and is enabled; Redo stays disabled.
+        let layers_before = app.s.timeline().layers.len();
+        app.run("layer.new", json!({})).expect("new layer");
+        let (undo_label, undo_enabled, undo_pos) = find(&ctx, &mut app, "Undo");
+        assert!(undo_enabled, "undo enabled after edit");
+        assert!(undo_label.contains("New Layer"), "undo names action: {undo_label}");
+        assert!(!find(&ctx, &mut app, "Redo").1, "redo still disabled");
+
+        // Clicking Undo reverts the edit and enables Redo.
+        click(&ctx, &mut app, undo_pos, Modifiers::NONE);
+        assert_eq!(app.s.timeline().layers.len(), layers_before);
+        assert!(!find(&ctx, &mut app, "Undo").1, "undo disabled after undoing only step");
+        let (redo_label, redo_enabled, redo_pos) = find(&ctx, &mut app, "Redo");
+        assert!(redo_enabled, "redo enabled after undo");
+        assert!(redo_label.contains("New Layer"), "redo names action: {redo_label}");
+
+        // Clicking Redo reapplies the edit and restores button states.
+        click(&ctx, &mut app, redo_pos, Modifiers::NONE);
+        assert_eq!(app.s.timeline().layers.len(), layers_before + 1);
+        assert!(find(&ctx, &mut app, "Undo").1, "undo re-enabled after redo");
+        assert!(!find(&ctx, &mut app, "Redo").1, "redo disabled after redo");
     }
 
     #[test]
