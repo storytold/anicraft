@@ -1165,6 +1165,61 @@ mod tests {
     }
 
     #[test]
+    fn tools_swatches_overlap_follows_shared_target_and_keyboard_activation() {
+        use crate::swatches_panel::ColourTarget;
+        let mut h = Harness::new(vec2(1390.0, 1440.0));
+        h.frame(0.01, vec![]);
+        let (fill, stroke) = h.ctx.data(|d| d.get_temp::<(Rect, Rect)>(Id::unique("test_toolbar_swatches"))).unwrap();
+        assert!(fill.left() < stroke.left() && fill.top() < stroke.top());
+        assert_eq!(h.app.colour_target, ColourTarget::Stroke);
+        let at = fill.intersect(stroke).center();
+        for target in [ColourTarget::Stroke, ColourTarget::Fill] {
+            h.app.colour_target = target;
+            h.frame(0.01, vec![Event::PointerMoved(at)]);
+            h.frame(0.01, vec![]);
+            h.pointer(at, true);
+            h.pointer(at, false);
+            assert_eq!(h.app.colour_target, target);
+            h.key(Key::Escape, Modifiers::NONE);
+        }
+        let swap = h.ctx.data(|d| d.get_temp::<Id>(Id::unique("test_swap_id"))).unwrap();
+        let before = h.app.s.style.clone();
+        h.ctx.memory_mut(|m| m.request_focus(swap));
+        h.key(Key::Space, Modifiers::NONE);
+        assert_eq!(h.app.s.style.stroke, before.fill);
+        assert_eq!(h.app.s.style.fill, before.stroke);
+        let id = h.ctx.data(|d| d.get_temp::<Id>(Id::unique("test_stroke_id"))).unwrap();
+        h.ctx.memory_mut(|m| m.request_focus(id));
+        h.key(Key::Enter, Modifiers::NONE);
+        assert_eq!(h.app.colour_target, ColourTarget::Stroke);
+    }
+
+    #[test]
+    fn tools_swatches_swap_pointer_stays_out_of_both_pickers() {
+        let mut h = Harness::new(vec2(200.0, 500.0));
+        h.flow = Some(crate::panels::ToolFlow::Column);
+        for enabled in [true, false] {
+            if !enabled {
+                h.app.s.execute("draw.line", &serde_json::json!({"x0":5,"y0":5,"x1":35,"y1":5,"object":false})).unwrap();
+            }
+            assert_eq!(h.app.s.swap_paints_disabled_reason().is_none(), enabled);
+            h.frame(0.01, vec![]);
+            let swap = h.ctx.data(|d| d.get_temp::<Id>(Id::unique("test_swap_id"))).unwrap();
+            let rect = h.ctx.read_response(swap).unwrap().rect;
+            for pos in [rect.center(), rect.left_bottom() + vec2(0.5, -0.5)] {
+                let before = h.app.s.style.clone();
+                h.pointer(pos, true);
+                h.pointer(pos, false);
+                for key in ["test_fill_id", "test_stroke_id"] {
+                    let well = h.ctx.data(|d| d.get_temp::<Id>(Id::unique(key))).unwrap();
+                    assert!(!egui::Popup::is_id_open(&h.ctx, well.with("colour_popup")));
+                }
+                assert_eq!(h.app.s.style.fill, if enabled { before.stroke } else { before.fill });
+            }
+        }
+    }
+
+    #[test]
     fn tools_swatches_distinguish_none_from_black_white_and_transparent() {
         use anicraft_engine::doc::Rgba;
         use egui::{Color32, Shape};
@@ -1183,18 +1238,13 @@ mod tests {
                     if stroke.color == Color32::RED && rect.contains(*a) && rect.contains(*b) && a.x > b.x && a.y < b.y));
                 assert_eq!(slash.is_some(), !present);
                 if let Some(i) = slash {
-                    let ring = h.shapes[..i].iter().find_map(|s| match &s.shape {
-                        Shape::Rect(r) if rect.contains_rect(r.rect) && r.rect.center() == rect.center() && r.stroke.color == Color32::WHITE => Some(r),
-                        _ => None,
-                    });
-                    if rect == stroke {
-                        let ring = ring.expect("white stroke ring");
-                        let hole = ring.rect.shrink(ring.stroke.width);
-                        assert!(h.shapes[i + 1..].iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == hole && r.fill == T.panel)));
-                    } else {
-                        assert!(h.shapes[..i].iter().any(|s| matches!(&s.shape, Shape::Rect(r) if r.rect == rect && r.fill == Color32::WHITE)));
-                        assert!(ring.is_none());
-                    }
+                    assert!(h.shapes[..i].iter().any(|s| matches!(&s.shape, Shape::Rect(r)
+                        if r.rect == rect && r.fill == Color32::WHITE && r.stroke.width > 0.0)));
+                    let hole = h.shapes[i + 1..].iter().any(|s| matches!(&s.shape, Shape::Rect(r)
+                        if rect.contains_rect(r.rect) && r.rect.center() == rect.center()
+                            && r.rect.width() < rect.width() && r.fill == T.panel && r.stroke.width > 0.0));
+                    assert_eq!(hole, rect == stroke);
+
                 }
             }
         }
