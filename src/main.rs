@@ -44,6 +44,7 @@ mod bind_tool;
 mod warp_tool;
 mod bone_tool;
 mod camera_tool;
+mod contributors;
 mod context_help;
 mod convert_symbol;
 mod data_ui;
