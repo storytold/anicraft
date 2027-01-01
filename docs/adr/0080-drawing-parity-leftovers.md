@@ -58,16 +58,28 @@ The live preview still shows the raw sweep (ADR 0033); the clipped result appear
 
 A double-click (or Ctrl+E, `symbol.edit`) opens a drawing object as groups open (ADR 0073), a new
 editing level `Opened::Drawing`. On opening, the object is replaced *in place* by a group of its
-one raw shape (same id, name, transform and colour effect; the shape unmoved inside), so every
-command, merge drawing included, works inside it unchanged, and its raw shapes merge only with
-each other. The picture doesn't change, so opening is no undo step.
+raw shapes (same id, name and transform; identity transform inside): when the object has both a
+fill and a stroke, the group holds two raw shapes with the same path and fill rule, the fill below
+and the stroke above, so a click picks either on its own as in any raw drawing; with only one of
+them, one raw shape. Each raw shape carries the object's colour effect instead of the group because `stage_picture`
+draws the open group's timeline directly without the group's colour effect, and consecutive raw
+shapes at the same alpha share `eval.rs`'s fade run so opening an object with alpha or another
+colour effect does not change a pixel. Split pieces carry no primitive parameters, and the planar
+merge is not run on open, so every path stays exact. Every command, merge drawing included, works
+inside unchanged, and its raw shapes merge only with each other. The picture doesn't change, so
+opening is no undo step.
 
 Closing turns it back: one shape left becomes one drawing object again (its id, name and place;
-the transforms compose); nothing left removes it; several pieces stay a **group of raw shapes**,
-which is what Combine Objects' Union already makes of shapes of several colours (ADR 0073). A
-drawing object of several pieces needs no new element kind. Opening and closing without an
-edit restores the document and its state id exactly (the level keeps them), so it never looks
-unsaved. Undo inside goes back inside (the level is in the snapshot, ADR 0045).
+the transforms compose); one fill-only shape directly below a matching stroke outline (including
+stroke runs of one plain style split at sharp corners by `draw.drop`) also recombines into one
+drawing object, comparing outlines segment by segment in the group's space, keeping the stroke's
+path when it has a width profile or dashes, and leaving the group whenever in doubt (different
+outlines, inconsistent non-zero loop windings, mismatched colour effects or extra pieces);
+nothing left removes it; several pieces stay a **group of raw shapes**, which is what Combine
+Objects' Union already makes of shapes of several colours (ADR 0073). A drawing object of several
+pieces needs no new element kind. Opening and closing without an edit restores the document and
+its state id exactly (the level keeps them), so it never looks unsaved. Undo inside goes back
+inside (the level is in the snapshot, ADR 0045).
 
 *Rejected:* a `drawing` flag on groups, or a multi-shape drawing object kind: a second
 representation of an existing concept, in the file format, every exporter and the importers,

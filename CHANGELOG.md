@@ -23,6 +23,12 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **The fill and the stroke inside an opened drawing object select separately** (#1044; by
+  @YusufMntm, reported by @Untoldent). Double-clicking a drawing object that has both a fill
+  and a stroke now opens it as two separate raw shapes, the fill below and the stroke
+  above, so a click picks either one on its own and a double-click on the fill picks both.
+  Closing it joins a matching fill and stroke back into one drawing object, keeping the
+  pieces as a group when they were moved apart or edited into separate shapes.
 
 ## 0.4.1 (2026-12-30)
 

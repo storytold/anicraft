@@ -83,9 +83,11 @@ merges with the merged shapes it touches.
 To change a drawing object's shape, **double-click** it (or select it and press **Ctrl+E**).
 It opens in place, as a group does (see [Grouping](#grouping)): the rest of the stage dims, and
 the bar above the stage shows **Scene 1 › Drawing Object**. Inside, its lines and fills are
-merged drawing, cutting and joining only each other, and every tool works on them.
-Double-click empty stage to go back. It stays one object; if your edits left it in several
-pieces, it becomes a group of them.
+merged drawing, cutting and joining only each other, and every tool works on them. When an object
+has both a fill and a stroke, they open as separate pieces so you can click either one on its own
+(or double-click the fill to select both), and they join back into one object when you leave as
+long as the stroke still follows the fill's outline. Double-click empty stage to go back. It
+stays one object; if your edits left it in several pieces, it becomes a group of them.
 
 As in Animate, what you've just drawn isn't selected, so no box gets in the way of the next
 stroke. Switch to the Selection tool (**V**) to pick it up.

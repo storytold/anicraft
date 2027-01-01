@@ -409,6 +409,332 @@ fn only_drawing_objects_open() {
     assert!(s.execute("timeline.insert_keyframe", &json!({})).is_err(), "one frame inside");
 }
 
+/// A filled and stroked drawing object (200 × 100 at (100, 100), centre (200, 150)), alone on the
+/// stage, deselected; returns its id.
+fn filled_and_stroked_object() -> (Session, u64) {
+    let mut s = blank(true);
+    let v = run(&mut s, "draw.rect", json!({"x": 100, "y": 100, "w": 200, "h": 100, "fill": "#ff8800", "stroke": "#000000", "stroke_width": 8, "object": true}));
+    let id = v["element"].as_u64().expect("the object");
+    run(&mut s, "edit.deselect", json!({}));
+    (s, id)
+}
+
+/// Opening a filled and stroked drawing object splits its fill and stroke into separate raw shapes
+/// so a click on either picks only that piece, while double-clicking the fill selects both.
+#[test]
+fn drawing_object_fill_and_stroke_select_separately() {
+    let (mut s, id) = filled_and_stroked_object();
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    let inside = s.visible_elements();
+    assert_eq!(inside.len(), 2, "fill below, stroke above");
+    let (_, fill_hit) = s.hit_test(Vec2::new(0.0, 0.0), 2.0).expect("fill hit");
+    let (_, stroke_hit) = s.hit_test(Vec2::new(0.0, -50.0), 2.0).expect("stroke hit");
+    assert_ne!(fill_hit, stroke_hit, "stroke and fill must hit different elements");
+    run(&mut s, "element.pick", json!({"x": 0, "y": 0}));
+    assert_eq!(s.selection.id_list(), vec![fill_hit.0], "picking the fill leaves the stroke unselected");
+    run(&mut s, "element.pick", json!({"x": 0, "y": -50}));
+    assert_eq!(s.selection.id_list(), vec![stroke_hit.0], "picking the stroke leaves the fill unselected");
+    run(&mut s, "element.select_connected", json!({"x": 0, "y": 0}));
+    let mut both = s.selection.id_list();
+    both.sort_unstable();
+    let mut want = vec![fill_hit.0, stroke_hit.0];
+    want.sort_unstable();
+    assert_eq!(both, want, "double-clicking the fill selects both pieces");
+}
+
+/// Opening and closing a filled and stroked drawing object without an edit restores the document,
+/// state id and undo history, and the rendered picture does not change by a pixel while open,
+/// including with an alpha colour effect, a gradient fill, a width profile, dashes and an open
+/// path with a fill.
+#[test]
+fn drawing_object_open_and_close_unchanged_matches_picture() {
+    let check = |mut s: Session, id: u64, label: &str| {
+        let (doc, state, steps) = (s.doc.clone(), s.state, s.history_len());
+        let closed_doc = anicraft_render::render_frame(&s.doc, 0, 0.5).expect("closed doc").data;
+        let closed_pic = {
+            let pic = s.stage_picture();
+            anicraft_render::render_frame(&pic.doc, pic.frame, 0.5).expect("closed pic").data
+        };
+        run(&mut s, "symbol.edit", json!({"id": id}));
+        assert_eq!(s.history_len(), steps, "{label}: opening is no undo step");
+        let open_doc = anicraft_render::render_frame(&s.doc, 0, 0.5).expect("open doc").data;
+        let open_pic = {
+            let pic = s.stage_picture();
+            anicraft_render::render_frame(&pic.doc, pic.frame, 0.5).expect("open pic").data
+        };
+        assert!(open_doc == closed_doc, "{label}: document render must match closed");
+        assert!(open_pic == closed_pic, "{label}: stage picture must match closed");
+        run(&mut s, "symbol.exit", json!({}));
+        assert!(s.doc == doc, "{label}: document restored");
+        assert_eq!(s.state, state, "{label}: state restored");
+        assert_eq!(s.history_len(), steps, "{label}: history unchanged");
+        assert_eq!(s.selection.id_list(), vec![id], "{label}: object reselected");
+    };
+
+    // Plain filled + stroked rectangle.
+    let (s, id) = filled_and_stroked_object();
+    check(s, id, "plain");
+
+    // With alpha colour effect on the object.
+    let (mut s, id) = filled_and_stroked_object();
+    run(&mut s, "element.select", json!({"ids": [id]}));
+    run(&mut s, "element.set_color_effect", json!({"style": "alpha", "alpha": 50}));
+    run(&mut s, "edit.deselect", json!({}));
+    check(s, id, "alpha");
+
+    // With tint colour effect on the object.
+    let (mut s, id) = filled_and_stroked_object();
+    run(&mut s, "element.select", json!({"ids": [id]}));
+    run(&mut s, "element.set_color_effect", json!({"style": "tint", "color": "#2244ff", "amount": 50}));
+    run(&mut s, "edit.deselect", json!({}));
+    check(s, id, "tint");
+
+    // With gradient fill, width profile and dashes.
+    let (mut s, id) = filled_and_stroked_object();
+    run(&mut s, "element.select", json!({"ids": [id]}));
+    run(&mut s, "paint.set_fill", json!({"type": "linear", "stops": [{"offset": 0, "color": "#ff0000"}, {"offset": 1, "color": "#0000ff"}]}));
+    run(&mut s, "element.set_stroke", json!({"width": 10, "profile": "taper_both", "dash": [12, 6]}));
+    run(&mut s, "edit.deselect", json!({}));
+    check(s, id, "gradient_profile_dash");
+
+    // Open path with both a fill and a stroke.
+    let mut s = blank(true);
+    let v = run(&mut s, "draw.path", json!({"d": "M 100 100 L 300 100 L 200 220", "stroke": "#111111", "stroke_width": 6, "object": true}));
+    let id = v["element"].as_u64().expect("open path object");
+    run(&mut s, "element.select", json!({"ids": [id]}));
+    run(&mut s, "element.set_fill", json!({"color": "#3399ff"}));
+    run(&mut s, "edit.deselect", json!({}));
+    check(s, id, "open_path_with_fill");
+}
+
+/// Recolouring only the fill inside, then only the stroke, closes back to one drawing object with
+/// the new paint and the other part unchanged (also keeping a width profile's path).
+#[test]
+fn drawing_object_recolour_fill_and_stroke_separately() {
+    let (mut s, id) = filled_and_stroked_object();
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    run(&mut s, "element.pick", json!({"x": 0, "y": 0}));
+    run(&mut s, "element.set_fill", json!({"color": "#00aa44"}));
+    run(&mut s, "symbol.exit", json!({}));
+    let els = s.visible_elements();
+    let obj = els.iter().find(|e| e.id.0 == id).expect("the object");
+    let ElementKind::Shape(sh) = &obj.kind else { panic!("expected one drawing object, got {:?}", obj.kind) };
+    assert!(!sh.merge, "drawing object");
+    assert_eq!(sh.fill, Some(Paint::Solid(Rgba::hex(0x00aa44))));
+    assert_eq!(sh.stroke.as_ref().map(|st| (st.color, st.width)), Some((Rgba::hex(0x000000), 8.0)));
+
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    run(&mut s, "element.pick", json!({"x": 0, "y": -50}));
+    run(&mut s, "element.set_stroke", json!({"color": "#cc00ff", "width": 12, "profile": "taper_both"}));
+    run(&mut s, "symbol.exit", json!({}));
+    let els = s.visible_elements();
+    let obj = els.iter().find(|e| e.id.0 == id).expect("the object");
+    let ElementKind::Shape(sh) = &obj.kind else { panic!("expected one drawing object, got {:?}", obj.kind) };
+    assert!(!sh.merge, "drawing object");
+    assert_eq!(sh.fill, Some(Paint::Solid(Rgba::hex(0x00aa44))), "fill unchanged");
+    assert_eq!(sh.stroke.as_ref().map(|st| (st.color, st.width, st.profile.is_some())), Some((Rgba::hex(0xcc00ff), 12.0, true)));
+}
+
+/// Selecting all inside and moving (with or without `draw.drop`, and on shapes with sharp corners
+/// or curves) closes back to one moved drawing object; undo goes back inside.
+#[test]
+fn drawing_object_move_all_and_drop_keeps_one_object() {
+    for drop_after in [false, true] {
+        let (mut s, id) = filled_and_stroked_object();
+        let before = s.element_bounds(anicraft_doc::ElementId(id));
+        run(&mut s, "symbol.edit", json!({"id": id}));
+        run(&mut s, "edit.select_all", json!({}));
+        run(&mut s, "element.translate", json!({"dx": 30, "dy": 10}));
+        if drop_after {
+            run(&mut s, "draw.drop", json!({}));
+        }
+        run(&mut s, "symbol.exit", json!({}));
+        let els = s.visible_elements();
+        let obj = els.iter().find(|e| e.id.0 == id).expect("the object");
+        let ElementKind::Shape(sh) = &obj.kind else { panic!("drop={drop_after}: expected one drawing object, got {:?}", obj.kind) };
+        assert!(!sh.merge && sh.fill.is_some() && sh.stroke.is_some(), "drop={drop_after}: one drawing object with fill and stroke");
+        let after = s.element_bounds(anicraft_doc::ElementId(id));
+        assert!((after.min.x - before.min.x - 30.0).abs() < 0.5 && (after.min.y - before.min.y - 10.0).abs() < 0.5, "drop={drop_after}: {before:?} → {after:?}");
+        // Undo goes back inside; closing restores the object as it was.
+        run(&mut s, "edit.undo", json!({}));
+        if drop_after {
+            run(&mut s, "edit.undo", json!({}));
+        }
+        assert!(s.editing_drawing(), "drop={drop_after}: undo went back inside");
+        run(&mut s, "symbol.exit", json!({}));
+        let back = s.element_bounds(anicraft_doc::ElementId(id));
+        assert!((back.min.x - before.min.x).abs() < 0.5 && (back.min.y - before.min.y).abs() < 0.5, "drop={drop_after}: {before:?} → {back:?}");
+    }
+
+    // Also an oval moved, rotated, scaled and dropped before closing.
+    let mut s = blank(true);
+    let v = run(&mut s, "draw.ellipse", json!({"x": 100, "y": 100, "w": 160, "h": 100, "fill": "#ff8800", "stroke": "#000000", "stroke_width": 6, "object": true}));
+    let id = v["element"].as_u64().expect("oval");
+    run(&mut s, "edit.deselect", json!({}));
+    let before = s.element_bounds(anicraft_doc::ElementId(id));
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    run(&mut s, "edit.select_all", json!({}));
+    let (sin, cos) = (0.5f32.sin(), 0.5f32.cos());
+    run(&mut s, "modify.transform", json!({"a": 1.5 * cos, "b": 1.5 * sin, "c": -1.5 * sin, "d": 1.5 * cos, "e": 20, "f": -10}));
+    run(&mut s, "draw.drop", json!({}));
+    run(&mut s, "symbol.exit", json!({}));
+    let els = s.visible_elements();
+    let obj = els.iter().find(|e| e.id.0 == id).expect("oval");
+    let ElementKind::Shape(sh) = &obj.kind else { panic!("oval: expected one drawing object, got {:?}", obj.kind) };
+    assert!(!sh.merge && sh.fill.is_some() && sh.stroke.is_some());
+    let after = s.element_bounds(anicraft_doc::ElementId(id));
+    assert!(after.width() > before.width() * 1.2 && after.height() > before.height() * 1.4, "rotated & scaled: {before:?} → {after:?}");
+}
+
+/// Moving only the fill away closes as a group keeping both pieces; deleting the stroke closes as
+/// one drawing object with only the fill; primitive pieces do not carry primitive data on their own.
+#[test]
+fn drawing_object_separated_or_deleted_piece_on_close() {
+    // Move only the fill away → group of both pieces, nothing lost.
+    let (mut s, id) = filled_and_stroked_object();
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    run(&mut s, "element.pick", json!({"x": 0, "y": 0}));
+    run(&mut s, "element.translate", json!({"dx": 40, "dy": 0}));
+    run(&mut s, "symbol.exit", json!({}));
+    let els = s.visible_elements();
+    let obj = els.iter().find(|e| e.id.0 == id).expect("the object");
+    let ElementKind::Group { members } = &obj.kind else { panic!("expected group, got {:?}", obj.kind) };
+    let pieces: Vec<_> = members.layers.iter().filter_map(|l| l.keyframe_at(0)).flat_map(|k| k.elements.iter()).collect();
+    assert_eq!(pieces.len(), 2, "both pieces kept");
+    assert!(pieces.iter().any(|e| matches!(&e.kind, ElementKind::Shape(sh) if sh.fill.is_some() && sh.stroke.is_none())));
+    assert!(pieces.iter().any(|e| matches!(&e.kind, ElementKind::Shape(sh) if sh.fill.is_none() && sh.stroke.is_some())));
+
+    // Delete only the stroke → one drawing object with only the fill.
+    let (mut s, id) = filled_and_stroked_object();
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    run(&mut s, "element.pick", json!({"x": 0, "y": -50}));
+    run(&mut s, "edit.delete", json!({}));
+    run(&mut s, "symbol.exit", json!({}));
+    let els = s.visible_elements();
+    let obj = els.iter().find(|e| e.id.0 == id).expect("the object");
+    let ElementKind::Shape(sh) = &obj.kind else { panic!("expected drawing object, got {:?}", obj.kind) };
+    assert!(!sh.merge && sh.fill.is_some() && sh.stroke.is_none(), "fill-only drawing object");
+
+    // Rectangle primitive: split pieces carry no primitive data; deleting the stroke leaves an
+    // ordinary fill-only shape without primitive data.
+    let mut s = blank(true);
+    let v = run(&mut s, "draw.rect_primitive", json!({"x": 100, "y": 100, "w": 200, "h": 100, "radius": 12, "fill": "#ff8800", "stroke": "#000000", "stroke_width": 6}));
+    let id = v["element"].as_u64().expect("primitive");
+    run(&mut s, "edit.deselect", json!({}));
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    for e in s.visible_elements() {
+        if let ElementKind::Shape(sh) = &e.kind {
+            assert_eq!(sh.primitive, None, "split piece must not carry primitive data");
+        }
+    }
+    run(&mut s, "element.pick", json!({"x": 0, "y": -50}));
+    run(&mut s, "edit.delete", json!({}));
+    run(&mut s, "symbol.exit", json!({}));
+    let obj = s.visible_elements().into_iter().find(|e| e.id.0 == id).expect("primitive");
+    let ElementKind::Shape(sh) = &obj.kind else { panic!("expected shape") };
+    assert_eq!(sh.primitive, None, "fill-only remainder must not carry primitive data");
+}
+
+/// Edge cases when closing an opened drawing object: different colour effects on the fill and
+/// stroke stay a group; an open path with a fill recombines when recoloured; a stroke moved
+/// below the fill stays a group; a stroke with a width profile keeps its own path (and stays a
+/// group if a non-zero multi-loop outline has inconsistent winding).
+#[test]
+fn drawing_object_close_edge_cases() {
+    // Different colour effects on fill and stroke → stays a group.
+    let (mut s, id) = filled_and_stroked_object();
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    run(&mut s, "element.pick", json!({"x": 0, "y": 0}));
+    run(&mut s, "element.set_color_effect", json!({"style": "alpha", "alpha": 40}));
+    run(&mut s, "symbol.exit", json!({}));
+    let obj = s.visible_elements().into_iter().find(|e| e.id.0 == id).expect("the object");
+    assert!(matches!(obj.kind, ElementKind::Group { .. }), "mismatched colour effects stay a group");
+
+    // Open path with both fill and stroke: recolouring only the stroke still closes as one object.
+    let mut s = blank(true);
+    let v = run(&mut s, "draw.path", json!({"d": "M 100 100 L 300 100 L 200 220", "stroke": "#111111", "stroke_width": 6, "object": true}));
+    let id = v["element"].as_u64().expect("open path");
+    run(&mut s, "element.select", json!({"ids": [id]}));
+    run(&mut s, "element.set_fill", json!({"color": "#3399ff"}));
+    run(&mut s, "edit.deselect", json!({}));
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    assert_eq!(s.visible_elements().len(), 2, "open path with fill splits into fill and stroke");
+    // Pick the stroke along the top edge (local space: bounds centre is (200, 160), so (100, 100) is (-100, -60)).
+    run(&mut s, "element.pick", json!({"x": 0, "y": -60}));
+    run(&mut s, "element.set_stroke", json!({"color": "#ff0055"}));
+    run(&mut s, "symbol.exit", json!({}));
+    let obj = s.visible_elements().into_iter().find(|e| e.id.0 == id).expect("open path");
+    let ElementKind::Shape(sh) = &obj.kind else { panic!("expected one drawing object, got {:?}", obj.kind) };
+    assert!(!sh.merge && sh.fill.is_some() && sh.stroke.as_ref().is_some_and(|st| st.color == Rgba::hex(0xff0055)));
+
+    // Stroke sent behind the fill → stacking order changed, so it stays a group.
+    let (mut s, id) = filled_and_stroked_object();
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    run(&mut s, "element.pick", json!({"x": 0, "y": -50}));
+    run(&mut s, "arrange.send_to_back", json!({}));
+    run(&mut s, "symbol.exit", json!({}));
+    let obj = s.visible_elements().into_iter().find(|e| e.id.0 == id).expect("the object");
+    assert!(matches!(obj.kind, ElementKind::Group { .. }), "stroke under fill stays a group");
+
+    // Rectangle primitive: recolouring only the fill inside and closing keeps it a live primitive.
+    let mut s = blank(true);
+    let v = run(&mut s, "draw.rect_primitive", json!({"x": 100, "y": 100, "w": 200, "h": 100, "radius": 12, "fill": "#ff8800", "stroke": "#000000", "stroke_width": 6}));
+    let id = v["element"].as_u64().expect("primitive");
+    run(&mut s, "edit.deselect", json!({}));
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    run(&mut s, "element.pick", json!({"x": 0, "y": 0}));
+    run(&mut s, "element.set_fill", json!({"color": "#22aa88"}));
+    run(&mut s, "symbol.exit", json!({}));
+    let obj = s.visible_elements().into_iter().find(|e| e.id.0 == id).expect("primitive");
+    let ElementKind::Shape(sh) = &obj.kind else { panic!("expected shape") };
+    assert!(sh.live_primitive().is_some(), "recombined primitive stays live when outline is unchanged");
+    assert_eq!(sh.fill, Some(Paint::Solid(Rgba::hex(0x22aa88))));
+
+    // Width-profile stroke with gradient fill on an oval, moved and dropped: keeps the stroke's
+    // own path and matches the pre-close rendered picture.
+    let mut s = blank(true);
+    let v = run(&mut s, "draw.ellipse", json!({"x": 100, "y": 100, "w": 160, "h": 100, "fill": "#ff8800", "stroke": "#000000", "stroke_width": 10, "profile": "taper_both", "object": true}));
+    let id = v["element"].as_u64().expect("profiled oval");
+    run(&mut s, "element.select", json!({"ids": [id]}));
+    run(&mut s, "paint.set_fill", json!({"type": "linear", "stops": [{"offset": 0, "color": "#ff0000"}, {"offset": 1, "color": "#0000ff"}]}));
+    run(&mut s, "edit.deselect", json!({}));
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "element.translate", json!({"dx": 25, "dy": -15}));
+    run(&mut s, "draw.drop", json!({}));
+    let open_px = anicraft_render::render_frame(&s.doc, 0, 0.5).expect("open").data;
+    run(&mut s, "symbol.exit", json!({}));
+    let obj = s.visible_elements().into_iter().find(|e| e.id.0 == id).expect("profiled oval");
+    let ElementKind::Shape(sh) = &obj.kind else { panic!("expected one drawing object, got {:?}", obj.kind) };
+    assert!(!sh.merge && sh.fill.is_some() && sh.stroke.as_ref().is_some_and(|st| st.profile.is_some()));
+    let closed_px = anicraft_render::render_frame(&s.doc, 0, 0.5).expect("closed").data;
+    assert!(open_px == closed_px, "recombining profiled stroke + gradient fill must not change a pixel");
+
+    // Non-zero two-loop outline (donut) with a width profile whose inner loop runs opposite to
+    // the fill's relative winding: stays a group on close so the hole is not filled in.
+    let mut s = blank(true);
+    let v = run(&mut s, "draw.oval_primitive", json!({"x": 100, "y": 100, "w": 160, "h": 160, "inner": 50, "fill": "#ff8800", "stroke": "#000000", "stroke_width": 8, "profile": "taper_both"}));
+    let id = v["element"].as_u64().expect("donut");
+    run(&mut s, "edit.deselect", json!({}));
+    run(&mut s, "symbol.edit", json!({"id": id}));
+    // Reverse only the second (inner) loop of the stroke shape inside the open drawing object,
+    // and mark the state changed so close_drawing evaluates recombination.
+    let stroke_id = s.visible_elements().into_iter().find(|e| matches!(&e.kind, ElementKind::Shape(sh) if sh.stroke.is_some())).map(|e| e.id).expect("stroke");
+    let kf = s.editable_keyframe().expect("kf");
+    if let Some(el) = kf.elements.iter_mut().find(|e| e.id == stroke_id)
+        && let ElementKind::Shape(sh) = &mut std::sync::Arc::make_mut(el).kind
+    {
+        let mut subs = anicraft_geom::raw::subpaths(&sh.path);
+        assert_eq!(subs.len(), 2, "donut has outer and inner loop");
+        subs[1].segs = subs[1].segs.iter().rev().map(anicraft_geom::raw::Seg::reversed).collect();
+        sh.path = std::sync::Arc::new(anicraft_geom::raw::from_subpaths(&subs));
+    }
+    s.state = s.state.wrapping_add(1);
+    run(&mut s, "symbol.exit", json!({}));
+    let obj = s.visible_elements().into_iter().find(|e| e.id.0 == id).expect("donut");
+    assert!(matches!(obj.kind, ElementKind::Group { .. }), "inconsistent non-zero loop winding with profile stays a group");
+}
+
 // ----- Envelope ----------------------------------------------------------------------------------
 
 fn points_of(v: &Value) -> Vec<[f32; 2]> {

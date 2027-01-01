@@ -13,9 +13,12 @@
 use crate::history::StateId;
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Selection, Session};
-use anicraft_doc::{ColorEffect, Document, Element, ElementId, ElementKind, Keyframe, Layer, LayerId, LayerKind, LoopMode, Symbol, SymbolId, SymbolKind, Timeline};
-use anicraft_geom::{Affine, Vec2};
+use anicraft_doc::{ColorEffect, Document, Element, ElementId, ElementKind, Keyframe, Layer, LayerId, LayerKind, LoopMode, Shape, Stroke, Symbol, SymbolId, SymbolKind, Timeline};
+use anicraft_geom::raw::{self as rawgeom, Cubic, Seg, Sub};
+use anicraft_geom::walk::cubic_point;
+use anicraft_geom::{Affine, FillRule, Path, PathCmd, Rect, Vec2};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
@@ -49,8 +52,9 @@ pub enum Opened {
     /// on the keyframe at [`EditLevel::frame`].
     Group,
     /// A drawing object opened in place (ADR 0080): while it is open it is a group of its raw
-    /// shapes, as [`Opened::Group`]; closing it makes it one drawing object again when it holds
-    /// one shape (a group of its pieces when it holds several, as Combine Objects' Union).
+    /// shapes (fill below and stroke above when it has both), as [`Opened::Group`]; closing it
+    /// makes it one drawing object again when one shape, or a fill with a matching outline
+    /// stroke, is left (a group of its pieces otherwise, as Combine Objects' Union).
     Drawing,
 }
 
@@ -415,13 +419,25 @@ fn placed(doc: &mut Document, timeline: Timeline, transform: Affine, frame: u32,
 }
 
 impl Session {
-    /// Opens the drawing object `id` on `layer` in place (ADR 0080): it becomes a group of one
-    /// raw shape (its own, unmoved), which the level opens. The picture doesn't change, so this
-    /// is no undo step; [`Session::close_drawing`] turns it back.
+    /// Opens the drawing object `id` on `layer` in place (ADR 0080): when it has both a fill and
+    /// a stroke, it becomes a group of two raw shapes with the same path, fill rule and identity
+    /// transform (the fill below, the stroke above), so either can be selected on its own; with
+    /// only one of them, a group of one raw shape. Each raw shape carries the object's colour
+    /// effect instead of the group, because [`Session::stage_picture`] draws the open group's
+    /// timeline without the group's own colour effect, and consecutive raw shapes at the same
+    /// alpha still composite together in one fade run (`eval.rs`), so opening changes no pixel.
+    /// The picture doesn't change, so this is no undo step; [`Session::close_drawing`] turns it
+    /// back.
     fn open_drawing(&mut self, layer: LayerId, id: ElementId) -> Result<()> {
-        let inner = ElementId(self.doc.alloc_id());
-        let inner_layer = LayerId(self.doc.alloc_id());
         let frame = self.frame;
+        let both = edited(&self.doc, self.scene, &self.editing)
+            .layer(layer)
+            .and_then(|l| l.keyframe_at(frame))
+            .and_then(|kf| kf.elements.iter().find(|e| e.id == id))
+            .is_some_and(|el| matches!(&el.kind, ElementKind::Shape(sh) if sh.fill.is_some() && sh.stroke.is_some()));
+        let inner = ElementId(self.doc.alloc_id());
+        let stroke_id = both.then(|| ElementId(self.doc.alloc_id()));
+        let inner_layer = LayerId(self.doc.alloc_id());
         let tl = edited_mut(&mut self.doc, self.scene, &self.editing)?;
         let l = tl.layer_mut(layer).ok_or_else(|| EngineError::State("that drawing object's layer is gone".into()))?;
         let k = l.keyframe_index_at(frame).ok_or_else(|| EngineError::State("no keyframe here".into()))?;
@@ -429,8 +445,29 @@ impl Session {
         let at = kf.elements.iter().position(|e| e.id == id).ok_or_else(|| EngineError::State("that drawing object is not on this keyframe".into()))?;
         let Some(el) = kf.elements.get(at).cloned() else { return Err(EngineError::State("that drawing object is not on this keyframe".into())) };
         let ElementKind::Shape(sh) = &el.kind else { return Err(EngineError::State("that is not a drawing object".into())) };
-        let shape = Element { id: inner, name: String::new(), transform: Affine::IDENTITY, color: ColorEffect::None, kind: ElementKind::Shape(anicraft_doc::Shape { merge: true, ..sh.clone() }) };
-        let group = Element { id, name: el.name.clone(), transform: el.transform, color: el.color, kind: ElementKind::group(inner_layer, vec![Arc::new(shape)]) };
+        let pieces = if let (Some(stroke_id), Some(fill), Some(stroke)) = (stroke_id, sh.fill.clone(), sh.stroke.clone()) {
+            // Split pieces carry no primitive data: a fill-only or stroke-only piece must not
+            // carry parameters that would redraw it wrongly if the other half is later removed.
+            let fill_el = Element {
+                id: inner,
+                name: String::new(),
+                transform: Affine::IDENTITY,
+                color: el.color,
+                kind: ElementKind::Shape(Shape { path: sh.path.clone(), fill: Some(fill), stroke: None, fill_rule: sh.fill_rule, merge: true, warp: None, primitive: None }),
+            };
+            let stroke_el = Element {
+                id: stroke_id,
+                name: String::new(),
+                transform: Affine::IDENTITY,
+                color: el.color,
+                kind: ElementKind::Shape(Shape { path: sh.path.clone(), fill: None, stroke: Some(stroke), fill_rule: sh.fill_rule, merge: true, warp: None, primitive: None }),
+            };
+            vec![Arc::new(fill_el), Arc::new(stroke_el)]
+        } else {
+            let shape = Element { id: inner, name: String::new(), transform: Affine::IDENTITY, color: el.color, kind: ElementKind::Shape(Shape { merge: true, ..sh.clone() }) };
+            vec![Arc::new(shape)]
+        };
+        let group = Element { id, name: el.name.clone(), transform: el.transform, color: ColorEffect::None, kind: ElementKind::group(inner_layer, pieces) };
         if let Some(slot) = kf.elements.get_mut(at) {
             *slot = Arc::new(group);
         }
@@ -438,10 +475,11 @@ impl Session {
     }
 
     /// Closes a drawing object opened in place (level `l`, just taken off the stack): one shape
-    /// left inside is one drawing object again, exactly as it shows (its id, name and place);
-    /// nothing left, and it is gone; several, and they stay a group of raw shapes (what Combine
-    /// Objects' Union makes of shapes of several colours). Opening and closing it without an
-    /// edit leaves the document as it was, state and all. True when it is gone.
+    /// left inside, or one fill-only shape directly below a matching stroke outline, becomes one
+    /// drawing object again, exactly as it shows (its id, name and place); nothing left, and it
+    /// is gone; several, and they stay a group of raw shapes (what Combine Objects' Union makes
+    /// of shapes of several colours). Opening and closing it without an edit leaves the document
+    /// as it was, state and all. True when it is gone.
     fn close_drawing(&mut self, l: &EditLevel) -> bool {
         // Nothing changed since it was opened: the document goes back exactly as it was.
         if let Some(back) = &l.back
@@ -454,6 +492,14 @@ impl Session {
         }
         let Some((layer, id)) = l.instance else { return false };
         let below = self.editing.clone();
+        let original_primitive = l.back.as_ref().and_then(|back| {
+            let tl = edited(&back.0, self.scene, &below);
+            let el = tl.layer(layer)?.keyframe_at(l.frame)?.elements.iter().find(|e| e.id == id)?;
+            match &el.kind {
+                ElementKind::Shape(sh) => sh.live_primitive(),
+                _ => None,
+            }
+        });
         let Ok(tl) = edited_mut(&mut self.doc, self.scene, &below) else { return false };
         let Some(lay) = tl.layer_mut(layer) else { return false };
         let Some(k) = lay.keyframe_index_at(l.frame) else { return false };
@@ -461,33 +507,507 @@ impl Session {
         let Some(at) = kf.elements.iter().position(|e| e.id == id) else { return false };
         let Some(group) = kf.elements.get(at).cloned() else { return false };
         let ElementKind::Group { members } = &group.kind else { return false };
-        let inside: Vec<Arc<Element>> = members.layers.iter().filter_map(|m| m.keyframe_at(0)).flat_map(|k| k.elements.iter().cloned()).collect();
-        let one_layer = members.layers.len() == 1;
         let mut gone = false;
-        match inside.as_slice() {
-            [] if one_layer => {
-                kf.elements.remove(at);
-                gone = true;
-            }
-            [only] if one_layer => {
-                // Two colour effects only nest as one when one of them is none.
-                let color = match (group.color, only.color) {
-                    (c, ColorEffect::None) | (ColorEffect::None, c) => Some(c),
-                    _ => None,
-                };
-                if let (ElementKind::Shape(sh), Some(color)) = (&only.kind, color) {
-                    let object = Element { id, name: group.name.clone(), transform: group.transform.mul(&only.transform), color, kind: ElementKind::Shape(anicraft_doc::Shape { merge: false, ..sh.clone() }) };
-                    if let Some(slot) = kf.elements.get_mut(at) {
+        if let [only_layer] = members.layers.as_slice() {
+            let inside = only_layer.keyframe_at(0).map_or(&[][..], |k| k.elements.as_slice());
+            match inside {
+                [] => {
+                    kf.elements.remove(at);
+                    gone = true;
+                }
+                [only] => {
+                    if let (ElementKind::Shape(sh), Some(color)) = (&only.kind, combine_color(group.color, only.color)) {
+                        let transform = group.transform.mul(&only.transform);
+                        if transform.is_finite() {
+                            let object = Element { id, name: group.name.clone(), transform, color, kind: ElementKind::Shape(Shape { merge: false, ..sh.clone() }) };
+                            if let Some(slot) = kf.elements.get_mut(at) {
+                                *slot = Arc::new(object);
+                            }
+                        }
+                    }
+                }
+                [fill_el, stroke_els @ ..] => {
+                    if let Some(object) = recombine_fill_and_stroke(&group, fill_el, stroke_els, original_primitive)
+                        && let Some(slot) = kf.elements.get_mut(at)
+                    {
                         *slot = Arc::new(object);
                     }
                 }
             }
-            _ => {}
         }
         self.state = crate::history::fresh_state();
         self.dl_cache.replace(None);
         gone
     }
+}
+
+/// Two colour effects only nest as one when one of them is none.
+fn combine_color(outer: ColorEffect, inner: ColorEffect) -> Option<ColorEffect> {
+    match (outer, inner) {
+        (c, ColorEffect::None) | (ColorEffect::None, c) => Some(c),
+        _ => None,
+    }
+}
+
+/// Tolerance for comparing a fill's outline against a stroke's in the group's space: in the
+/// order of `planar::SNAP` (0.2), absorbing merge snapping and float rounding without merging
+/// shapes that were moved apart.
+const OUTLINE_TOL: f32 = 1.5 * anicraft_geom::planar::SNAP;
+/// Most path commands compared when recombining an opened drawing object (matches
+/// `planar::MAX_SEGMENTS`).
+const MAX_OUTLINE_CMDS: usize = anicraft_geom::planar::MAX_SEGMENTS;
+/// Most candidate segment comparisons across one [`same_outline`] call (guards against
+/// pathological inputs with many distinct subpaths sharing a bounding-box corner).
+const MAX_OUTLINE_WORK: usize = MAX_OUTLINE_CMDS * 4;
+/// Most candidate start points tried on a closed loop (handles self-intersections without
+/// quadratic work).
+const MAX_LOOP_STARTS: usize = 4;
+
+fn path_is_finite(p: &Path) -> bool {
+    p.cmds.iter().all(|c| match *c {
+        PathCmd::MoveTo(a) | PathCmd::LineTo(a) => a.is_finite(),
+        PathCmd::QuadTo(a, b) => a.is_finite() && b.is_finite(),
+        PathCmd::CubicTo(a, b, d) => a.is_finite() && b.is_finite() && d.is_finite(),
+        PathCmd::Close => true,
+    })
+}
+
+/// Recombines one fill-only shape directly below one stroke-only shape (or several stroke runs of
+/// one plain style that `draw.drop` split at sharp corners) back into one drawing object when the
+/// stroke runs along the whole outline of the fill. Returns `None` whenever in doubt so the
+/// caller leaves the group of pieces untouched and never loses artwork.
+fn recombine_fill_and_stroke(group: &Element, fill_el: &Element, stroke_els: &[Arc<Element>], original_primitive: Option<anicraft_doc::primitive::Primitive>) -> Option<Element> {
+    let ElementKind::Shape(fill_sh) = &fill_el.kind else { return None };
+    let fill_paint = fill_sh.fill.as_ref()?;
+    if fill_sh.stroke.is_some() || fill_sh.warp.is_some() || !fill_el.transform.is_finite() {
+        return None;
+    }
+    let color = combine_color(group.color, fill_el.color)?;
+    let mut total_cmds = fill_sh.path.cmds.len();
+    for s in stroke_els {
+        let ElementKind::Shape(st_sh) = &s.kind else { return None };
+        if st_sh.fill.is_some() || st_sh.stroke.is_none() || st_sh.warp.is_some() || !s.transform.is_finite() || s.color != fill_el.color {
+            return None;
+        }
+        total_cmds = total_cmds.saturating_add(st_sh.path.cmds.len());
+        if total_cmds > MAX_OUTLINE_CMDS {
+            return None;
+        }
+    }
+    if total_cmds == 0 {
+        return None;
+    }
+    let fill_path_g = fill_sh.path.transformed(&fill_el.transform);
+    let finish = |local_xf: &Affine, path: Arc<Path>, fill: anicraft_doc::Paint, stroke: Stroke| -> Option<Element> {
+        let transform = group.transform.mul(local_xf);
+        if !transform.is_finite() {
+            return None;
+        }
+        let primitive = original_primitive.filter(|p| p.draws(&path));
+        Some(Element {
+            id: group.id,
+            name: group.name.clone(),
+            transform,
+            color,
+            kind: ElementKind::Shape(Shape { path, fill: Some(fill), stroke: Some(stroke), fill_rule: fill_sh.fill_rule, merge: false, warp: None, primitive }),
+        })
+    };
+
+    if let [stroke_el] = stroke_els {
+        let ElementKind::Shape(stroke_sh) = &stroke_el.kind else { return None };
+        let st = stroke_sh.stroke.as_ref()?;
+        let stroke_path_g = stroke_sh.path.transformed(&stroke_el.transform);
+        let matched = same_outline(&fill_path_g, &stroke_path_g, OUTLINE_TOL)?;
+        // Keep the stroke's own path and local space when it has a width profile or dash pattern,
+        // as both run along that path; check that its loop directions preserve a non-zero fill.
+        if st.profile.is_some() || st.style.dash.is_some() {
+            if fill_sh.fill_rule == FillRule::NonZero && !matched.consistent_winding {
+                return None;
+            }
+            let paint = if fill_el.transform == stroke_el.transform {
+                fill_paint.clone()
+            } else {
+                let to_stroke = stroke_el.transform.inverse()?.mul(&fill_el.transform);
+                if !to_stroke.is_finite() {
+                    return None;
+                }
+                fill_paint.transformed(&to_stroke)
+            };
+            return finish(&stroke_el.transform, stroke_sh.path.clone(), paint, st.clone());
+        }
+        let stroke = if fill_el.transform == stroke_el.transform {
+            st.clone()
+        } else {
+            let (sf, ss) = (fill_el.transform.mean_scale(), stroke_el.transform.mean_scale());
+            if !(sf.is_finite() && sf > 1e-6 && ss.is_finite() && ss > 1e-6) {
+                return None;
+            }
+            let ratio = ss / sf;
+            if (ratio - 1.0).abs() <= 1e-5 { st.clone() } else { st.scaled(ratio) }
+        };
+        return finish(&fill_el.transform, fill_sh.path.clone(), fill_paint.clone(), stroke);
+    }
+
+    // Multiple stroke runs (such as `draw.drop` splitting a rectangle's outline at sharp corners):
+    // chain them only when all runs share one plain stroke style (no width profile or dash
+    // pattern, which would change when chained) and chain into the exact outline of the fill.
+    let first_el = stroke_els.first()?;
+    let ElementKind::Shape(first_sh) = &first_el.kind else { return None };
+    let first_st = first_sh.stroke.as_ref()?;
+    let s0 = first_el.transform.mean_scale();
+    if first_st.profile.is_some() || first_st.style.dash.is_some() || !(first_st.width.is_finite() && s0.is_finite() && s0 > 1e-6) {
+        return None;
+    }
+    let ref_st = first_st.scaled(s0);
+    if !ref_st.width.is_finite() {
+        return None;
+    }
+    let mut combined = Path::default();
+    for el in stroke_els {
+        let ElementKind::Shape(sh) = &el.kind else { return None };
+        let st = sh.stroke.as_ref()?;
+        let si = el.transform.mean_scale();
+        let w = st.width * si;
+        if st.profile.is_some()
+            || st.style.dash.is_some()
+            || st.color != ref_st.color
+            || st.style != ref_st.style
+            || !(w.is_finite() && si.is_finite() && si > 1e-6)
+            || (w - ref_st.width).abs() > 1e-3 * ref_st.width.max(1.0)
+        {
+            return None;
+        }
+        let transformed = sh.path.transformed(&el.transform);
+        if !path_is_finite(&transformed) {
+            return None;
+        }
+        combined.cmds.extend(transformed.cmds);
+    }
+    let chained = anicraft_geom::morph::chain(&combined, anicraft_geom::planar::SNAP);
+    same_outline(&fill_path_g, &chained, OUTLINE_TOL)?;
+    let sf = fill_el.transform.mean_scale();
+    if !(sf.is_finite() && sf > 1e-6) {
+        return None;
+    }
+    let stroke: Stroke = if (sf - 1.0).abs() <= 1e-5 { ref_st } else { ref_st.scaled(1.0 / sf) };
+    finish(&fill_el.transform, fill_sh.path.clone(), fill_paint.clone(), stroke)
+}
+
+/// Result of comparing a fill's outline against a stroke's outline.
+struct OutlineMatch {
+    /// True when every matched closed loop runs in the same relative direction (all forward or
+    /// all reversed), or there is at most one closed loop: then swapping the fill onto the
+    /// stroke's path preserves a `FillRule::NonZero` fill.
+    consistent_winding: bool,
+}
+
+/// Whether `a` and `b` trace the exact same outline (within `tol`), segment by segment, allowing
+/// different loop order, different start points on closed loops, reversed loops and split or
+/// joined segments.
+fn same_outline(a: &Path, b: &Path, tol: f32) -> Option<OutlineMatch> {
+    let subs_a = clean_subpaths(a)?;
+    let subs_b = clean_subpaths(b)?;
+    if subs_a.is_empty() || subs_a.len() != subs_b.len() {
+        return None;
+    }
+    let bounds_b: Vec<Rect> = subs_b.iter().map(sub_exact_bounds).collect();
+    let cell = (tol * 2.0).max(1e-3);
+    let cell_key = |p: Vec2| ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64);
+    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::with_capacity(subs_b.len());
+    for (j, bb) in bounds_b.iter().enumerate() {
+        grid.entry(cell_key(bb.min)).or_default().push(j);
+    }
+    let mut closed_dir: Option<bool> = None;
+    let mut consistent_winding = true;
+    let mut work = 0usize;
+    for sa in &subs_a {
+        let ba = sub_exact_bounds(sa);
+        let (kx, ky) = cell_key(ba.min);
+        let prefer = closed_dir.unwrap_or(true);
+        let mut matched = None;
+        'search: for dx in -1..=1_i64 {
+            for dy in -1..=1_i64 {
+                let Some(bucket) = grid.get_mut(&(kx.saturating_add(dx), ky.saturating_add(dy))) else { continue };
+                for pos in 0..bucket.len() {
+                    let j = bucket[pos];
+                    let bb = bounds_b[j];
+                    if (ba.min.x - bb.min.x).abs() > tol || (ba.min.y - bb.min.y).abs() > tol || (ba.max.x - bb.max.x).abs() > tol || (ba.max.y - bb.max.y).abs() > tol {
+                        continue;
+                    }
+                    let Some(sb) = subs_b.get(j) else { continue };
+                    if sa.closed != sb.closed {
+                        continue;
+                    }
+                    work = work.saturating_add(sa.segs.len().max(1));
+                    if work > MAX_OUTLINE_WORK {
+                        return None;
+                    }
+                    if let Some(forward) = same_subpath(sa, sb, tol, prefer) {
+                        bucket.swap_remove(pos);
+                        matched = Some(forward);
+                        break 'search;
+                    }
+                }
+            }
+        }
+        let forward = matched?;
+        if sa.closed {
+            match closed_dir {
+                None => closed_dir = Some(forward),
+                Some(prev) if prev != forward => consistent_winding = false,
+                Some(_) => {}
+            }
+        }
+    }
+    Some(OutlineMatch { consistent_winding })
+}
+
+/// Decomposes `path` into subpaths with finite coordinates and no zero-length degenerate segments.
+fn clean_subpaths(path: &Path) -> Option<Vec<Sub>> {
+    let mut out = Vec::new();
+    for mut s in rawgeom::subpaths(path) {
+        if s.segs.iter().any(|g| !g.c.iter().all(|p| p.is_finite())) {
+            return None;
+        }
+        s.segs.retain(|g| g.c.iter().any(|p| p.distance(g.c[0]) > 1e-5));
+        if !s.segs.is_empty() {
+            out.push(s);
+        }
+    }
+    Some(out)
+}
+
+/// Exact bounding box of a 1D cubic Bézier on `[0, 1]` (invariant under splitting and reversal).
+fn cubic_1d_bounds(p0: f32, p1: f32, p2: f32, p3: f32) -> (f32, f32) {
+    let (p0, p1, p2, p3) = (f64::from(p0), f64::from(p1), f64::from(p2), f64::from(p3));
+    let (mut lo, mut hi) = (p0.min(p3), p0.max(p3));
+    let mut sample = |t: f64| {
+        if t > 0.0 && t < 1.0 {
+            let u = 1.0 - t;
+            let v = u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3;
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+    };
+    let a = -p0 + 3.0 * p1 - 3.0 * p2 + p3;
+    let b = p0 - 2.0 * p1 + p2;
+    let c = p1 - p0;
+    if a.abs() <= 1e-12 {
+        if b.abs() > 1e-12 {
+            sample(-c / (2.0 * b));
+        }
+    } else {
+        let disc = b * b - a * c;
+        if disc >= 0.0 {
+            let s = disc.sqrt();
+            sample((-b - s) / a);
+            sample((-b + s) / a);
+        }
+    }
+    (lo as f32, hi as f32)
+}
+
+/// Exact tight bounding box of subpath `s`, invariant under segment splits, joins and reversal.
+fn sub_exact_bounds(s: &Sub) -> Rect {
+    let mut r = Rect::EMPTY;
+    for g in &s.segs {
+        let (x0, x1) = cubic_1d_bounds(g.c[0].x, g.c[1].x, g.c[2].x, g.c[3].x);
+        let (y0, y1) = cubic_1d_bounds(g.c[0].y, g.c[1].y, g.c[2].y, g.c[3].y);
+        r.include(Vec2::new(x0, y0));
+        r.include(Vec2::new(x1, y1));
+    }
+    r
+}
+
+/// Whether subpath `a` and subpath `b` trace the same curve within `tol`; returns `Some(true)`
+/// for a forward match and `Some(false)` for a reversed match.
+fn same_subpath(a: &Sub, b: &Sub, tol: f32, prefer_forward: bool) -> Option<bool> {
+    if a.closed != b.closed || a.segs.is_empty() || b.segs.is_empty() {
+        return None;
+    }
+    let first_a = a.segs.first()?;
+    let p0 = first_a.c[0];
+    let dirs = if prefer_forward { [true, false] } else { [false, true] };
+    for forward in dirs {
+        let rev_storage: Vec<Seg>;
+        let b_segs: &[Seg] = if forward {
+            &b.segs
+        } else {
+            rev_storage = b.segs.iter().rev().map(Seg::reversed).collect();
+            &rev_storage
+        };
+        if !a.closed {
+            if walk_aligned(&a.segs, b_segs, tol) {
+                return Some(forward);
+            }
+            continue;
+        }
+        // Fast path: closed loops already starting at the same point.
+        if b_segs.first().is_some_and(|g| g.c[0].distance(p0) <= tol) && walk_aligned(&a.segs, b_segs, tol) {
+            return Some(forward);
+        }
+        let mut starts = [(0usize, 0.0f32, f32::INFINITY); MAX_LOOP_STARTS];
+        let mut n_starts = 0usize;
+        for (j, seg) in b_segs.iter().enumerate() {
+            let (mut x0, mut y0, mut x1, mut y1) = (seg.c[0].x, seg.c[0].y, seg.c[0].x, seg.c[0].y);
+            for p in &seg.c[1..] {
+                x0 = x0.min(p.x);
+                y0 = y0.min(p.y);
+                x1 = x1.max(p.x);
+                y1 = y1.max(p.y);
+            }
+            if p0.x < x0 - tol || p0.x > x1 + tol || p0.y < y0 - tol || p0.y > y1 + tol {
+                continue;
+            }
+            let (t, d) = rawgeom::nearest(&seg.c, p0);
+            if d > tol {
+                continue;
+            }
+            let (j, t) = if t >= 1.0 - 1e-4 { ((j + 1) % b_segs.len(), 0.0) } else if t <= 1e-4 { (j, 0.0) } else { (j, t) };
+            if let Some(slot) = starts[..n_starts].iter_mut().find(|(oj, ot, _)| *oj == j && (*ot - t).abs() <= 1e-3) {
+                if d < slot.2 {
+                    slot.2 = d;
+                }
+            } else if n_starts < MAX_LOOP_STARTS {
+                starts[n_starts] = (j, t, d);
+                n_starts += 1;
+            } else if let Some(worst) = starts.iter_mut().max_by(|x, y| x.2.total_cmp(&y.2))
+                && d < worst.2
+            {
+                *worst = (j, t, d);
+            }
+        }
+        starts[..n_starts].sort_by(|x, y| x.2.total_cmp(&y.2));
+        for &(j, t, _) in &starts[..n_starts] {
+            let rotated = rotate_closed(b_segs, j, t);
+            if walk_aligned(&a.segs, &rotated, tol) {
+                return Some(forward);
+            }
+        }
+    }
+    None
+}
+
+/// Rotates a closed loop's segments so it starts (and ends) at parameter `start_t` on `start_j`.
+fn rotate_closed(segs: &[Seg], start_j: usize, start_t: f32) -> Vec<Seg> {
+    let n = segs.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let j = start_j % n;
+    let mut out = Vec::with_capacity(n + 1);
+    if start_t <= 1e-4 {
+        out.extend_from_slice(segs.get(j..).unwrap_or_default());
+        out.extend_from_slice(segs.get(..j).unwrap_or_default());
+    } else if start_t >= 1.0 - 1e-4 {
+        let k = (j + 1) % n;
+        out.extend_from_slice(segs.get(k..).unwrap_or_default());
+        out.extend_from_slice(segs.get(..k).unwrap_or_default());
+    } else if let Some(mid) = segs.get(j) {
+        let left = Seg { c: rawgeom::sub(&mid.c, 0.0, start_t), line: mid.line };
+        let right = Seg { c: rawgeom::sub(&mid.c, start_t, 1.0), line: mid.line };
+        out.push(right);
+        out.extend_from_slice(segs.get(j + 1..).unwrap_or_default());
+        out.extend_from_slice(segs.get(..j).unwrap_or_default());
+        out.push(left);
+    }
+    out
+}
+
+/// Lockstep walk along two already-aligned segment lists: matches segment by segment, handling
+/// segments split or joined on either side, in at most `a.len() + b.len()` steps.
+fn walk_aligned(a: &[Seg], b: &[Seg], tol: f32) -> bool {
+    let (mut i, mut ta) = (0usize, 0.0f32);
+    let (mut j, mut tb) = (0usize, 0.0f32);
+    while i < a.len() && j < b.len() {
+        let (Some(sa), Some(sb)) = (a.get(i), b.get(j)) else { return false };
+        let ca = if ta <= 0.0 { sa.c } else { rawgeom::sub(&sa.c, ta, 1.0) };
+        let cb = if tb <= 0.0 { sb.c } else { rawgeom::sub(&sb.c, tb, 1.0) };
+        if ca[0].distance(cb[0]) > tol {
+            return false;
+        }
+        let (la, lb) = (approx_cubic_len(&ca), approx_cubic_len(&cb));
+        let same_len = (la - lb).abs() <= (0.25 * la.min(lb)).min(tol);
+        if same_len && same_cubic_geom(&ca, &cb, tol) {
+            i += 1;
+            ta = 0.0;
+            j += 1;
+            tb = 0.0;
+            continue;
+        }
+        if la <= lb {
+            let (u, d) = rawgeom::nearest(&cb, ca[3]);
+            if d <= tol && u < 1.0 - 1e-6 && cubic_point(&cb, u).distance(cb[3]) > 1e-4 {
+                let prefix = rawgeom::sub(&cb, 0.0, u);
+                if same_cubic_geom(&ca, &prefix, tol) {
+                    i += 1;
+                    ta = 0.0;
+                    tb = (tb + (1.0 - tb) * u).min(1.0);
+                    if tb >= 1.0 - 1e-6 || cubic_point(&sb.c, tb).distance(sb.c[3]) <= 1e-4 {
+                        j += 1;
+                        tb = 0.0;
+                    }
+                    continue;
+                }
+            }
+        } else {
+            let (u, d) = rawgeom::nearest(&ca, cb[3]);
+            if d <= tol && u < 1.0 - 1e-6 && cubic_point(&ca, u).distance(ca[3]) > 1e-4 {
+                let prefix = rawgeom::sub(&ca, 0.0, u);
+                if same_cubic_geom(&prefix, &cb, tol) {
+                    j += 1;
+                    tb = 0.0;
+                    ta = (ta + (1.0 - ta) * u).min(1.0);
+                    if ta >= 1.0 - 1e-6 || cubic_point(&sa.c, ta).distance(sa.c[3]) <= 1e-4 {
+                        i += 1;
+                        ta = 0.0;
+                    }
+                    continue;
+                }
+            }
+        }
+        if !same_len && same_cubic_geom(&ca, &cb, tol) {
+            i += 1;
+            ta = 0.0;
+            j += 1;
+            tb = 0.0;
+            continue;
+        }
+        return false;
+    }
+    i == a.len() && j == b.len()
+}
+
+fn approx_cubic_len(c: &Cubic) -> f32 {
+    0.5 * (c[0].distance(c[3]) + c[0].distance(c[1]) + c[1].distance(c[2]) + c[2].distance(c[3]))
+}
+
+/// Whether two cubic segments trace the same curve from start to end within `tol`, independent
+/// of reparameterization.
+fn same_cubic_geom(a: &Cubic, b: &Cubic, tol: f32) -> bool {
+    if a.iter().zip(b).all(|(p, q)| p.distance(*q) <= tol * 0.5) {
+        return true;
+    }
+    if a[0].distance(b[0]) > tol || a[3].distance(b[3]) > tol {
+        return false;
+    }
+    let mut prev = -1.0f32;
+    for t in [0.25f32, 0.5, 0.75] {
+        let (u, d) = rawgeom::nearest(b, cubic_point(a, t));
+        if d > tol || u < prev - 1e-3 {
+            return false;
+        }
+        prev = u;
+    }
+    let mut prev = -1.0f32;
+    for t in [0.25f32, 0.5, 0.75] {
+        let (u, d) = rawgeom::nearest(a, cubic_point(b, t));
+        if d > tol || u < prev - 1e-3 {
+            return false;
+        }
+        prev = u;
+    }
+    true
 }
 
 /// Whether an instance of `sym` placed in the open symbol would put a symbol inside itself: `sym`
@@ -590,7 +1110,7 @@ pub(crate) fn edit(s: &mut Session, p: &Value) -> Result<Value> {
         s.enter_level(Opened::Group, Some((layer, id)), below.mul(&el.transform), 0);
         return Ok(editing_json(s));
     }
-    // A drawing object opens the same way (ADR 0080), as a group of its one raw shape.
+    // A drawing object opens the same way (ADR 0080), as a group of its raw shape(s).
     if matches!(&el.kind, ElementKind::Shape(sh) if !sh.merge && sh.warp.is_some()) {
         return Err(EngineError::State("that drawing object is warped (Asset Warp): edit it with its pins, or remove its warp to edit its outline".into()));
     }
