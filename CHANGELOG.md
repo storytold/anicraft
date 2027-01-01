@@ -23,6 +23,9 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **Undo and Redo buttons on the timeline** (#369, backlog P-050): the timeline's bottom bar now
+  has **Undo** and **Redo** icon buttons at the left of the frame scrollbar, named for the step
+  they will undo or redo (with their shortcut) and dimmed when there is nothing to undo or redo.
 
 ## 0.4.1 (2026-12-30)
 
