@@ -23,6 +23,10 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **Brush strokes and fills no longer turn into objects by chance** (#1122, #1123). With Object
+  Drawing off, a stroke that crossed an older one almost along its edge could be kept as an
+  object, and Break Apart then did nothing to it. Such strokes now merge like any other. A shape
+  whose outline crosses itself keeps all of its fill when it merges.
 
 ## 0.4.1 (2026-12-30)
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::brush::{Sample, Tip, outline};
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Path {
     Path::rect(x, y, w, h)
@@ -250,7 +251,7 @@ fn a_search_that_runs_out_of_steps_declines_the_merge() {
     let (a, b) = (arc(5000.0), arc(5000.3));
     let seg = |p: &Path| collect(&[stroked(p, None, 1)]).unwrap_or_default().into_iter().next();
     let (Some(sa), Some(sb)) = (seg(&a), seg(&b)) else { panic!("no segments") };
-    assert!(meet(&sa, &sb).is_none(), "the search should run out on these");
+    assert!(meet(&sa, &sb, &Care::of(0)).is_none(), "the search should run out on these");
     assert!(merge(&[stroked(&a, None, 1), stroked(&b, None, 1)]).is_none());
     // Shorter arcs are searched to the end and merge (they don't cross).
     let (a, b) = (arc(100.0), arc(100.3));
@@ -439,6 +440,67 @@ fn a_face_with_a_hole_and_two_disjoint_spans_survives_the_merge() {
             let paints: Vec<_> =
                 merged.fills.iter().filter(|p| p.path.contains(at, &crate::Affine::IDENTITY, FillRule::NonZero)).map(|p| p.style).collect();
             assert_eq!(paints, [style], "coverage at {at:?} (dx {dx})");
+        }
+    }
+}
+
+#[test]
+fn brush_strokes_that_run_almost_along_each_other_merge() {
+    // #1122: snapping moves the pieces, and these pairs then crossed again where nothing was cut.
+    let pairs = [
+        (20.0, [[14.0, 44.0], [14.0, 2.0], [7.0, 24.0]], [[15.0, 23.0], [9.0, 22.0], [14.0, 37.0]]),
+        (10.0, [[9.0, 17.0], [56.0, 55.0], [46.0, 2.0]], [[1.0, 25.0], [31.0, 20.0], [48.0, 11.0]]),
+        (30.0, [[45.0, 6.0], [55.0, 20.0], [37.0, 8.0]], [[51.0, 12.0], [59.0, 1.0], [50.0, 51.0]]),
+        // Both end at one point, so their round ends lie on each other.
+        (30.0, [[27.0, 31.0], [30.0, 23.0], [36.0, 38.0]], [[34.0, 14.0], [52.0, 7.0], [36.0, 38.0]]),
+    ];
+    for (size, below, above) in pairs {
+        let brush = |points: [[f32; 2]; 3]| {
+            let samples = points.map(|[x, y]| Sample::new(Vec2::new(x, y), 1.0));
+            outline(&samples, &Tip::round(size), 3.3, 0.35f32.min(size * 0.01))
+        };
+        let (a, b) = (brush(below), brush(above));
+        let ink = |path, style| Item { path, fill: Some(style), fill_rule: FillRule::EvenOdd, stroke: None };
+        let merged = merge(&[ink(&a, 0), ink(&b, 1)]).unwrap_or_else(|| panic!("{below:?} and {above:?} were refused"));
+        let painted = |at: Vec2| merged.fills.iter().find(|p| p.path.contains(at, &crate::Affine::IDENTITY, FillRule::NonZero)).map(|p| p.style);
+        for [x, y] in above {
+            assert_eq!(painted(Vec2::new(x, y)), Some(1), "the upper stroke at {x}, {y}");
+        }
+        for [x, y] in below {
+            assert!(painted(Vec2::new(x, y)).is_some(), "the lower stroke is still there at {x}, {y}");
+        }
+    }
+}
+
+#[test]
+fn shapes_that_cross_themselves_keep_their_fills() {
+    let shape = |[x, y]: [f32; 2], curves: &[[f32; 6]]| {
+        let mut path = Path::new();
+        path.move_to(Vec2::new(x, y));
+        for &[ax, ay, bx, by, x, y] in curves {
+            path.cubic_to(Vec2::new(ax, ay), Vec2::new(bx, by), Vec2::new(x, y));
+        }
+        path.close();
+        path
+    };
+    let looped = shape([150.0, 430.0], &[[-50.0, 400.0, 400.0, 350.0, 0.0, 450.0], [450.0, 400.0, 450.0, 200.0, 450.0, 0.0]]);
+    let small = shape([10.0, 50.0], &[[60.0, 10.0, 30.0, 20.0, 10.0, 20.0], [40.0, 40.0, 0.0, 50.0, 20.0, 0.0]]);
+    // Its curves cross on nearly straight stretches that they run along at an uneven speed.
+    let uneven = shape(
+        [269.0, 4.0],
+        &[[-114.0, -6.0, 379.0, 221.0, 190.0, 11.0], [198.0, 394.0, 251.0, 99.0, 53.0, 46.0], [315.0, 360.0, -43.0, -75.0, 10.0, 108.0]],
+    );
+    // A loop starts next to where it ends, so the short piece between shares both its ends.
+    let pinched = shape([28.0, 103.0], &[[125.0, 409.0, 250.0, 43.0, 62.0, 183.0], [-24.0, 205.0, 240.0, 45.0, 128.0, 78.0]]);
+    let ink = |path, style| Item { path, fill: Some(style), fill_rule: FillRule::EvenOdd, stroke: None };
+    for items in [vec![ink(&looped, 1)], vec![ink(&small, 0), ink(&looped, 1)], vec![ink(&uneven, 1)], vec![ink(&pinched, 1)]] {
+        let merged = merge(&items).unwrap_or_else(|| panic!("{} shapes were refused", items.len()));
+        let holds = |path: &Path, at, rule| path.contains(at, &crate::Affine::IDENTITY, rule);
+        for at in (0..46 * 46).map(|k| Vec2::new((k % 46) as f32 * 10.0 + 4.0, (k / 46) as f32 * 10.0 + 4.0)) {
+            let drawn = items.iter().rev().find(|i| holds(i.path, at, i.fill_rule)).and_then(|i| i.fill);
+            // A merged shape is painted with the default rule.
+            let kept = merged.fills.iter().find(|p| holds(&p.path, at, FillRule::NonZero)).map(|p| p.style);
+            assert_eq!(kept, drawn, "{} shapes, at {at:?}", items.len());
         }
     }
 }

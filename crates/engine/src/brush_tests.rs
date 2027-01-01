@@ -418,6 +418,7 @@ fn crossing_brush_strokes_keep_what_was_drawn() {
             drawn.extend(pts.iter().copied());
             let lost = drawn.iter().map(|p| Vec2::new(p[0], p[1])).filter(|&p| top_at(&reference, p).is_some() && top_at(&s, p).is_none()).count();
             assert!(lost <= 2, "seed {seed}, size {size}, stroke {k}: {lost} of {} painted points are gone", drawn.len());
+            assert!(shapes(&s).iter().all(|(sh, _)| sh.merge), "seed {seed}, size {size}, stroke {k}: a stroke was kept as an object (#1122)");
         }
     }
 }

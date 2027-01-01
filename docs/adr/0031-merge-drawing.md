@@ -51,6 +51,8 @@ the program; nothing was copied.
      and stretches where two curves run together.
    * **Snapping:** points within `SNAP` = 0.2 units become one vertex (greedy clustering, so no
      point moves farther than that). Pieces that run along each other become one edge.
+     Where the moved pieces cross again, they are cut and snapped again, more exactly, up to twice (#1122);
+     a merge that still has crossings then is declined, like one that is too large.
    * **Faces:** the planar map's faces are traced (half-edges ordered round each vertex by
      where each first reaches a small circle, which also sorts curves that leave along one
      tangent). Each face takes the fill of the topmost path covering a point well inside it.
