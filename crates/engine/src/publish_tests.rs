@@ -383,6 +383,20 @@ fn plugins_may_read_but_not_change_or_run_publishing() {
 }
 
 #[test]
+fn video_publish_background_setting_defaults_and_plans() {
+    let (mut s, dir) = saved("video-bg");
+    assert!(s.doc.publish.video.background, "video background defaults to true");
+    run(&mut s, "publish.settings_set", json!({"format": "video", "enabled": true, "background": false}));
+    assert!(!s.doc.publish.video.background);
+    let steps = plan(&s.doc, s.path.as_deref(), Some(&[PublishFormat::Video])).unwrap();
+    assert_eq!(steps[0].command, "file.export_video");
+    assert_eq!(steps[0].params["background"], json!(false));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc.publish.video.background);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn video_encoder_settings_are_kept_reset_and_reach_the_export() {
     let mut s = Session::new(sample::demo());
     run(&mut s, "publish.settings_set", json!({"format": "video", "enabled": true, "output": "{name}.mp4", "crf": 23, "keyframe_interval": 48, "h264_profile": "high"}));

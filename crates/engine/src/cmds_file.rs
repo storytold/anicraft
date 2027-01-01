@@ -45,7 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Video…",
             menu: "File/Export",
             shortcut: None,
-            params: "{path (.mp4, .m4v, .mov or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, AAC in MP4, Opus in WebM), crf? (quality, lower is better: 0 to 51 for MP4, default 14; 0 to 63 for WebM, default 30), max_bitrate? (kbit/s, 50 to 200000: the video stream's limit, sound not counted; MP4 keeps to it over a 2 s buffer, and the built-in encoder also aims for it, so simple animation can come out bigger than without; WebM aims to stay under it and hard content can go above), keyframe_interval? (the most frames between keyframes, 1 to 3600; default for a built-in MP4: 2 seconds' worth), h264_profile? (MP4 only: baseline | main | high (default) | high422 | high444), pixel_format? (yuv420p (default) | yuv422p | yuv444p), ffmpeg? (path of an ffmpeg to encode with), confirm?} → {written, frames, bytes, width, height, fps, audio, encoder: built-in | ffmpeg, encoding (the settings used)}. MP4, M4V and MOV are made by the built-in H.264 and AAC encoders and need nothing installed. ffmpeg makes them only when the ffmpeg parameter names one, when the video is larger or faster than the built-in encoder takes at its quality, or for what the built-in encoder lacks: crf 0, crf with max_bitrate, the high422 and high444 profiles, and yuv422p or yuv444p; its own default crf for MP4 is 18. No video frame can be larger than 16777216 pixels (4096x4096), nor an MP4 side longer than 16384. WebM is always made by ffmpeg: the one given, else ANICRAFT_FFMPEG, else ffmpeg on the PATH",
+            params: "{path (.mp4, .m4v, .mov or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, AAC in MP4, Opus in WebM), background? (default true: the stage colour; false: transparent, .webm only, in yuv420p), crf? (quality, lower is better: 0 to 51 for MP4, default 14; 0 to 63 for WebM, default 30), max_bitrate? (kbit/s, 50 to 200000: the video stream's limit, sound not counted; MP4 keeps to it over a 2 s buffer, and the built-in encoder also aims for it, so simple animation can come out bigger than without; WebM aims to stay under it and hard content can go above), keyframe_interval? (the most frames between keyframes, 1 to 3600; default for a built-in MP4: 2 seconds' worth), h264_profile? (MP4 only: baseline | main | high (default) | high422 | high444), pixel_format? (yuv420p (default) | yuv422p | yuv444p), ffmpeg? (path of an ffmpeg to encode with), confirm?} → {written, frames, bytes, width, height, fps, audio, encoder: built-in | ffmpeg, encoding (the settings used)}. MP4, M4V and MOV are made by the built-in H.264 and AAC encoders and need nothing installed. ffmpeg makes them only when the ffmpeg parameter names one, when the video is larger or faster than the built-in encoder takes at its quality, or for what the built-in encoder lacks: crf 0, crf with max_bitrate, the high422 and high444 profiles, and yuv422p or yuv444p; its own default crf for MP4 is 18. No video frame can be larger than 16777216 pixels (4096x4096), nor an MP4 side longer than 16384. WebM is always made by ffmpeg: the one given, else ANICRAFT_FFMPEG, else ffmpeg on the PATH",
             mutates: false,
             run: export_video,
         },
@@ -1010,13 +1010,19 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
     if let Some(why) = encoding.problem(Some(container)) {
         return Err(EngineError::Param(why.message()));
     }
+    // Only VP9 in WebM keeps an alpha channel, and only beside 4:2:0 colour (#753).
+    let background = opt_bool(p, "background")?.unwrap_or(true);
+    crate::video::check_alpha(container, &encoding, background)?;
     let last = s.doc.frame_count().saturating_sub(1);
     let from = opt_u32(p, "from")?.unwrap_or(0).min(last);
     let to = opt_u32(p, "to")?.unwrap_or(last).min(last);
     if to < from {
         return Err(EngineError::Param("'to' must not be before 'from'".into()));
     }
-    let view = View::stage(&s.doc, scale_param(p)?);
+    let mut view = View::stage(&s.doc, scale_param(p)?);
+    if !background {
+        view.background = None;
+    }
     let (w, h, fps) = (view.width, view.height, s.doc.stage.fps);
     // Past these no route makes the file: the renderer draws no larger frame, and neither H.264
     // encoder takes a longer side.
@@ -1096,7 +1102,7 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
             // MP4 colour is converted to BT.709, limited range (ADR 0149), in the pixel format
             // asked for. Sound is Opus in WebM (royalty-free), AAC in MP4.
             let (filter, audio_codec): (String, &[&str]) = match container {
-                VideoContainer::WebM => ("pad=ceil(iw/2)*2:ceil(ih/2)*2".into(), &["-c:a", "libopus", "-b:a", "160k"]),
+                VideoContainer::WebM => (crate::video::webm_filter(background).into(), &["-c:a", "libopus", "-b:a", "160k"]),
                 VideoContainer::Mp4 => (
                     format!(
                         "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=out_color_matrix=bt709:out_range=tv,format={},setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
@@ -1105,7 +1111,7 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
                     &["-c:a", "aac", "-b:a", "192k"],
                 ),
             };
-            let codec = crate::video::encoder_args(container, &encoding);
+            let codec = crate::video::encoder_args(container, &encoding, background);
             let mut args: Vec<&std::ffi::OsStr> = Vec::new();
             for a in ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "-"] {
                 args.push(a.as_ref());

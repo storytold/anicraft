@@ -75,6 +75,9 @@ AniCraft makes **MP4** video itself, so there is nothing else to install. **WebM
 
 * End the file name in `.mp4` for **MP4** (H.264; the default) or `.webm` for **WebM** (VP9,
   royalty-free). From the command line, `.m4v` and `.mov` work like `.mp4`.
+* Video shows the stage colour behind the artwork by default. For **WebM**, turn off **Stage colour
+  as background** in Publish Settings (or pass `background: false`) for a transparent video with
+  an alpha channel (VP9 `yuva420p`). MP4 does not carry alpha here and refuses `background: false`.
 * The soundtrack goes in too: AAC in MP4, Opus in WebM. Turn off **Include sound** in Publish
   Settings for a silent video.
 * MP4 colour is BT.709 (limited range), and the file says so, so players show it consistently.
@@ -325,7 +328,7 @@ work. Your choices are saved in the document, and every change can be undone.
 | HTML canvas | Page title, Include sounds, Scale to the browser window |
 | Animated GIF | Frames, Scale, Loop |
 | Animated PNG, Animated WebP | Frames, Scale, Playback (Loop forever or a number of plays), Stage colour as background |
-| Video | Frames, Scale, Include sound |
+| Video | Frames, Scale, Include sound, Stage colour as background |
 | Lottie | Frames, Stage colour as background |
 | Sprite sheet | Frames, Scale, Columns, Padding, Stage colour as background |
 | PNG sequence | Frames, Scale, Stage colour as background |

@@ -87,12 +87,36 @@ pub(crate) fn encoding_params(p: &serde_json::Value, base: VideoEncoding) -> Res
     Ok(e)
 }
 
+/// Refuses a clear stage (`background` off, #753) where the file could not keep it: only VP9 in
+/// WebM carries an alpha channel here, and its encoder takes one beside 4:2:0 colour alone.
+pub(crate) fn check_alpha(container: VideoContainer, e: &VideoEncoding, background: bool) -> Result<()> {
+    if background {
+        return Ok(());
+    }
+    if container != VideoContainer::WebM {
+        return Err(EngineError::Param("transparent video (background: false) needs .webm; MP4 and MOV do not keep alpha".into()));
+    }
+    if e.pixel_format.unwrap_or_default() != PixelFormat::Yuv420p {
+        return Err(EngineError::Param("transparent video (background: false) needs pixel_format yuv420p".into()));
+    }
+    Ok(())
+}
+
+/// The filter a WebM's frames go through: sides made even, with clear pixels when the stage is.
+pub(crate) fn webm_filter(background: bool) -> &'static str {
+    if background { "pad=ceil(iw/2)*2:ceil(ih/2)*2" } else { "pad=ceil(iw/2)*2:ceil(ih/2)*2:color=0x00000000" }
+}
+
 /// ffmpeg's arguments for the video stream: pixel format, encoder and its settings. `e` has
-/// passed [`VideoEncoding::problem`] for `container`. Every value is a checked number or a
+/// passed [`VideoEncoding::problem`] for `container`, and [`check_alpha`] when `background` is
+/// off: VP9 then keeps the alpha channel (`yuva420p`; ffmpeg writes `alpha_mode=1`) with alt-ref
+/// frames off, since older libvpx builds drop or refuse alpha with them on. Every value is a checked number or a
 /// fixed name, never text from the caller (#122).
-pub(crate) fn encoder_args(container: VideoContainer, e: &VideoEncoding) -> Vec<String> {
+pub(crate) fn encoder_args(container: VideoContainer, e: &VideoEncoding, background: bool) -> Vec<String> {
     let crf = e.crf.unwrap_or(container.ffmpeg_crf()).to_string();
-    let mut a: Vec<String> = vec!["-pix_fmt".into(), e.pixel_format.unwrap_or_default().key().into()];
+    let alpha = !background && container == VideoContainer::WebM;
+    let pix_fmt = if alpha { "yuva420p" } else { e.pixel_format.unwrap_or_default().key() };
+    let mut a: Vec<String> = vec!["-pix_fmt".into(), pix_fmt.into()];
     match container {
         VideoContainer::WebM => {
             // VP9's constant quality; with a limit, constrained quality: -b:v is the most it aims
@@ -100,6 +124,9 @@ pub(crate) fn encoder_args(container: VideoContainer, e: &VideoEncoding) -> Vec<
             // measured with ffmpeg 9.1).
             let limit = e.max_bitrate.map_or_else(|| "0".to_string(), |b| format!("{b}k"));
             a.extend(["-c:v", "libvpx-vp9", "-b:v", &limit, "-crf", &crf, "-row-mt", "1"].map(String::from));
+            if alpha {
+                a.extend(["-auto-alt-ref", "0"].map(String::from));
+            }
         }
         VideoContainer::Mp4 => {
             a.extend(["-c:v", "libx264", "-crf", &crf, "-preset", "medium"].map(String::from));

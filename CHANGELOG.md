@@ -23,6 +23,11 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **WebM video can be exported with a clear stage** (#753, reported by henok-ts):
+  `file.export_video` takes `background: false` (default `true`), which renders without the
+  stage colour and encodes VP9 `.webm` with an alpha channel (`yuva420p`, `alpha_mode=1`). MP4
+  and MOV refuse it before any work, and Publish Settings > Video has a **Stage colour as
+  background** check box.
 
 ## 0.4.1 (2026-12-30)
 
