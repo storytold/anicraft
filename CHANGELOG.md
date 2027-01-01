@@ -23,6 +23,8 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **Moving the first keyframe leaves a blank one on frame 1** (#1105). Dragging the keyframe on
+  frame 1 to the right left empty cells before it, with no keyframe to draw on.
 
 ## 0.4.1 (2026-12-30)
 

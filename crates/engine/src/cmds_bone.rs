@@ -294,7 +294,7 @@ fn add(s: &mut Session, p: &Value) -> Result<Value> {
             let mut arm = l.armature.as_deref().cloned().unwrap_or_default();
             arm.bones.push(bone);
             l.armature = Some(Arc::new(arm));
-            for k in &mut l.keyframes {
+            for k in l.keyframes.iter_mut().filter(|k| !k.elements.is_empty()) {
                 Arc::make_mut(k).elements.push(moved.clone());
             }
             rebake(l);
@@ -331,7 +331,9 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     let tl = s.timeline();
     let index = tl.layers.iter().position(|l| l.id == lid).ok_or_else(|| EngineError::State("the armature layer went away".into()))?;
     let layer = tl.layer(lid).ok_or_else(|| EngineError::State("the armature layer went away".into()))?;
-    let (start, end) = (layer.keyframes.first().map_or(0, |k| k.start), layer.end_frame());
+    let (start, end) = (layer.first_artwork().map_or(0, |k| k.start), layer.end_frame());
+    // The blank keyframes before the first pose stay, as frames to draw on.
+    let mut keys: Vec<Arc<Keyframe>> = layer.keyframes.iter().filter(|k| k.start < start).map(|k| Arc::new(Keyframe::new(k.start, k.duration))).collect();
     // The freed elements as they look at the playhead (or at the armature's first frame).
     let at = s.frame.clamp(start, end.saturating_sub(1).max(start));
     let now: Vec<Arc<Element>> = evaluate_layer_elements(layer, at).map(|(_, e)| e.to_vec()).unwrap_or_default();
@@ -350,7 +352,8 @@ fn remove(s: &mut Session, p: &Value) -> Result<Value> {
     freed_layer.parent = folder;
     let mut k = Keyframe::new(start, end.saturating_sub(start).max(1));
     k.elements = shown;
-    freed_layer.keyframes = vec![Arc::new(k)];
+    keys.push(Arc::new(k));
+    freed_layer.keyframes = keys;
     let tl = crate::editing::edited_mut(&mut s.doc, s.scene, &s.editing)?;
     let own_layer = dissolve || !freed.is_empty();
     if dissolve {

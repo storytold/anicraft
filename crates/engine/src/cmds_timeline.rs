@@ -734,6 +734,9 @@ fn move_keys(layer: &mut Layer, from: u32, to: u32, by: i64) -> Result<usize> {
     let new_end = end.max((last_end + by) as u32);
     let mut keys: Vec<Arc<Keyframe>> = staying.into_iter().chain(moving).collect();
     keys.sort_by_key(|k| k.start);
+    if first == 0 {
+        keep_frame_one(&mut keys);
+    }
     // Each span runs to the next key; the last runs to the layer's end.
     let starts: Vec<u32> = keys.iter().map(|k| k.start).collect();
     for (i, k) in keys.iter_mut().enumerate() {
@@ -746,6 +749,13 @@ fn move_keys(layer: &mut Layer, from: u32, to: u32, by: i64) -> Result<usize> {
     layer.keyframes = keys;
     layer.normalize();
     Ok(n)
+}
+
+/// A keyframe that left frame 1 leaves a blank one there (#1105).
+fn keep_frame_one(keys: &mut Vec<Arc<Keyframe>>) {
+    if keys.first().is_some_and(|k| k.start > 0) {
+        keys.insert(0, Arc::new(Keyframe::new(0, 1)));
+    }
 }
 
 fn clear_keyframe_at(layer: &mut Layer, frame: u32) -> Result<()> {

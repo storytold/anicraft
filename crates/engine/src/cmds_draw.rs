@@ -1374,7 +1374,7 @@ fn break_apart(s: &mut Session, _: &Value) -> Result<Value> {
             continue;
         };
         for layer in sym.timeline.layers.iter().rev() {
-            for child in layer.keyframes.first().map(|k| k.elements.as_slice()).unwrap_or(&[]) {
+            for child in layer.first_artwork().map(|k| k.elements.as_slice()).unwrap_or(&[]) {
                 let mut c = (**child).clone();
                 c.id = ElementId(s.doc.alloc_id());
                 c.transform = e.transform.mul(&child.transform);

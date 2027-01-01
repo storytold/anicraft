@@ -1258,6 +1258,23 @@ fn layers_long_outlines_and_long_libraries_count_as_work() {
     assert!(!dl.left_out && dl.items.len() == 1 << 10);
 }
 
+/// #1105: a bounds query pays for the blank keyframes it looks through to find a symbol's artwork.
+#[test]
+fn blank_keyframes_before_the_artwork_count_as_work_of_a_bounds_query() {
+    // Two instances of one square, whose first keyframe comes after `blank` blank ones.
+    let bounds = |blank: usize| {
+        let mut d = doubling_doc(2);
+        let square = Arc::make_mut(&mut Arc::make_mut(&mut d.library[1]).timeline.layers[0]);
+        let empty = Arc::new(Keyframe { elements: vec![], ..(*square.keyframes[0]).clone() });
+        square.keyframes.splice(0..0, vec![empty; blank]);
+        d.timeline(0).layers[0].keyframes[0].elements[0].bounds(&d)
+    };
+    let both = bounds(0);
+    assert_eq!(bounds(10), both, "blank keyframes don't change the bounds");
+    let cut = bounds(crate::MAX_EVAL_ELEMENTS as usize / 2 + 1);
+    assert!(!cut.is_empty() && cut.width() < both.width(), "the second search stops: {cut:?} of {both:?}");
+}
+
 #[test]
 fn shapes_of_one_merged_drawing_join_the_one_before() {
     // Raw shapes of one keyframe join each other (ADR 0138); a drawing object between them,

@@ -296,7 +296,8 @@ Removing or clearing frames that hold artwork asks first.
 * **Move keyframes**: click a keyframe to select it (or select a range), then drag it left or
   right in time, or up and down onto other layers, as in Animate. Over selected keyframes the
   pointer is a hand, to show they can be dragged; an outline shows where they will land. Keys
-  they land on are replaced, and the source keeps empty frames. **Alt**-drag copies a tween
+  they land on are replaced, and the source keeps empty frames (frame 1 always
+  keeps a keyframe, a blank one here). **Alt**-drag copies a tween
   span. A drag that starts on a frame that isn't selected selects a range instead.
 * **Change a span's length**: drag the end of a span. The pointer turns into a resize cursor,
   and a label shows the length in frames and seconds. Later frames move with it.

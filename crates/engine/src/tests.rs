@@ -1797,6 +1797,35 @@ fn moving_keyframes_by_drag() {
     assert_eq!(run(&mut s, "timeline.move_keyframes", json!({"from": 1, "to": 3, "by": 2}))["moved"], 0);
 }
 
+/// #1105: a layer always starts on frame 1, so a keyframe dragged off it leaves a blank one.
+#[test]
+fn a_keyframe_moved_off_frame_one_leaves_a_blank_one() {
+    // (from, to, by) on keys at 0, 5 and 10 of 20 frames, and the spans that result.
+    let cases = [
+        ((0, 0, 2), vec![(0, 2), (2, 3), (5, 5), (10, 10)]),
+        ((0, 0, 5), vec![(0, 5), (5, 5), (10, 10)]),
+        ((0, 0, 7), vec![(0, 5), (5, 2), (7, 3), (10, 10)]),
+        ((0, 5, 1), vec![(0, 1), (1, 5), (6, 4), (10, 10)]),
+        ((0, 10, 30), vec![(0, 30), (30, 5), (35, 5), (40, 10)]),
+        ((5, 5, 2), vec![(0, 7), (7, 3), (10, 10)]),
+    ];
+    for ((from, to, by), spans) in cases {
+        let mut s = Session::default();
+        let a = s.layer;
+        run(&mut s, "timeline.insert_frame", json!({"frame": 0, "count": 19}));
+        run(&mut s, "draw.rect", json!({"x": 10, "y": 10, "w": 20, "h": 20}));
+        run(&mut s, "timeline.insert_keyframe", json!({"frame": 5}));
+        run(&mut s, "timeline.insert_keyframe", json!({"frame": 10}));
+        let before = starts(&s, a);
+        run(&mut s, "timeline.move_keyframes", json!({"from": from, "to": to, "by": by}));
+        assert_eq!(starts(&s, a), spans, "{from}..={to} by {by}");
+        s.set_frame(0);
+        assert_eq!(s.visible_elements().is_empty(), from == 0, "the artwork leaves with its keyframe: {from}..={to} by {by}");
+        run(&mut s, "edit.undo", json!({}));
+        assert_eq!(starts(&s, a), before, "undo: {from}..={to} by {by}");
+    }
+}
+
 #[test]
 fn range_deletions_ask_when_artwork_would_go() {
     let mut s = Session::default();
@@ -4051,4 +4080,26 @@ fn guided_shape_tweens_keep_each_raw_outline_on_its_fill() {
         assert!(stray < 0.5, "frame {frame}: a stroke is {stray} off the fills' outlines");
         assert!((length(&stroke) - drawn).abs() < 1.0, "frame {frame}: every run is still drawn: {} of {drawn}", length(&stroke));
     }
+}
+
+/// #1105: a symbol whose first keyframe was moved off frame 1 keeps its bounds, and breaks apart
+/// into its artwork.
+#[test]
+fn a_symbol_that_starts_blank_keeps_its_bounds_and_breaks_apart() {
+    let mut s = Session::default();
+    run(&mut s, "timeline.insert_frame", json!({"frame": 0, "count": 9}));
+    run(&mut s, "draw.rect", json!({"x": 100, "y": 100, "w": 40, "h": 30, "stroke": null}));
+    let instance = run(&mut s, "modify.convert_to_symbol", json!({}));
+    let bounds = |s: &Session| s.visible_elements()[0].bounds(&s.doc);
+    let before = bounds(&s);
+    run(&mut s, "symbol.edit", json!({"symbol": instance["symbol"]}));
+    run(&mut s, "timeline.move_keyframes", json!({"from": 0, "to": 0, "by": 4}));
+    run(&mut s, "symbol.exit", json!({}));
+    assert_eq!(bounds(&s), before);
+
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "modify.break_apart", json!({}));
+    let shapes = s.visible_elements();
+    assert!(matches!(&shapes[0].kind, ElementKind::Shape(_)), "the instance became its rectangle");
+    assert_eq!(shapes[0].bounds(&s.doc), before);
 }
