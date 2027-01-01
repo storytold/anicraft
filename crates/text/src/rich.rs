@@ -12,7 +12,7 @@
 //! One run in one paragraph lays out exactly as [`crate::Fonts::layout`] always has: the same
 //! outline, box, lines and carets.
 
-use crate::fallback::{Coverage, MAX_FALLBACK_FACES, MAX_WIDE_SEARCHES, needs_glyph, pick_face};
+use crate::fallback::{Coverage, EXACT_STYLE, MAX_FALLBACK_FACES, MAX_STYLE_SEARCHES, MAX_WIDE_SEARCHES, needs_glyph, pick_face};
 use crate::lines::{Cluster, Scripts, break_lines, place, stops};
 use crate::{Align, CaretBox, CaretLine, Fonts, Layout, MAX_CHARS, Pen, PlacedGlyph, TextError};
 use anicraft_geom::{Path, PathCmd, Vec2};
@@ -467,8 +467,15 @@ impl Fonts {
         let mut holes: Vec<Hole> = Vec::new();
         if shaped.iter().flatten().any(|g| g.notdef) {
             let mut cover = Coverage::new(self);
-            let mut lists: HashMap<(bool, bool), Vec<fontdb::ID>> = HashMap::new();
+            // Per `(bold, italic)`: candidate faces and how many at the front came from
+            // `fallback_list` (wide-search additions follow them, highest `style_rank` first).
+            let mut lists: HashMap<(bool, bool), (Vec<fontdb::ID>, usize)> = HashMap::new();
+            // Completed wide-search probes within this layout, keyed by `(char, bold, italic)`,
+            // so repeating an already-resolved character doesn't spend more of `MAX_WIDE_SEARCHES`
+            // or `MAX_STYLE_SEARCHES`.
+            let mut probed: HashMap<(char, bool, bool), Option<fontdb::ID>> = HashMap::new();
             let mut searches = 0usize;
+            let mut style_searches = 0usize;
             for (si, seg) in segs.iter().enumerate() {
                 let Some(list) = shaped.get(si).filter(|l| l.iter().any(|g| g.notdef)) else { continue };
                 let Some((_, _, st)) = runs.get(seg.run) else { continue };
@@ -480,17 +487,61 @@ impl Fonts {
                     let had = drawn.iter().filter(|c| cover.has(own, **c)).count();
                     let mut chosen: Option<usize> = None;
                     if had < drawn.len() {
-                        let candidates = lists.entry((st.bold, st.italic)).or_insert_with(|| self.fallback_list(st.bold, st.italic).iter().copied().filter(|id| *id != own).collect());
+                        let (candidates, listed) = lists.entry((st.bold, st.italic)).or_insert_with(|| {
+                            let list: Vec<fontdb::ID> = self.fallback_list(st.bold, st.italic).iter().copied().filter(|id| *id != own).collect();
+                            let n = list.len();
+                            (list, n)
+                        });
                         let mut pick = pick_face(&drawn, had, candidates.len(), &mut |f, c| candidates.get(f).is_some_and(|id| cover.has(*id, c)));
                         let lacks = |id: Option<fontdb::ID>, cover: &mut Coverage| drawn.iter().copied().find(|c| !cover.has(id.unwrap_or(own), *c));
-                        // No listed face has all of it: any installed face with the letter.
-                        if let Some(c) = lacks(pick.and_then(|f| candidates.get(f).copied()), &mut cover)
-                            && searches < MAX_WIDE_SEARCHES
-                        {
-                            searches += 1;
-                            if let Some(id) = self.any_face_with(c).filter(|id| *id != own && !candidates.contains(id)) {
-                                candidates.push(id);
-                                pick = pick_face(&drawn, had, candidates.len(), &mut |f, c| candidates.get(f).is_some_and(|id| cover.has(*id, c)));
+                        // No candidate has all of it, or only a wide-search face whose style
+                        // doesn't match the run's: search installed faces for a better match.
+                        let picked_id = pick.and_then(|f| candidates.get(f).copied());
+                        let mismatched_wide = pick.is_some_and(|f| f >= *listed) && picked_id.is_some_and(|id| self.style_rank(id, st.bold, st.italic) < EXACT_STYLE);
+                        let probe = lacks(picked_id, &mut cover).map(|c| (c, false)).or_else(|| mismatched_wide.then(|| lacks(None, &mut cover)).flatten().map(|c| (c, true)));
+                        if let Some((c, style_only)) = probe {
+                            let (budget, limit) = if style_only { (&mut style_searches, MAX_STYLE_SEARCHES) } else { (&mut searches, MAX_WIDE_SEARCHES) };
+                            let styled = if let Some(&found) = probed.get(&(c, st.bold, st.italic)) {
+                                Some(found)
+                            } else if *budget < limit {
+                                *budget += 1;
+                                let found = self.any_face_with(c, st.bold, st.italic);
+                                probed.insert((c, st.bold, st.italic), found);
+                                Some(found)
+                            } else {
+                                None
+                            };
+                            if let Some(found) = styled {
+                                let insert = |candidates: &mut Vec<fontdb::ID>, id: fontdb::ID| -> bool {
+                                    if id == own || candidates.contains(&id) || (fallback_ids.len() >= MAX_FALLBACK_FACES && !fallback_ids.contains(&id)) {
+                                        return false;
+                                    }
+                                    let rank = self.style_rank(id, st.bold, st.italic);
+                                    let at = candidates
+                                        .get(*listed..)
+                                        .and_then(|tail| tail.iter().position(|known| self.style_rank(*known, st.bold, st.italic) < rank))
+                                        .map_or(candidates.len(), |i| *listed + i);
+                                    candidates.insert(at, id);
+                                    true
+                                };
+                                if let Some(id) = found
+                                    && insert(candidates, id)
+                                {
+                                    pick = pick_face(&drawn, had, candidates.len(), &mut |f, c| candidates.get(f).is_some_and(|id| cover.has(*id, c)));
+                                }
+                                // When the styled face doesn't cover the whole cluster (e.g. a
+                                // base letter plus combining mark), also consider a Regular face
+                                // that covers all of it.
+                                let picked_id = pick.and_then(|f| candidates.get(f).copied());
+                                if (st.bold || st.italic) && found.is_some() && lacks(picked_id, &mut cover).is_some() {
+                                    let reg = *probed.entry((c, false, false)).or_insert_with(|| self.any_face_with(c, false, false));
+                                    if let Some(id) = reg
+                                        && drawn.iter().all(|ch| cover.has(id, *ch))
+                                        && insert(candidates, id)
+                                    {
+                                        pick = pick_face(&drawn, had, candidates.len(), &mut |f, c| candidates.get(f).is_some_and(|id| cover.has(*id, c)));
+                                    }
+                                }
                             }
                         }
                         chosen = pick.and_then(|f| candidates.get(f).copied()).and_then(|id| match fallback_ids.iter().position(|known| *known == id) {
@@ -541,7 +592,13 @@ impl Fonts {
                 slot.splice(range, list);
             }
         }
-        let fallbacks: Vec<String> = fallback_ids.iter().map(|id| self.family_of(*id)).collect();
+        let mut fallbacks: Vec<String> = Vec::new();
+        for id in &fallback_ids {
+            let name = self.family_of(*id);
+            if !fallbacks.contains(&name) {
+                fallbacks.push(name);
+            }
+        }
 
         // Paragraph styles, sanitized; missing ones take the last one's.
         let para_style = |pi: usize| -> ParaStyle { rich.paragraphs.get(pi).or(rich.paragraphs.last()).map(sanitize_para).unwrap_or_default() };

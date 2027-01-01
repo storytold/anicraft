@@ -23,6 +23,10 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **Fallback text keeps bold and italic** (#754, reported by henok-ts): when a character missing
+  from the chosen font is found by searching installed fonts, AniCraft now picks that family's
+  matching bold or italic face instead of always using its regular face (falling back to regular
+  only when the family has no matching face).
 
 ## 0.4.1 (2026-12-30)
 
