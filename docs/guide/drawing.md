@@ -628,7 +628,8 @@ shortcut editor. A merged drawing (a fill and the lines on its edges) counts as 
 | Break Apart | **Modify** | **Ctrl+B** |
 
 **Break Apart** turns text into shapes, a symbol instance into the artwork inside it, and a
-drawing object into merged drawing.
+drawing object into merged drawing. Merged drawing that comes out of a symbol or a group merges
+at once with the merged drawing it touches, and lies under the objects and text on its layer.
 
 **Modify › Timeline › Distribute to Layers** (**Ctrl+Shift+D**) puts each selected object
 (a symbol instance, group, drawing object, text or bitmap) on a new layer of its own, just

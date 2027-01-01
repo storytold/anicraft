@@ -23,6 +23,8 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **Raw shapes that come out of a symbol with Break Apart merge at once** (#1129) with the raw
+  shapes they touch, as those of a group already did. Before, they merged only after being moved.
 
 ## 0.4.1 (2026-12-30)
 

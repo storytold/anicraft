@@ -2,8 +2,8 @@
 //! on two layers; the marquee across layers with raw parts; locked and hidden layers.
 
 use crate::Session;
-use anicraft_doc::{Element, ElementId, ElementKind, LayerId};
-use anicraft_geom::Rect;
+use anicraft_doc::{Element, ElementId, ElementKind, Layer, LayerId, LayerKind};
+use anicraft_geom::{Rect, Vec2};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -461,6 +461,85 @@ fn break_apart_turns_a_drawing_object_into_raw_shapes() {
     // Nothing to break apart: an error, not a no-op step.
     run(&mut s, "edit.deselect", json!({}));
     assert!(s.execute("modify.break_apart", &json!({})).is_err());
+}
+
+/// #1129: raw shapes coming out of a symbol merge at once with the drawing they stand in, as those
+/// of a group do.
+#[test]
+fn raw_shapes_out_of_symbols_merge_with_what_they_touch() {
+    let square = |s: &mut Session, at: i32, fill: &str| run(s, "draw.rect", json!({"x": at, "y": at, "w": 100, "h": 100, "fill": fill, "stroke": null}));
+    let symbol = |s: &mut Session, at: i32, fill: &str| {
+        square(s, at, fill);
+        run(s, "modify.convert_to_symbol", json!({}))["instance"].clone()
+    };
+    // The green square is a symbol too, or already lies on the stage as a raw shape.
+    for under_is_symbol in [true, false] {
+        let mut s = Session::default();
+        s.style.object_drawing = false;
+        let mut broken = vec![symbol(&mut s, 50, "#ff0000")];
+        if under_is_symbol {
+            broken.insert(0, symbol(&mut s, 0, "#00ff00"));
+            run(&mut s, "arrange.send_to_back", json!({}));
+        } else {
+            square(&mut s, 0, "#00ff00");
+        }
+        run(&mut s, "element.select", json!({"ids": broken}));
+        let (before, steps) = (s.doc.clone(), s.history_len());
+        run(&mut s, "modify.break_apart", json!({}));
+        assert_eq!(s.history_len(), steps + 1);
+        // Moving the red square away leaves the hole it cut in the green one.
+        run(&mut s, "edit.deselect", json!({}));
+        run(&mut s, "element.pick", json!({"x": 75, "y": 75}));
+        run(&mut s, "element.translate", json!({"dx": 300, "dy": 0}));
+        assert!(s.hit_test(Vec2::new(25.0, 25.0), 0.0).is_some(), "the rest of the green square, symbol: {under_is_symbol}");
+        assert!(s.hit_test(Vec2::new(75.0, 75.0), 0.0).is_none(), "nothing under the red one, symbol: {under_is_symbol}");
+        s.undo().unwrap();
+        s.undo().unwrap();
+        assert!(s.doc == before, "one undo brings the instances back");
+    }
+}
+
+#[test]
+fn only_the_drawn_raw_shapes_of_a_symbol_merge_and_text_stays_over_them() {
+    let hide: [fn(&mut Vec<Arc<Layer>>); 3] = [
+        |layers| Arc::make_mut(&mut layers[0]).kind = LayerKind::Guide,
+        |layers| Arc::make_mut(&mut layers[0]).visible = false,
+        |layers| {
+            let mut folder = Layer::new(LayerId(9_999), "Hidden folder");
+            (folder.kind, folder.visible) = (LayerKind::Folder, false);
+            Arc::make_mut(&mut layers[0]).parent = Some(folder.id);
+            layers.insert(0, Arc::new(folder));
+        },
+    ];
+    for (case, hide) in hide.into_iter().enumerate() {
+        let mut s = Session::default();
+        s.style.object_drawing = false;
+        let square = |s: &mut Session, object: bool| run(s, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 100, "fill": "#00ff00", "stroke": null, "object": object}));
+        square(&mut s, false);
+        square(&mut s, true);
+        run(&mut s, "modify.convert_to_symbol", json!({}));
+        square(&mut s, true);
+        run(&mut s, "modify.group", json!({}));
+        run(&mut s, "text.create", json!({"x": 10, "y": 10, "text": "Play"}));
+        // A raw shape over them, on a layer the symbol doesn't show.
+        run(&mut s, "layer.new", json!({"name": "Not shown"}));
+        run(&mut s, "draw.rect", json!({"x": 20, "y": 20, "w": 30, "h": 30, "fill": "#ff0000", "stroke": null}));
+        run(&mut s, "edit.select_all", json!({}));
+        run(&mut s, "modify.convert_to_symbol", json!({}));
+        let symbol = Arc::make_mut(s.doc.library.last_mut().unwrap());
+        hide(&mut symbol.timeline.layers);
+        run(&mut s, "modify.break_apart", json!({}));
+        let kinds: Vec<&str> = s.visible_elements().iter().map(|e| match &e.kind {
+            ElementKind::Shape(sh) if sh.merge => "raw",
+            ElementKind::Shape(_) => "object",
+            ElementKind::Symbol { .. } => "symbol",
+            ElementKind::Group { .. } => "group",
+            ElementKind::Text(_) => "text",
+            _ => "other",
+        }).collect();
+        assert_eq!(kinds, ["raw", "symbol", "group", "text", "object"], "case {case}");
+        assert_eq!(s.selection.len(), 5, "all that came out is selected, case {case}");
+    }
 }
 
 // ----- the marquee across layers with raw parts (ADR 0041) ------------------------------------

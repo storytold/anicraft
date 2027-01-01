@@ -348,11 +348,11 @@ fn remerge_doc(doc: &mut Document, parts: &[Part], cutter: Option<&Path>, run_of
 }
 
 /// Floating and newly merged raw paint belongs on top of the raw drawing,
-/// below drawing objects, groups and instances (ADR 0031).
+/// below drawing objects, groups, instances and text (ADR 0031).
 fn raw_top(elements: &[Arc<Element>]) -> usize {
     elements.iter().position(|e| match &e.kind {
         ElementKind::Shape(sh) => !sh.merge,
-        ElementKind::Group { .. } | ElementKind::Symbol { .. } => true,
+        ElementKind::Group { .. } | ElementKind::Symbol { .. } | ElementKind::Text(_) => true,
         _ => false,
     }).unwrap_or(elements.len())
 }

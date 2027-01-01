@@ -63,6 +63,7 @@ nothing was copied.
      transform and the colour effects nested; they keep their ids unless a copy of the group was
      ungrouped beside them. Raw shapes among them merge with the drawing they now stand in, as a
      dropped selection does (in Animate, ungrouped shapes cut and join what is under them).
+     Raw shapes that Break Apart takes out of a symbol instance do the same (issue #1129).
    * `symbol.edit {id}` and a **double-click** open a group in place; the edit bar says
      `Scene 1 › Group`; `symbol.exit` and a double-click on empty stage close it. Undo opens it
      again where the change was made; a level whose group went away (an undo, an ungroup) closes.
