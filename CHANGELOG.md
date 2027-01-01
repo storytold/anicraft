@@ -23,6 +23,10 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **Animated GIFs can export with a clear stage** (#536): turn off **Stage colour as background**
+  for the Animated GIF in Publish Settings, or pass `background: false` to `file.export_gif`.
+  Each frame clears the one before it, and soft edges are cut at half their strength, since a
+  GIF pixel is either clear or opaque. By default the stage colour stays behind the artwork.
 
 ## 0.4.1 (2026-12-30)
 

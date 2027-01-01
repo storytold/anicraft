@@ -58,8 +58,10 @@ already there. An export never replaces the document it was made from, even when
 ### Animated images
 
 * **Animated GIF** has exact frame timing and loops by default. Like every GIF, it has only 256
-  colours and hard edges on transparency. GIF timing is in whole hundredths of a second, and no
-  frame can be shown for less than two. Up to 50 fps every frame is kept. Above 50 fps the GIF
+  colours. It shows the stage colour behind the artwork; turn off **Stage colour as background**
+  in Publish Settings (or pass `background: false`) for a clear stage. A GIF pixel is either
+  clear or opaque, so soft edges are cut at half their strength.
+  GIF timing is in whole hundredths of a second, and no frame can be shown for less than two. Up to 50 fps every frame is kept. Above 50 fps the GIF
   keeps fewer frames: each one it keeps is shown for at least two hundredths of a second and is
   the frame on screen when its time starts, so a 60 fps movie becomes a GIF of every other frame
   with the same running time (within a hundredth of a second).
@@ -323,7 +325,7 @@ work. Your choices are saved in the document, and every change can be undone.
 | Format | Options |
 |---|---|
 | HTML canvas | Page title, Include sounds, Scale to the browser window |
-| Animated GIF | Frames, Scale, Loop |
+| Animated GIF | Frames, Scale, Loop, Stage colour as background |
 | Animated PNG, Animated WebP | Frames, Scale, Playback (Loop forever or a number of plays), Stage colour as background |
 | Video | Frames, Scale, Include sound |
 | Lottie | Frames, Stage colour as background |
