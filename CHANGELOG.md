@@ -23,6 +23,9 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **Sound playback and scrubbing stay inside the symbol being edited** (#762, reported by T3rragon):
+  playing or scrubbing inside a symbol now plays only that symbol's own timeline (and symbols
+  nested inside it) at its own frame, instead of playing the scene's sounds underneath.
 
 ## 0.4.1 (2026-12-30)
 
