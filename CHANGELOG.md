@@ -23,6 +23,13 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **Snapping reaches other layers, and you choose which** (#947, reported by Untoldent). With
+  **Snap to Objects** on, dragged selections and points now snap to artwork on every visible
+  layer, motion guide paths and other guide layers included, not only to their own layer.
+  **View › Snapping** picks **This layer**, **All visible layers** (the default) or **Visible
+  unlocked layers**; drawing and Free Transform follow the same choice, which is kept between sessions
+  (`view.snap_scope`). As before, dragged selections and points snap to shapes, not to symbols,
+  groups or text.
 
 ## 0.4.1 (2026-12-30)
 

@@ -4,7 +4,7 @@
 //! document's, so changing them is an undoable edit saved with the file.
 
 use crate::params::*;
-use crate::snap::{Accuracy, ViewAids};
+use crate::snap::{Accuracy, SnapScope, ViewAids};
 use crate::{CommandSpec, EngineError, Result, Session};
 use anicraft_doc::aids::{GRID_MAX, GRID_MIN};
 use anicraft_doc::{Guide, GuideAxis, MAX_GUIDES};
@@ -44,6 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
         c("view.guide_delete", "Delete Guide", "", None, "{index} removes this scene's guide `index`; refused while guides are locked", true, guide_delete),
         c("view.guides_clear", "Clear Guides", "View/Guides", None, "{} removes every guide from this scene (undoable)", true, guides_clear),
         c("view.snap_pixels", "Snap to Pixels", "View/Snapping", None, "{on?: bool} (default: toggle) points being drawn, dragged or moved go to whole stage pixels where nothing else snaps them", false, |s, p| toggle(s, p, |a| &mut a.snap_pixels)),
+        c("view.snap_scope", "Snapping Scope", "", None, "{scope: \"layer\"|\"visible\"|\"unlocked\"} which layers' artwork Snap to Objects looks at: the layers of what moves (while drawing, the active one), all visible layers (as AniCraft starts) or visible unlocked layers; kept with the preferences; returns everything as view.aids does", false, snap_scope),
         c(
             "view.select_touching",
             "Marquee Takes Touched Objects",
@@ -53,13 +54,19 @@ pub fn specs() -> Vec<CommandSpec> {
             false,
             |s, p| toggle(s, p, |a| &mut a.select_touching),
         ),
-        c("view.aids", "Rulers, Grid and Guides", "", None, "{} whether the rulers, grid and guides show and snap, whether selection edges are hidden, whether the marquee takes objects it only touches (select_touching), the grid's and guides' settings, and this scene's guides [{axis, at}, ..]", false, |s, _| Ok(aids_json(s))),
+        c("view.aids", "Rulers, Grid and Guides", "", None, "{} whether the rulers, grid and guides show and snap, whether selection edges are hidden, which layers snapping looks at (snap_scope), whether the marquee takes objects it only touches (select_touching), the grid's and guides' settings, and this scene's guides [{axis, at}, ..]", false, |s, _| Ok(aids_json(s))),
     ]
 }
 
 fn toggle(s: &mut Session, p: &Value, field: fn(&mut ViewAids) -> &mut bool) -> Result<Value> {
     let f = field(&mut s.aids);
     *f = opt_bool(p, "on")?.unwrap_or(!*f);
+    Ok(aids_json(s))
+}
+
+fn snap_scope(s: &mut Session, p: &Value) -> Result<Value> {
+    let k = str_req(p, "scope")?;
+    s.aids.snap_scope = SnapScope::parse(k).ok_or_else(|| EngineError::Param(format!("unknown scope '{k}' (layer, visible or unlocked)")))?;
     Ok(aids_json(s))
 }
 
@@ -74,6 +81,7 @@ pub(crate) fn aids_json(s: &Session) -> Value {
         "guides": {"show": a.show_guides, "lock": a.lock_guides, "snap": a.snap_guides, "accuracy": a.guide_accuracy.key(), "color": color_hex(s.doc.aids.guide_color), "list": guides_json(s)},
         "snap_pixels": a.snap_pixels,
         "snap_objects": s.style.snap_objects,
+        "snap_scope": a.snap_scope.key(),
         "select_touching": a.select_touching,
     })
 }

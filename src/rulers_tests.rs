@@ -192,3 +192,33 @@ fn the_screenshot_states_draw() {
         assert_eq!(app.aids_dialogs.grid.is_some(), which == "editgrid");
     }
 }
+
+/// #947: View › Snapping offers the three snapping scopes as radio items, the current one on,
+/// and they are operated through the accessibility tree as a screen reader does.
+#[test]
+fn the_snapping_scope_is_chosen_in_the_snapping_menu() {
+    use egui::accesskit::{Action, ActionRequest, Node, NodeId, Role, Toggled, TreeId};
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+    let run = |app: &mut App, events: Vec<egui::Event>| -> Vec<(NodeId, Node)> {
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0))), events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| crate::menus::snap_scope_items(app, ui));
+        out.textures_delta.clear();
+        let nodes = out.platform_output.accesskit_update.expect("the accessibility tree").nodes;
+        nodes.into_iter().filter(|(_, n)| n.role() == Role::MenuItemRadio).collect()
+    };
+    let on = |items: &[(NodeId, Node)]| -> Vec<String> { items.iter().filter(|(_, n)| n.toggled() == Some(Toggled::True)).filter_map(|(_, n)| n.label().map(str::to_owned)).collect() };
+
+    run(&mut app, Vec::new());
+    let items = run(&mut app, Vec::new());
+    let names: Vec<_> = items.iter().filter_map(|(_, n)| n.label()).collect();
+    assert_eq!(names, ["This layer", "All visible layers", "Visible unlocked layers"]);
+    assert_eq!(on(&items), ["All visible layers"], "the default");
+    for (name, key) in [("This layer", "layer"), ("Visible unlocked layers", "unlocked"), ("All visible layers", "visible")] {
+        let id = items.iter().find(|(_, n)| n.label() == Some(name)).expect("listed").0;
+        run(&mut app, vec![egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Click, target_tree: TreeId::ROOT, target_node: id, data: None })]);
+        assert_eq!(app.s.aids.snap_scope.key(), key);
+        assert_eq!(on(&run(&mut app, Vec::new())), [name]);
+    }
+}

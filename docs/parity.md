@@ -135,7 +135,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Rotation (turn the stage view) | **missing** | P-029. |
 | Time Scrub | **missing** | Drag on the stage to move the playhead (P-029). |
 | 3D Rotation and 3D Translation | **missing** | P-044 ([#516](https://github.com/storytold/anicraft/issues/516), [#53](https://github.com/storytold/anicraft/issues/53)). |
-| Object Drawing toggle and Snap to Objects magnet | **done** | |
+| Object Drawing toggle and Snap to Objects magnet | **done** | Snapping scope: this layer, all visible layers (default) or visible unlocked layers (#947). |
 | Deco and Spray Brush | **won't do** | Its maker removed them from the reference app. A spray brush is proposed in outside PR [#445](https://github.com/storytold/anicraft/issues/445) (P-047). |
 | Tool options in Properties while a tool is active | **done** | |
 

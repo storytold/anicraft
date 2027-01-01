@@ -164,6 +164,13 @@ pub struct Group {
     pub clip: Option<u32>,
 }
 
+impl DisplayItem {
+    /// Whether its fill covers stage point `p`.
+    fn shows_at(&self, p: anicraft_geom::Vec2) -> bool {
+        self.fill.is_some() && self.path.contains(p, &self.transform, self.fill_rule)
+    }
+}
+
 impl DisplayList {
     /// How clip `c`'s artwork reveals (coverage when unset).
     pub fn clip_mode(&self, c: u32) -> MaskMode {
@@ -200,10 +207,32 @@ impl DisplayList {
     /// Whether stage point `p` lies inside clip `clip` (and every clip enclosing it): the test
     /// that keeps masked-away parts of a shape from being picked.
     pub fn clip_contains(&self, clip: u32, p: anicraft_geom::Vec2) -> bool {
+        self.in_clips(clip, |id| self.items.iter().any(|i| i.masks == Some(id) && i.shows_at(p)))
+    }
+
+    /// The items that make up each clip, by its number: for [`Self::clip_contains_in`].
+    pub fn clip_items(&self) -> Vec<Vec<usize>> {
+        let mut by_clip = vec![Vec::new(); self.clip_parents.len()];
+        for (n, i) in self.items.iter().enumerate() {
+            if let Some(of) = i.masks.and_then(|id| by_clip.get_mut(id as usize)) {
+                of.push(n);
+            }
+        }
+        by_clip
+    }
+
+    /// [`Self::clip_contains`] for many points: `by_clip` is this list's [`Self::clip_items`], so
+    /// the items aren't all looked through for each.
+    pub fn clip_contains_in(&self, by_clip: &[Vec<usize>], clip: u32, p: anicraft_geom::Vec2) -> bool {
+        self.in_clips(clip, |id| by_clip.get(id as usize).is_some_and(|of| of.iter().any(|&n| self.items.get(n).is_some_and(|i| i.shows_at(p)))))
+    }
+
+    /// Whether `inside` holds for `clip` and every clip enclosing it.
+    fn in_clips(&self, clip: u32, inside: impl Fn(u32) -> bool) -> bool {
         let mut c = Some(clip);
         for _ in 0..self.clip_parents.len() {
             let Some(id) = c else { return true };
-            if !self.items.iter().any(|i| i.masks == Some(id) && i.fill.is_some() && i.path.contains(p, &i.transform, i.fill_rule)) {
+            if !inside(id) {
                 return false;
             }
             c = self.clip_parents.get(id as usize).copied().flatten().filter(|&q| q < id);
