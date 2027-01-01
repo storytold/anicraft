@@ -23,6 +23,10 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **View Only the Active Layer stays on the layer you turned it on for** (#685): picking or
+  dragging other layers no longer changes which rows show. Clicking the button with another
+  layer or folder active moves the view there; clicking it with the shown layer active shows
+  every row again.
 
 ## 0.4.1 (2026-12-30)
 
