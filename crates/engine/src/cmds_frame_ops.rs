@@ -325,6 +325,8 @@ fn convert_to_frame_by_frame(s: &mut Session, p: &Value) -> Result<Value> {
                 n.hints.clear();
                 n.elements = anicraft_doc::evaluate_guided(layer, f, walk.as_ref()).map(|(_, e)| e.into_owned()).unwrap_or_default();
                 n.pose = anicraft_doc::armature::pose_at(layer, f).unwrap_or_default();
+                // And the keyframe's effects as the frame shows them (ADR 0141).
+                n.effects = layer.effects_at(f).map(std::borrow::Cow::into_owned).unwrap_or_default();
                 keys.push(Arc::new(n));
             }
             spans += 1;

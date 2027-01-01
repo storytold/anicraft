@@ -23,6 +23,9 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **Convert to Frame-by-Frame Animation keeps the keyframe effects.** The colour effect, blend
+  mode and filters set on a tween keyframe stayed on the first frame only; each new keyframe
+  now has the effects its frame showed.
 
 ## 0.4.1 (2026-12-30)
 
