@@ -1414,3 +1414,251 @@ fn a_fade_run_does_not_continue_across_a_group() {
     assert!(groups[0] != groups[2] && groups[2] != groups[4] && groups[0] != groups[4], "{groups:?}");
     assert_eq!(list.groups.len(), 3, "{:?}", list.groups);
 }
+
+fn raw_line_el(id: u64, a: Vec2, b: Vec2, color: Rgba, width: f32) -> Element {
+    let mut st = Stroke::new(color, width);
+    st.style.cap = crate::Cap::Butt;
+    st.style.join = crate::Join::Miter;
+    Element {
+        id: ElementId(id),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::default(),
+        kind: ElementKind::Shape(Shape {
+            path: Arc::new(Path::line(a, b)),
+            fill: None,
+            stroke: Some(st),
+            fill_rule: FillRule::NonZero,
+            merge: true,
+            warp: None,
+            primitive: None,
+        }),
+    }
+}
+
+#[test]
+fn raw_stroke_join_chains_ten_thousand_edges_in_linear_work() {
+    use anicraft_geom::PathCmd;
+    // A merged drawing of 10,000 separate raw line runs forming one open zigzag polyline.
+    let n = 10_000usize;
+    let mut d = Document::default();
+    let els: Vec<Arc<Element>> = (0..n)
+        .map(|i| {
+            let a = Vec2::new((i / 2) as f32 * 10.0, (i.div_ceil(2) % 2) as f32 * 10.0);
+            let b = Vec2::new(i.div_ceil(2) as f32 * 10.0, ((i / 2 + 1) % 2) as f32 * 10.0);
+            Arc::new(raw_line_el(100 + i as u64, a, b, Rgba::BLACK, 4.0))
+        })
+        .collect();
+    layer0(&mut d).keyframe_mut(0).unwrap().elements = els;
+
+    let dl = evaluate(&d, 0);
+    assert_eq!(dl.items.len(), n, "items list keeps every raw run unchanged");
+    assert_eq!(dl.stroke_joins.len(), 1, "all {n} edges join into one outline");
+    let join = &dl.stroke_joins[0];
+    assert_eq!(join.replaces.len(), n);
+    let moves = join.path.cmds.iter().filter(|c| matches!(c, PathCmd::MoveTo(_))).count();
+    let segs = join.path.cmds.iter().filter(|c| matches!(c, PathCmd::LineTo(_) | PathCmd::QuadTo(_, _) | PathCmd::CubicTo(_, _, _))).count();
+    assert_eq!(moves, 1, "single continuous subpath");
+    assert_eq!(segs, n, "all {n} segments preserved");
+
+    // Counted chaining work stays at most a small constant times the edge count.
+    let mut fresh = dl.clone();
+    fresh.stroke_joins.clear();
+    let work = crate::record_display_joins_with_cap(&mut fresh, crate::MAX_JOIN_EDGES);
+    assert_eq!(fresh.stroke_joins.len(), 1);
+    assert!(work <= 200 * n, "work {work} must stay linear in {n} edges");
+}
+
+#[test]
+fn raw_stroke_join_stops_past_edge_cap() {
+    let mut d = Document::default();
+    let cap = crate::MAX_JOIN_EDGES;
+    let mut els: Vec<Arc<Element>> = Vec::with_capacity(cap + 2);
+    for i in 0..cap {
+        let x0 = i as f32 * 2.0;
+        let x1 = (i + 1) as f32 * 2.0;
+        els.push(Arc::new(raw_line_el(100 + i as u64, Vec2::new(x0, 0.0), Vec2::new(x1, 0.0), Rgba::BLACK, 4.0)));
+    }
+    // Two red lines forming a corner past the cap: must remain unjoined.
+    let red = Rgba::new(1.0, 0.0, 0.0, 1.0);
+    els.push(Arc::new(raw_line_el(100 + cap as u64, Vec2::new(10.0, 50.0), Vec2::new(60.0, 50.0), red, 4.0)));
+    els.push(Arc::new(raw_line_el(101 + cap as u64, Vec2::new(60.0, 50.0), Vec2::new(60.0, 100.0), red, 4.0)));
+    layer0(&mut d).keyframe_mut(0).unwrap().elements = els;
+
+    let dl = evaluate(&d, 0);
+    let replaced: usize = dl.stroke_joins.iter().map(|j| j.replaces.len()).sum();
+    assert!(replaced <= cap, "joined {replaced} edges past cap {cap}");
+    assert!(!dl.stroke_joins.iter().any(|j| j.replaces.contains(&cap) || j.replaces.contains(&(cap + 1))), "corner past MAX_JOIN_EDGES must stay unjoined");
+}
+
+#[test]
+fn raw_stroke_join_skips_semi_transparent_and_three_way_corners() {
+    // Opaque L-corner joins.
+    let mut opaque = Document::default();
+    push(layer0(&mut opaque), 0, raw_line_el(1, Vec2::new(0.0, 0.0), Vec2::new(50.0, 0.0), Rgba::BLACK, 8.0));
+    push(layer0(&mut opaque), 0, raw_line_el(2, Vec2::new(50.0, 0.0), Vec2::new(50.0, 50.0), Rgba::BLACK, 8.0));
+    let dl_ok = evaluate(&opaque, 0);
+    assert_eq!(dl_ok.stroke_joins.len(), 1);
+    assert_eq!(dl_ok.stroke_joins[0].replaces, vec![0, 1]);
+
+    // Semi-transparent L-corner does NOT join.
+    let half = Rgba::new(0.0, 0.0, 0.0, 0.5);
+    let mut semi = Document::default();
+    push(layer0(&mut semi), 0, raw_line_el(1, Vec2::new(0.0, 0.0), Vec2::new(50.0, 0.0), half, 8.0));
+    push(layer0(&mut semi), 0, raw_line_el(2, Vec2::new(50.0, 0.0), Vec2::new(50.0, 50.0), half, 8.0));
+    assert!(evaluate(&semi, 0).stroke_joins.is_empty(), "semi-transparent corner must not join");
+
+    // 3-way junction does NOT join.
+    let mut three = opaque.clone();
+    push(layer0(&mut three), 0, raw_line_el(3, Vec2::new(50.0, 0.0), Vec2::new(100.0, 0.0), Rgba::BLACK, 8.0));
+    assert!(evaluate(&three, 0).stroke_joins.is_empty(), "3-way junction must not join");
+}
+
+#[test]
+fn raw_stroke_join_keeps_a_groups_lines_apart_from_the_layers() {
+    // A layer's raw line and a group's raw line meet at a corner, side by side in the display
+    // list: two drawings, so they stay apart. The group's own two lines still join.
+    let group = |id: u64, els: Vec<Element>| Element {
+        id: ElementId(id),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::default(),
+        kind: ElementKind::group(LayerId(77), els.into_iter().map(Arc::new).collect()),
+    };
+    let mut d = Document::default();
+    push(layer0(&mut d), 0, raw_line_el(1, Vec2::new(0.0, 0.0), Vec2::new(50.0, 0.0), Rgba::BLACK, 8.0));
+    push(layer0(&mut d), 0, group(2, vec![raw_line_el(3, Vec2::new(50.0, 0.0), Vec2::new(50.0, 50.0), Rgba::BLACK, 8.0)]));
+    let dl = evaluate(&d, 0);
+    assert_eq!(dl.items.len(), 2);
+    assert!(dl.stroke_joins.is_empty(), "a layer's line and a group's line are separate drawings");
+
+    let mut d = Document::default();
+    let corner = vec![raw_line_el(3, Vec2::new(0.0, 0.0), Vec2::new(50.0, 0.0), Rgba::BLACK, 8.0), raw_line_el(4, Vec2::new(50.0, 0.0), Vec2::new(50.0, 50.0), Rgba::BLACK, 8.0)];
+    push(layer0(&mut d), 0, group(2, corner));
+    assert_eq!(evaluate(&d, 0).stroke_joins.len(), 1, "one group's lines join each other");
+}
+
+#[test]
+fn raw_stroke_join_keys_blockers_by_drawing() {
+    // Drawing A: two lines meeting at (50, 0). Another drawing's line starts at that same point
+    // on the same layer, after an object (a non-merged shape ends a drawing): it must not cap A's
+    // corner, and the two drawings never join each other.
+    let mut d = Document::default();
+    push(layer0(&mut d), 0, raw_line_el(1, Vec2::new(0.0, 0.0), Vec2::new(50.0, 0.0), Rgba::BLACK, 8.0));
+    push(layer0(&mut d), 0, raw_line_el(2, Vec2::new(50.0, 0.0), Vec2::new(50.0, 50.0), Rgba::BLACK, 8.0));
+    let mut object = raw_line_el(3, Vec2::new(200.0, 200.0), Vec2::new(300.0, 200.0), Rgba::BLACK, 8.0);
+    if let ElementKind::Shape(s) = &mut object.kind {
+        s.merge = false;
+    }
+    push(layer0(&mut d), 0, object);
+    push(layer0(&mut d), 0, raw_line_el(4, Vec2::new(50.0, 0.0), Vec2::new(100.0, 0.0), Rgba::BLACK, 8.0));
+    let dl = evaluate(&d, 0);
+    assert_eq!(dl.stroke_joins.len(), 1, "drawing A's corner joins past another drawing's endpoint");
+    assert_eq!(dl.stroke_joins[0].replaces, vec![0, 1], "only A's two lines join");
+}
+
+#[test]
+fn raw_stroke_join_leaves_a_corner_unjoined_when_its_blockers_are_too_big_to_index() {
+    // Two lines meeting at a corner, and a raw stroke of another colour in the same drawing made
+    // of many short dashes far away: with a small edge cap the dashes cost more grid steps than
+    // the frame allows, so nothing is joined (rather than planning with a partial grid).
+    let dashes = |n: usize| {
+        let svg: String = (0..n).map(|i| format!("M{} 200 L{} 200 ", i * 4, i * 4 + 2)).collect();
+        let mut el = raw_line_el(9, Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Rgba::new(1.0, 0.0, 0.0, 1.0), 2.0);
+        if let ElementKind::Shape(s) = &mut el.kind {
+            s.path = Arc::new(Path::from_svg(&svg).unwrap());
+        }
+        el
+    };
+    let corner = |blocker: Element| {
+        let mut d = Document::default();
+        push(layer0(&mut d), 0, raw_line_el(1, Vec2::new(0.0, 0.0), Vec2::new(50.0, 0.0), Rgba::BLACK, 8.0));
+        push(layer0(&mut d), 0, raw_line_el(2, Vec2::new(50.0, 0.0), Vec2::new(50.0, 50.0), Rgba::BLACK, 8.0));
+        push(layer0(&mut d), 0, blocker);
+        let mut dl = evaluate(&d, 0);
+        dl.stroke_joins.clear();
+        crate::record_display_joins_with_cap(&mut dl, 10);
+        dl.stroke_joins.len()
+    };
+    assert_eq!(corner(dashes(2)), 1, "a small blocker leaves the corner joined");
+    assert_eq!(corner(dashes(1_000)), 0, "a blocker past the grid budget leaves the corner unjoined");
+}
+
+#[test]
+fn raw_stroke_join_decides_in_layer_space_under_camera_and_symbol_scale() {
+    let with_camera = |gap: f32, zoom: f32| {
+        let mut d = Document::default();
+        let mut cam = crate::Camera::rest(&d.stage);
+        cam.zoom = zoom;
+        let mut cam_layer = Layer::new(LayerId(90), "Camera");
+        cam_layer.kind = LayerKind::Camera;
+        cam_layer.keyframe_mut(0).unwrap().elements = vec![Arc::new(cam.to_element(ElementId(900)))];
+        d.timeline_mut(0).layers.insert(0, Arc::new(cam_layer));
+        let art = Arc::make_mut(&mut d.timeline_mut(0).layers[1]);
+        art.keyframe_mut(0).unwrap().elements = vec![
+            Arc::new(raw_line_el(1, Vec2::new(20.0, 20.0), Vec2::new(100.0, 20.0), Rgba::BLACK, 10.0)),
+            Arc::new(raw_line_el(2, Vec2::new(100.0 + gap, 20.0), Vec2::new(100.0 + gap, 100.0), Rgba::BLACK, 10.0)),
+        ];
+        evaluate(&d, 0)
+    };
+    // 0.30 > SNAP (0.20): stays unjoined even under a 0.5x camera view (0.15 in stage space).
+    assert!(with_camera(0.30, 0.5).stroke_joins.is_empty(), "0.30 gap under 0.5x camera must stay unjoined");
+    // 0.15 <= SNAP (0.20): joins even under a 2x camera view (0.30 in stage space).
+    assert_eq!(with_camera(0.15, 2.0).stroke_joins.len(), 1, "0.15 gap under 2x camera must join");
+
+    let with_symbol = |gap: f32, scale: f32, extra_spur: bool, second_inst: bool| {
+        let mut d = Document::default();
+        let mut sym_layer = Layer::new(LayerId(51), "S");
+        let mut els = vec![
+            Arc::new(raw_line_el(1, Vec2::new(20.0, 20.0), Vec2::new(100.0, 20.0), Rgba::BLACK, 10.0)),
+            Arc::new(raw_line_el(2, Vec2::new(100.0 + gap, 20.0), Vec2::new(100.0 + gap, 100.0), Rgba::BLACK, 10.0)),
+        ];
+        if extra_spur {
+            els.push(Arc::new(raw_line_el(3, Vec2::new(100.0, 20.0), Vec2::new(180.0, 20.0), Rgba::new(1.0, 0.0, 0.0, 1.0), 10.0)));
+        }
+        sym_layer.keyframe_mut(0).unwrap().elements = els;
+        d.library.push(Arc::new(Symbol {
+            id: SymbolId(50),
+            name: "Corner".into(),
+            kind: SymbolKind::Graphic,
+            linkage: None,
+            scale_grid: None,
+            scale_grid_kept: None,
+            timeline: Timeline { layers: vec![Arc::new(sym_layer)] },
+        }));
+        let inst = |id: u64, sym: SymbolId, xf: Affine| {
+            Arc::new(Element {
+                id: ElementId(id),
+                name: String::new(),
+                transform: xf,
+                color: ColorEffect::default(),
+                kind: ElementKind::Symbol { symbol: sym, loop_mode: crate::LoopMode::Loop, first_frame: 0, blend: crate::BlendMode::Normal, filters: Vec::new(), events: Vec::new(), pivot: None },
+            })
+        };
+        let mut root_els = vec![inst(10, SymbolId(50), Affine::scale(scale, scale))];
+        if second_inst {
+            // A second symbol placed in a different space whose line ends on the exact stage point
+            // of the first instance's corner must not block the first instance's join.
+            let mut spur_layer = Layer::new(LayerId(61), "Spur");
+            spur_layer.keyframe_mut(0).unwrap().elements = vec![Arc::new(raw_line_el(4, Vec2::new(0.0, 0.0), Vec2::new(80.0, 0.0), Rgba::new(1.0, 0.0, 0.0, 1.0), 10.0))];
+            d.library.push(Arc::new(Symbol {
+                id: SymbolId(60),
+                name: "Spur".into(),
+                kind: SymbolKind::Graphic,
+                linkage: None,
+                scale_grid: None,
+                scale_grid_kept: None,
+                timeline: Timeline { layers: vec![Arc::new(spur_layer)] },
+            }));
+            root_els.push(inst(11, SymbolId(60), Affine::translate(100.0 * scale, 20.0 * scale)));
+        }
+        layer0(&mut d).keyframe_mut(0).unwrap().elements = root_els;
+        evaluate(&d, 0)
+    };
+    assert!(with_symbol(0.30, 0.5, false, false).stroke_joins.is_empty(), "0.30 gap in 0.5x symbol must stay unjoined");
+    assert_eq!(with_symbol(0.15, 2.0, false, false).stroke_joins.len(), 1, "0.15 gap in 2x symbol must join");
+    assert!(with_symbol(0.0, 2.0, true, false).stroke_joins.is_empty(), "3-way junction inside one layer still blocks under scale");
+    assert_eq!(with_symbol(0.15, 2.0, false, true).stroke_joins.len(), 1, "line in another instance's space must not block");
+    // Singular (non-invertible) instance transform joins nothing.
+    assert!(with_symbol(0.0, 0.0, false, false).stroke_joins.is_empty(), "singular space joins nothing");
+}

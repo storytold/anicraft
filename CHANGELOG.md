@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* **Stroke joins on the selection.** A selected raw drawing now shows its corners with the chosen
+  Join (Miter, Round or Bevel) instead of two caps, and a Join change or undo shows at once while
+  the drawing stays selected. A corner joins only with pieces of its own drawing: another
+  drawing's line ending on the corner no longer blocks it, and separate drawings never join.
+  HTML export and Convert Lines to Fills decide corners the same way as the stage (ADR 0150; #589).
 * **Import Image Sequence** (#999, backlog P-037). Choosing a numbered picture in **File ›
   Import › Import to Stage…** or **File › Import › Import Image Sequence…** searches its folder
   on a background thread and asks whether to **Import entire sequence**, **Import from this
@@ -23,6 +28,13 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **Stroke Join applies to corners drawn with Line, Pen and Pencil** (#589, backlog P-058). Merge
+  drawing splits strokes at sharp corners into separate pieces so each side can be selected on its
+  own, which used to render each piece with end caps instead of the chosen corner join. Contiguous
+  opaque solid raw stroke pieces of the same style that meet at a plain corner are now chained
+  once per evaluated frame through the shared linear chain builder (bounded per frame by
+  `MAX_JOIN_EDGES`), so Miter, Round and Bevel joins show consistently on the stage (CPU and GPU),
+  in SVG, Lottie and HTML exports, and in Convert Lines to Fills.
 
 ## 0.4.1 (2026-12-30)
 

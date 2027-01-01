@@ -140,6 +140,7 @@ fn transform(tr: &Value, t: f64) -> (Affine, f64) {
 fn item(path: Path, transform: Affine, fill: Option<Paint>, stroke: Option<Stroke>, rule: FillRule) -> DisplayItem {
     DisplayItem {
         joins: false,
+        space: Affine::IDENTITY,
         path: Arc::new(path),
         transform,
         fill,
@@ -156,6 +157,7 @@ fn item(path: Path, transform: Affine, fill: Option<Paint>, stroke: Option<Strok
         image: None,
         smooth: true,
         warp: None,
+        merge: false,
     }
 }
 

@@ -27,6 +27,7 @@ fn bitmap_shape() -> Shape {
 fn item(shape: &Shape, transform: Affine, smooth: bool) -> DisplayItem {
     DisplayItem {
         joins: false,
+        space: Affine::IDENTITY,
         path: shape.path.clone(),
         transform,
         fill: shape.fill.clone(),
@@ -43,6 +44,7 @@ fn item(shape: &Shape, transform: Affine, smooth: bool) -> DisplayItem {
         image: Some(image()),
         smooth,
         warp: shape.live_warp().filter(|w| !w.at_rest()).and_then(Warp::mesh).map(Arc::new),
+        merge: false,
     }
 }
 

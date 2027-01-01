@@ -303,6 +303,147 @@ fn a_straight_line_becomes_four_points_and_keeps_its_colour() {
 }
 
 #[test]
+fn lines_to_fills_chains_raw_miter_corner_to_miter_tip() {
+    // Two lines forming an acute corner at (200, 100) with Miter join and Butt caps:
+    // as raw lines they chain before outlining, so the fill reaches the sharp miter tip past
+    // x = 200; as drawing objects (unjoined, caps only) the outer corner is cut off.
+    let convert = |object: bool, color: &str| {
+        let mut s = blank(object);
+        run(&mut s, "draw.line", json!({"x0": 100, "y0": 100, "x1": 200, "y1": 100, "stroke": color, "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+        run(&mut s, "draw.line", json!({"x0": 200, "y0": 100, "x1": 140, "y1": 180, "stroke": color, "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+        run(&mut s, "edit.select_all", json!({}));
+        let v = run(&mut s, "modify.lines_to_fills", json!({}));
+        let max_x = shapes(&s).iter().filter(|(_, sh, _)| sh.fill.is_some()).map(|(_, sh, m)| sh.path.bounds().transformed(m).max.x).fold(f32::NEG_INFINITY, f32::max);
+        (v["converted"].as_u64().unwrap(), max_x, s)
+    };
+    let (raw_n, raw_max_x, raw_s) = convert(false, "#000000");
+    let (obj_n, obj_max_x, _) = convert(true, "#000000");
+    assert_eq!(raw_n, 2, "both raw lines count as converted");
+    assert_eq!(obj_n, 2);
+    assert!(raw_max_x > obj_max_x + 5.0, "joined miter tip reaches strictly farther right than butt-capped objects: raw={raw_max_x}, obj={obj_max_x}");
+    assert!(shapes(&raw_s).iter().all(|(_, sh, _)| sh.stroke.is_none() && sh.fill.is_some()));
+
+    // Semi-transparent raw lines do NOT join (bounds match unjoined caps).
+    let (_, semi_max_x, _) = convert(false, "#00000080");
+    assert!((semi_max_x - obj_max_x).abs() < 0.5, "semi-transparent corner must not join: semi={semi_max_x}, obj={obj_max_x}");
+
+    // A 3-way junction does NOT join the black pair (select only the two black lines while red blocks).
+    let mut s3 = blank(false);
+    run(&mut s3, "draw.line", json!({"x0": 100, "y0": 100, "x1": 200, "y1": 100, "stroke": "#000000", "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+    run(&mut s3, "draw.line", json!({"x0": 200, "y0": 100, "x1": 140, "y1": 180, "stroke": "#000000", "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+    run(&mut s3, "draw.line", json!({"x0": 200, "y0": 100, "x1": 280, "y1": 100, "stroke": "#ff0000", "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+    let black_ids: Vec<ElementId> = shapes(&s3).iter().filter(|(_, sh, _)| sh.stroke.as_ref().is_some_and(|st| st.color == Rgba::BLACK)).map(|(id, ..)| *id).collect();
+    assert_eq!(black_ids.len(), 2);
+    s3.selection.clear();
+    s3.selection.extend_on(s3.layer, black_ids);
+    run(&mut s3, "modify.lines_to_fills", json!({}));
+    let three_max_x = shapes(&s3).iter().filter(|(_, sh, _)| solid(sh) == Some(Rgba::BLACK)).map(|(_, sh, m)| sh.path.bounds().transformed(m).max.x).fold(f32::NEG_INFINITY, f32::max);
+    assert!((three_max_x - obj_max_x).abs() < 0.5, "3-way junction must not join the black pair: three={three_max_x}, obj={obj_max_x}");
+}
+
+#[test]
+fn lines_to_fills_does_not_join_raw_lines_on_mask_layer() {
+    // Two opaque butt-capped miter lines meeting at a right angle at (200, 100) with width 20:
+    // unjoined (butt caps), the outer corner square [200, 210] x [90, 100] is uncovered (area 3900);
+    // joined (miter tip at (210, 90)), that square is filled (area 4000).
+    let outer_corner = Vec2::new(205.0, 95.0);
+    let convert = |object: bool, mask: bool| {
+        let mut s = blank(object);
+        if mask {
+            run(&mut s, "layer.set_properties", json!({"type": "mask", "mask": "alpha"}));
+        }
+        run(&mut s, "draw.line", json!({"x0": 100, "y0": 100, "x1": 200, "y1": 100, "stroke": "#000000", "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+        run(&mut s, "draw.line", json!({"x0": 200, "y0": 100, "x1": 200, "y1": 200, "stroke": "#000000", "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10}));
+        run(&mut s, "edit.select_all", json!({}));
+        let v = run(&mut s, "modify.lines_to_fills", json!({}));
+        assert_eq!(v["converted"].as_u64(), Some(2));
+        let covers_corner = shapes(&s).iter().any(|(_, sh, m)| sh.fill.is_some() && sh.path.contains(outer_corner, m, sh.fill_rule));
+        (covers_corner, fill_coverage(&s).area())
+    };
+    let (normal_covers, normal_area) = convert(false, false);
+    let (obj_covers, obj_area) = convert(true, false);
+    let (mask_covers, mask_area) = convert(false, true);
+    assert!(normal_covers && normal_area > obj_area + 50.0, "normal raw layer reaches the miter tip: normal={normal_area}, obj={obj_area}");
+    assert!(!obj_covers, "drawing objects stay butt-capped at the outer corner");
+    assert!(!mask_covers && (mask_area - obj_area).abs() < 1.0, "alpha mask layer must stay unjoined like drawing objects: mask={mask_area}, obj={obj_area}");
+}
+
+#[test]
+fn a_corner_of_one_drawing_joins_across_an_object_on_stage_html_and_convert_alike() {
+    // A and B make a corner of one drawing. An object X lies between that drawing and C, which
+    // ends on the same point: C is another drawing, so it neither blocks the corner nor joins it.
+    let outer_corner = Vec2::new(205.0, 95.0);
+    let mut s = blank(false);
+    let line = |s: &mut Session, x0: f32, y0: f32, x1: f32, y1: f32, object: bool| {
+        let v = run(s, "draw.line", json!({"x0": x0, "y0": y0, "x1": x1, "y1": y1, "stroke": "#000000", "stroke_width": 20, "cap": "none", "join": "miter", "miter": 10, "object": object}));
+        ElementId(v["element"].as_u64().unwrap())
+    };
+    let a = line(&mut s, 100.0, 100.0, 200.0, 100.0, false);
+    let b = line(&mut s, 200.0, 100.0, 200.0, 200.0, false);
+    line(&mut s, 300.0, 250.0, 380.0, 250.0, true);
+    let c = line(&mut s, 200.0, 0.0, 200.0, 100.0, false);
+
+    // Stage: the corner joins A and B, and only them.
+    let dl = s.display_list();
+    let index = |id: ElementId| dl.items.iter().position(|i| i.element == id).unwrap();
+    let mut pair = vec![index(a), index(b)];
+    pair.sort_unstable();
+    let stage: Vec<Vec<usize>> = dl.stroke_joins.iter().map(|j| j.replaces.clone()).collect();
+    assert_eq!(stage, vec![pair], "the stage joins A and B across the object");
+
+    // HTML: A and B bake as one shape; the object and C as one each (C does not cap the corner).
+    let html = anicraft_render::html::movie(&s.doc, &anicraft_render::html::HtmlOptions::default());
+    let html_items = html.json["contents"][0]["l"][0]["e"].as_array().unwrap().len();
+    assert_eq!(html_items, 3, "HTML joins A and B as the stage does: {}", html.json);
+
+    // Convert Lines to Fills on A and B: the fill covers the miter tip, and C stays a line.
+    s.selection.clear();
+    s.selection.extend_on(s.layer, vec![a, b]);
+    run(&mut s, "modify.lines_to_fills", json!({}));
+    let covers = shapes(&s).iter().any(|(_, sh, m)| sh.fill.is_some() && sh.path.contains(outer_corner, m, sh.fill_rule));
+    assert!(covers, "Convert Lines to Fills joins A and B: the corner's miter tip is filled");
+    assert!(shapes(&s).iter().any(|(id, sh, _)| *id == c && sh.fill.is_none()), "C is not converted, and stays a line");
+}
+
+#[test]
+fn lines_to_fills_join_keeps_entire_chain_when_outline_is_empty() {
+    // Two raw lines forming a corner whose stroke width is positive (so plan_element_joins
+    // chains them) yet subnormal enough that `hw = width * scale * 0.5` underflows to 0 and
+    // `stroke_outline` returns empty: converting must leave both runs untouched instead of
+    // deleting the taken run.
+    let mut s = blank(false);
+    let tiny = Stroke::new(Rgba::BLACK, f32::from_bits(1));
+    let id_a = ElementId(s.doc.alloc_id());
+    let id_b = ElementId(s.doc.alloc_id());
+    {
+        let kf = s.editable_keyframe().unwrap();
+        for (id, a, b) in [(id_a, Vec2::new(50.0, 50.0), Vec2::new(100.0, 50.0)), (id_b, Vec2::new(100.0, 50.0), Vec2::new(100.0, 100.0))] {
+            kf.elements.push(Arc::new(Element {
+                id,
+                name: String::new(),
+                transform: Affine::IDENTITY,
+                color: Default::default(),
+                kind: ElementKind::Shape(Shape { path: Arc::new(Path::line(a, b)), fill: None, stroke: Some(tiny.clone()), fill_rule: FillRule::NonZero, merge: true, warp: None, primitive: None }),
+            }));
+        }
+    }
+    assert_eq!(anicraft_doc::plan_element_joins(&s.visible_elements(), |_| true).len(), 1, "tiny-width pair is chained");
+    run(&mut s, "edit.select_all", json!({}));
+    assert!(s.execute("modify.lines_to_fills", &json!({})).is_err(), "empty-outline chain converts nothing");
+    let left: Vec<ElementId> = shapes(&s).iter().map(|(id, ..)| *id).collect();
+    assert_eq!(left, vec![id_a, id_b], "both runs stay intact when alone");
+
+    // Alongside a convertible line, only the convertible line turns into a fill; both tiny runs stay.
+    run(&mut s, "draw.line", json!({"x0": 200, "y0": 200, "x1": 300, "y1": 200, "stroke": "#000000", "stroke_width": 8, "object": true}));
+    run(&mut s, "edit.select_all", json!({}));
+    let v = run(&mut s, "modify.lines_to_fills", json!({}));
+    assert_eq!(v["converted"].as_u64(), Some(1), "only the normal line converts: {v}");
+    let after = shapes(&s);
+    assert!(after.iter().any(|(id, sh, _)| *id == id_a && sh.stroke.is_some()), "first run of chain kept");
+    assert!(after.iter().any(|(id, sh, _)| *id == id_b && sh.stroke.is_some()), "second run of chain kept");
+}
+
+#[test]
 fn an_object_keeps_its_fill_and_gets_the_outline_above_it() {
     let mut s = blank(true);
     let id = run(&mut s, "draw.rect", json!({"x": 100, "y": 100, "w": 100, "h": 60, "fill": "#3366ff", "stroke": "#000000", "stroke_width": 4, "join": "miter"}))["element"].as_u64().unwrap();

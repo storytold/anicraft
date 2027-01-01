@@ -434,7 +434,8 @@ struct Bake<'a> {
     paths: Vec<Arc<Path>>,
     path_d: Vec<String>,
     by_ptr: HashMap<*const Path, usize>,
-    /// Every path met, kept alive so no pointer in `by_ptr` is reused by a later path.
+    /// Shared content-hit paths kept alive so no pointer in `by_ptr` is reused by a later path
+    /// (`paths` already keeps every first-seen path alive).
     keep: Vec<Arc<Path>>,
     by_d: HashMap<String, usize>,
     paints: Vec<Value>,
@@ -457,33 +458,34 @@ struct Bake<'a> {
     fade_run: Option<(u32, u32)>,
 }
 
-/// The fade (its bits) of `el` if it is a merged raw piece, as the evaluator's look-ahead reads
-/// it (`merged_fade` in eval.rs): the element after one is checked for a run before it is drawn.
-fn merged_fade_bits(el: &Element) -> Option<u32> {
-    match &el.kind {
-        ElementKind::Shape(s) if s.merge => Some(el.color.transform().alpha_factor().unwrap_or(1.0).to_bits()),
-        _ => None,
-    }
-}
-
 impl<'a> Bake<'a> {
     fn path(&mut self, p: &Arc<Path>) -> usize {
-        // The table keeps every path alive, so a pointer is never reused while it is a key.
+        // Every pointer in `by_ptr` is kept alive in `paths` or `keep`, so no address is
+        // reused while it is a key.
         if let Some(&i) = self.by_ptr.get(&Arc::as_ptr(p)) {
             return i;
         }
         let d = path_data(p);
         let i = match self.by_d.get(&d) {
-            Some(&i) => i,
+            Some(&i) => {
+                // On a content hit, do not retain a path nobody else holds (e.g. a joined stroke
+                // built anew for this frame), so held drawings do not pile up one copy per frame.
+                if Arc::strong_count(p) > 1 {
+                    self.by_ptr.insert(Arc::as_ptr(p), i);
+                    self.keep.push(p.clone());
+                }
+                return i;
+            }
             None => {
+                let i = self.paths.len();
                 self.path_d.push(d.clone());
                 self.paths.push(p.clone());
-                self.by_d.insert(d, self.paths.len() - 1);
-                self.paths.len() - 1
+                self.by_d.insert(d, i);
+                i
             }
         };
+        // `self.paths` keeps `p` alive for the whole bake, so `by_ptr` stays valid without `keep`.
         self.by_ptr.insert(Arc::as_ptr(p), i);
-        self.keep.push(p.clone());
         i
     }
 
@@ -736,7 +738,7 @@ impl<'a> Bake<'a> {
                 // effect's alpha offset is rounded for the page, and an alpha offset anywhere in
                 // the authored chain keeps the paints apart, so the player never infers it from
                 // a cancelled offset.
-                let fade = (!alpha_offset).then(|| el.color.transform().alpha_factor()).flatten().filter(|a| *a < 1.0 - 1e-4);
+                let fade = anicraft_doc::fade_alpha(&el.color.transform(), alpha_offset);
                 let run = match fade {
                     Some(a) => {
                         let bits = a.to_bits();
@@ -791,23 +793,36 @@ impl<'a> Bake<'a> {
             // The camera is the view, not artwork (ADR 0027): it is baked into the layers.
             ElementKind::Camera => {}
             // A group's members, placed and coloured by it, as if they stood on its layer (ADR
-            // 0073). (A translucent group's members fade one by one here.)
+            // 0073), their raw strokes chained as the stage chains them. (A translucent group's
+            // members fade one by one here.) On a mask layer they stay apart, as the stage leaves
+            // mask artwork unjoined.
             ElementKind::Group { .. } => {
                 // A fade run never crosses a group's boundary, as in the evaluator, nested
                 // groups included: walk the members here instead of flattening them, so each
                 // authored group ends the run and its alpha offset stays in context.
                 if depth < MAX_GROUP_DEPTH {
-                    let members = el.kind.group_members();
-                    for (i, m) in members.iter().enumerate() {
-                        // `el` is placed, so its colour already composes every group above it:
-                        // offsets that cancel out up there read as zero here, as in the evaluator.
-                        let offset = el.color.transform().add[3] != 0.0 || m.color.transform().add[3] != 0.0;
-                        let mut placed = (**m).clone();
-                        placed.transform = el.transform.mul(&m.transform);
-                        placed.color = el.color.nested(&m.color);
-                        let next = members.get(i + 1).and_then(|n| merged_fade_bits(n));
-                        self.element(&placed, layer, (f, start), out, (offset, depth + 1, next));
-                    }
+                    // `el` is placed, so its colour already composes every group above it:
+                    // offsets that cancel out up there read as zero here, as in the evaluator.
+                    let group_offset = el.color.transform().add[3] != 0.0;
+                    let mut offsets: BTreeSet<u64> = BTreeSet::new();
+                    let members: Vec<Arc<Element>> = el
+                        .kind
+                        .group_members()
+                        .into_iter()
+                        .map(|m| {
+                            if group_offset || m.color.transform().add[3] != 0.0 {
+                                offsets.insert(m.id.0);
+                            }
+                            let mut placed = (*m).clone();
+                            placed.transform = el.transform.mul(&m.transform);
+                            placed.color = el.color.nested(&m.color);
+                            Arc::new(placed)
+                        })
+                        .collect();
+                    // Joined once placed: only strokes that end up opaque (or fade as one run)
+                    // chain; a group's raw shapes are a drawing of their own, so a run never
+                    // leaves the group.
+                    self.elements(&members, layer, (f, start), out, depth + 1, |m| offsets.contains(&m.id.0));
                 }
                 // Leaving the group ends the run too: the members' last run is the group's,
                 // so a raw piece after the group starts a run of its own, as in the evaluator,
@@ -887,6 +902,55 @@ impl<'a> Bake<'a> {
                     o.insert("ev".into(), Value::Array(events.iter().map(|h| json!([h.event.key(), actions(&h.actions)])).collect()));
                 }
                 out.push(Value::Object(o));
+            }
+        }
+    }
+
+    /// Emits `els` (a layer's elements or a group's placed members), chaining opaque raw stroke
+    /// corners (unless `layer` is a mask) while taking each surviving element's fade-run
+    /// look-ahead from `els` before joining, so joined pairs keep their fade group (`mg`).
+    fn elements(&mut self, els: &[Arc<Element>], layer: &Layer, frame: (u32, u32), out: &mut Vec<Value>, depth: usize, alpha_offset: impl Fn(&Element) -> bool) {
+        let joins = if layer.kind == LayerKind::Mask {
+            Vec::new()
+        } else {
+            anicraft_doc::plan_element_joins_with_offsets(els, |_| true, &alpha_offset)
+        };
+        if joins.is_empty() {
+            for (i, el) in els.iter().enumerate() {
+                let next = els.get(i + 1).and_then(|n| anicraft_doc::merged_fade(n, alpha_offset(n)));
+                self.element(el, layer, frame, out, (alpha_offset(el), depth, next));
+            }
+            return;
+        }
+        let n = els.len();
+        let mut replace_path: Vec<Option<Arc<Path>>> = vec![None; n];
+        let mut skip = vec![false; n];
+        for j in joins {
+            for &r in &j.replaces {
+                if r != j.at
+                    && let Some(s) = skip.get_mut(r)
+                {
+                    *s = true;
+                }
+            }
+            if let Some(slot) = replace_path.get_mut(j.at) {
+                *slot = Some(j.path);
+            }
+        }
+        for (i, el) in els.iter().enumerate() {
+            if skip.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            let next = els.get(i + 1).and_then(|n| anicraft_doc::merged_fade(n, alpha_offset(n)));
+            let has_offset = alpha_offset(el);
+            if let Some(path) = replace_path.get_mut(i).and_then(Option::take)
+                && let ElementKind::Shape(s) = &el.kind
+            {
+                let mut joined = (**el).clone();
+                joined.kind = ElementKind::Shape(anicraft_doc::Shape { path, ..s.clone() });
+                self.element(&joined, layer, frame, out, (has_offset, depth, next));
+            } else {
+                self.element(el, layer, frame, out, (has_offset, depth, next));
             }
         }
     }
@@ -990,10 +1054,7 @@ impl<'a> Bake<'a> {
                 let mut any = false;
                 if let Some((start, els)) = evaluate_shown(layer, f, walk.as_ref(), self.doc.stage.fps) {
                     any = !els.is_empty();
-                    for (i, el) in els.iter().enumerate() {
-                        let next = els.get(i + 1).and_then(|n| merged_fade_bits(n));
-                        self.element(el, layer, (f, start), &mut items, (el.color.transform().add[3] != 0.0, 0, next));
-                    }
+                    self.elements(&els, layer, (f, start), &mut items, 0, |el| el.color.transform().add[3] != 0.0);
                 }
                 // (A layer drawn as a group stays when it has elements, drawing or not: it is
                 // a group in the evaluator's list, and the page's groups are numbered the same.
@@ -1155,6 +1216,10 @@ fn used_symbols(doc: &Document) -> Vec<SymbolId> {
 /// The movie's data: the stage, tables (paths, paints, images, sounds), symbols, scenes, and
 /// every used timeline's baked frames (scenes' first, then symbols' in `symbols` order).
 pub fn movie(doc: &Document, opts: &HtmlOptions) -> Movie {
+    bake_movie(doc, opts).0
+}
+
+fn bake_movie(doc: &Document, opts: &HtmlOptions) -> (Movie, usize) {
     let used = used_symbols(doc);
     let mut b = Bake {
         doc,
@@ -1249,8 +1314,9 @@ pub fn movie(doc: &Document, opts: &HtmlOptions) -> Movie {
         data_bytes: 0,
         code_bytes: PLAYER_JS.len() + FILTERS_JS.len() + CANVAS_JS.len(),
     };
+    let kept = b.keep.len();
     let report = b.notes.into_iter().map(|(k, v)| (k.to_string(), v.len())).collect();
-    Movie { json, paths: b.paths, report, stats }
+    (Movie { json, paths: b.paths, report, stats }, kept)
 }
 
 /// Text for HTML content and attributes.

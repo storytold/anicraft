@@ -120,11 +120,22 @@ pub struct DisplayItem {
     /// image as drawn (`rest`) to where it shows (`shown`); renderers draw the image through
     /// its triangles. `None` for everything else (a warped shape's path is already bent).
     pub warp: Option<Arc<crate::warp::WarpMesh>>,
+    /// Part of its layer's merged raw drawing (ADR 0031): stroke runs of one style that meet at
+    /// a corner join into one outline when rendered, so corner joins apply across the split pieces.
+    pub merge: bool,
     /// This item and the one before it are shapes of one merged drawing (ADR 0031: the raw
     /// shapes of one keyframe, whose fills lie side by side and never under each other). Where
     /// two such fills share an edge a renderer adds up what each covers of a pixel instead of
     /// drawing one over the other, so nothing below shows through the edge (ADR 0138).
+    ///
+    /// A run of `joins` items is one drawing for stroke joins (the drawing key in
+    /// [`crate::stroke_join`], ADR 0150): any other item in the layer between them, an object or
+    /// an older imported piece above one, ends the drawing, so pieces on either side never join.
     pub joins: bool,
+    /// Layer space → stage space (without element or group transforms): the space in which raw
+    /// stroke corner joins compare endpoints, so camera zoom, parent-layer rigs and enclosing
+    /// symbol instances never change which corners join (ADR 0136, #589).
+    pub space: Affine,
 }
 
 /// Back-to-front list of shapes.
@@ -149,6 +160,10 @@ pub struct DisplayList {
     /// from this list: whoever shows or exports it says so instead of passing it off as the
     /// whole frame (ADR 0128).
     pub left_out: bool,
+    /// Pre-computed corner joins for contiguous opaque raw stroke runs of one style (ADR 0031,
+    /// ADR 0046, ADR 0136, #589), built once when the frame is evaluated. `items` stays unchanged
+    /// so ids, links and hit testing keep every raw run.
+    pub stroke_joins: Vec<crate::StrokeJoin>,
 }
 
 /// A group that fades as one (see [`DisplayList::groups`]).
@@ -223,8 +238,15 @@ impl DisplayList {
         }
         self.groups.extend(other.groups.into_iter().map(|g| Group { parent: gshift(g.parent), alpha: g.alpha, blend: g.blend, filters: g.filters, clip: shift(g.clip) }));
         self.left_out |= other.left_out;
-        let ibase = self.items.len() as u32;
-        self.links.extend(other.links.into_iter().map(|(i, u)| (i + ibase, u)));
+        let ibase = self.items.len();
+        self.links.extend(other.links.into_iter().map(|(i, u)| (i + ibase as u32, u)));
+        self.stroke_joins.extend(other.stroke_joins.into_iter().map(|mut j| {
+            j.at += ibase;
+            for r in &mut j.replaces {
+                *r += ibase;
+            }
+            j
+        }));
         self.items.extend(other.items.into_iter().map(|mut i| {
             i.clip = shift(i.clip);
             i.masks = shift(i.masks);
@@ -232,6 +254,16 @@ impl DisplayList {
             i
         }));
     }
+}
+
+/// Common funnel for the public evaluate entry points: evaluates `tl`, records whether the work
+/// allowance ran out, and computes raw stroke corner joins once for the frame.
+fn finish_eval(doc: &Document, tl: &Timeline, frame: u32, cx: &Ctx<'_>, play: Option<&Play<'_>>) -> DisplayList {
+    let mut out = DisplayList::default();
+    eval_timeline(doc, tl, frame, cx, &mut out, play);
+    out.left_out = cx.work.ran_out();
+    crate::stroke_join::record_display_joins(&mut out);
+    out
 }
 
 /// Evaluates movie frame `frame` (0-based): the scenes play one after the other, each seen
@@ -244,22 +276,16 @@ pub fn evaluate(doc: &Document, frame: u32) -> DisplayList {
 /// Evaluates scene `scene`'s timeline at its own `frame` in stage space, the camera not
 /// applied: what the stage shows while editing (and what picking and bounds use).
 pub fn evaluate_scene(doc: &Document, scene: usize, frame: u32) -> DisplayList {
-    let mut out = DisplayList::default();
     let work = Work::new(MAX_EVAL_ELEMENTS);
-    eval_timeline(doc, doc.timeline(scene), frame, &Ctx::top(Affine::IDENTITY, &work), &mut out, None);
-    out.left_out = work.ran_out();
-    out
+    finish_eval(doc, doc.timeline(scene), frame, &Ctx::top(Affine::IDENTITY, &work), None)
 }
 
 /// A symbol's timeline at its own `frame`, in the symbol's space, as the stage edits it while the
 /// symbol is open for editing (ADR 0045): what picking and bounds use then. Its layers are the
 /// top-level ones, as a scene's are in [`evaluate_scene`].
 pub fn evaluate_timeline(doc: &Document, tl: &Timeline, frame: u32) -> DisplayList {
-    let mut out = DisplayList::default();
     let work = Work::new(MAX_EVAL_ELEMENTS);
-    eval_timeline(doc, tl, frame, &Ctx::top(Affine::IDENTITY, &work), &mut out, None);
-    out.left_out = work.ran_out();
-    out
+    finish_eval(doc, tl, frame, &Ctx::top(Affine::IDENTITY, &work), None)
 }
 
 /// [`evaluate_timeline`] placed by `xf` (symbol space to stage space): what an instance of the
@@ -267,11 +293,8 @@ pub fn evaluate_timeline(doc: &Document, tl: &Timeline, frame: u32) -> DisplayLi
 /// still says which of them it is on. The stage draws a symbol open in place this way when onion
 /// skin or Edit Multiple Frames composes its frames (ADR 0051).
 pub fn evaluate_timeline_at(doc: &Document, tl: &Timeline, frame: u32, xf: Affine) -> DisplayList {
-    let mut out = DisplayList::default();
     let work = Work::new(MAX_EVAL_ELEMENTS);
-    eval_timeline(doc, tl, frame, &Ctx::top(xf, &work), &mut out, None);
-    out.left_out = work.ran_out();
-    out
+    finish_eval(doc, tl, frame, &Ctx::top(xf, &work), None)
 }
 
 /// Scene `scene` at its own `frame` as the movie shows it: through the scene's camera, each
@@ -279,24 +302,18 @@ pub fn evaluate_timeline_at(doc: &Document, tl: &Timeline, frame: u32, xf: Affin
 /// this is [`evaluate_scene`].
 pub fn evaluate_scene_camera(doc: &Document, scene: usize, frame: u32) -> DisplayList {
     let tl = doc.timeline(scene);
-    let mut out = DisplayList::default();
     let work = Work::new(MAX_EVAL_ELEMENTS);
-    eval_timeline(doc, tl, frame, &Ctx::through(tl.camera_at(frame, &doc.stage), &work), &mut out, None);
-    out.left_out = work.ran_out();
-    out
+    finish_eval(doc, tl, frame, &Ctx::through(tl.camera_at(frame, &doc.stage), &work), None)
 }
 
 /// What the player shows (ADR 0024): the scene and frame its main timeline is on, each movie
 /// clip at its own playhead, buttons in their pointer state, and properties scripts set, seen
 /// through the scene's camera.
 pub fn evaluate_player(doc: &Document, state: &PlayerState) -> DisplayList {
-    let mut out = DisplayList::default();
     let work = Work::new(MAX_EVAL_ELEMENTS);
     let play = Play { state, path: Vec::new() };
     let tl = doc.timeline(state.scene);
-    eval_timeline(doc, tl, state.root.frame, &Ctx::through(tl.camera_at(state.root.frame, &doc.stage), &work), &mut out, Some(&play));
-    out.left_out = work.ran_out();
-    out
+    finish_eval(doc, tl, state.root.frame, &Ctx::through(tl.camera_at(state.root.frame, &doc.stage), &work), Some(&play))
 }
 
 /// A symbol's timeline at `frame`, drawn at `xf` (stage space): a button's hit area, or a movie
@@ -1041,7 +1058,9 @@ fn eval_timeline(doc: &Document, tl: &Timeline, frame: u32, cx: &Ctx<'_>, out: &
                 image: None,
                 smooth: true,
                 warp: None,
+                merge: false,
                 joins: false,
+                space: layer_xf,
             });
         }
         let Some((kf_start, elements)) = shown else { continue };
@@ -1050,7 +1069,7 @@ fn eval_timeline(doc: &Document, tl: &Timeline, frame: u32, cx: &Ctx<'_>, out: &
         let merged = std::cell::Cell::new(usize::MAX);
         let fade_run = std::cell::Cell::new(None);
         let next_fade = std::cell::Cell::new(None);
-        let lc = LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, merged: &merged, fade_run: &fade_run, next_fade: &next_fade };
+        let lc = LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, space: layer_xf, merged: &merged, fade_run: &fade_run, next_fade: &next_fade };
         // A layer below full opacity (its own, or a folder's it is in; ADR 0111) fades as one:
         // its artwork composites in a group, and the group blends at the layer's opacity, so
         // its overlapping parts don't show through each other. The layer's effects and the
@@ -1071,7 +1090,7 @@ fn eval_timeline(doc: &Document, tl: &Timeline, frame: u32, cx: &Ctx<'_>, out: &
             cx
         };
         for (at, el) in elements.iter().enumerate() {
-            next_fade.set(elements.get(at + 1).and_then(|n| merged_fade(n)));
+            next_fade.set(elements.get(at + 1).and_then(|n| merged_fade(n, cx.color.add[3] != 0.0)));
             eval_element(doc, cx, &lc, el, out, play);
         }
     }
@@ -1090,6 +1109,8 @@ struct LayerCtx<'a> {
     outline: Option<Rgba>,
     /// The layer's space (and, inside a group, the group's) to stage space.
     xf: Affine,
+    /// The layer's own space to stage space (unchanged inside a group).
+    space: Affine,
     /// How long the display list was just after this layer's last merged shape went into it
     /// (`usize::MAX` before the first): a merged shape that goes in at that length follows
     /// another of the same drawing ([`DisplayItem::joins`]).
@@ -1103,11 +1124,55 @@ struct LayerCtx<'a> {
     next_fade: &'a std::cell::Cell<Option<u32>>,
 }
 
-fn merged_fade(el: &Element) -> Option<u32> {
+/// Alpha multiplier below which a shape, group or instance composites as one, when it carries
+/// no alpha offset (neither on itself nor inherited when `alpha_offset` is set).
+pub fn fade_alpha(fx: &ColorTransform, alpha_offset: bool) -> Option<f32> {
+    (!alpha_offset).then(|| fx.alpha_factor()).flatten().filter(|&a| a < 1.0 - 1e-4)
+}
+
+/// The fade (its bits) of `el` when it is a merged raw shape eligible to join a fade run.
+/// Shared by timeline evaluation, raw-stroke join planning and HTML export so all three agree
+/// on which merged pieces fade together.
+pub fn merged_fade(el: &Element, alpha_offset: bool) -> Option<u32> {
     match &el.kind {
-        ElementKind::Shape(s) if s.merge => Some(el.color.transform().alpha_factor().unwrap_or(1.0).to_bits()),
+        ElementKind::Shape(s) if s.merge => fade_alpha(&el.color.transform(), alpha_offset).map(f32::to_bits),
         _ => None,
     }
+}
+
+/// Assigns a fade-run id (`Some(run_id)`) to every element in `els` belonging to a run of two
+/// or more consecutive merged raw shapes at one fade below 1, with no alpha offset on the
+/// element or its authored chain (`alpha_offset`). Returns an empty `Vec` when no element
+/// belongs to a fade run.
+pub fn merged_fade_runs(els: &[Arc<Element>], alpha_offset: impl Fn(&Element) -> bool) -> Vec<Option<u32>> {
+    let mut runs: Vec<Option<u32>> = Vec::new();
+    let mut run_id = 0u32;
+    let mut i = 0;
+    while let Some(el) = els.get(i) {
+        let Some(k) = merged_fade(el, alpha_offset(el)) else {
+            i += 1;
+            continue;
+        };
+        let start = i;
+        i += 1;
+        while let Some(next) = els.get(i) {
+            if merged_fade(next, alpha_offset(next)) == Some(k) {
+                i += 1;
+            } else {
+                break;
+            }
+        }
+        if i - start >= 2 {
+            if runs.is_empty() {
+                runs.resize(els.len(), None);
+            }
+            run_id += 1;
+            for slot in runs.get_mut(start..i).into_iter().flatten() {
+                *slot = Some(run_id);
+            }
+        }
+    }
+    runs
 }
 
 fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, out: &mut DisplayList, play: Option<&Play<'_>>) {
@@ -1124,7 +1189,7 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
         lc.merged.set(usize::MAX);
         lc.fade_run.set(None);
     }
-    let LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, merged: _, fade_run: _, next_fade: _ } = *lc;
+    let LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, space: layer_space, merged: _, fade_run: _, next_fade: _ } = *lc;
     // In the player, a symbol instance has its own path, and maybe properties a script set.
     let child = match (&el.kind, play) {
         (ElementKind::Symbol { .. }, Some(p)) => Some(p.child(el.id)),
@@ -1172,38 +1237,44 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             // composites the stroke over its fill, as the shape did (the renderer does not join
             // a stroke piece to a fill, see `joined_runs`). A lone fill-only or stroke-only
             // drawing object (not merged) is one paint already and needs no group.
-            let fade = fx.alpha_factor().unwrap_or(1.0);
-            let run_piece = s.merge && (lc.next_fade.get() == Some(fade.to_bits()) || (joins && lc.fade_run.get().is_some_and(|(_, bits)| bits == fade.to_bits())));
-            let grouped = masks.is_none() && cx.color.add[3] == 0.0 && fade < 1.0 - 1e-4 && (run_piece || (fill.is_some() && stroke.is_some()));
-            let (color, group) = if grouped {
-                let gid = match lc.fade_run.get() {
-                    Some((gid, bits)) if s.merge && joins && bits == fade.to_bits() => gid,
-                    _ => {
-                        let gid = out.groups.len() as u32;
-                        out.groups.push(Group {
-                            parent: cx.group,
-                            alpha: fade,
-                            blend: crate::BlendMode::Normal,
-                            filters: Arc::from(Vec::new()),
-                            clip,
-                        });
-                        gid
+            let fade = fade_alpha(&fx, cx.color.add[3] != 0.0);
+            let run_piece = s.merge && fade.is_some_and(|a| {
+                let bits = a.to_bits();
+                lc.next_fade.get() == Some(bits) || (joins && lc.fade_run.get().is_some_and(|(_, b)| b == bits))
+            });
+            let (color, group) = match fade {
+                Some(fade) if masks.is_none() && (run_piece || (fill.is_some() && stroke.is_some())) => {
+                    let gid = match lc.fade_run.get() {
+                        Some((gid, bits)) if s.merge && joins && bits == fade.to_bits() => gid,
+                        _ => {
+                            let gid = out.groups.len() as u32;
+                            out.groups.push(Group {
+                                parent: cx.group,
+                                alpha: fade,
+                                blend: crate::BlendMode::Normal,
+                                filters: Arc::from(Vec::new()),
+                                clip,
+                            });
+                            gid
+                        }
+                    };
+                    if s.merge {
+                        lc.fade_run.set(Some((gid, fade.to_bits())));
                     }
-                };
-                if s.merge {
-                    lc.fade_run.set(Some((gid, fade.to_bits())));
+                    (cx.color.concat(&fx.without_alpha()), Some(gid))
                 }
-                (cx.color.concat(&fx.without_alpha()), Some(gid))
-            } else {
-                if s.merge {
-                    // An unfaded (or mask) piece ends the run: a later faded piece must not
-                    // reuse a group whose items are no longer an unbroken run.
-                    lc.fade_run.set(None);
+                _ => {
+                    if s.merge {
+                        // An unfaded (or mask) piece ends the run: a later faded piece must not
+                        // reuse a group whose items are no longer an unbroken run.
+                        lc.fade_run.set(None);
+                    }
+                    (color, cx.group)
                 }
-                (color, cx.group)
             };
             out.items.push(DisplayItem {
                 joins,
+                space: layer_space,
                 path,
                 transform,
                 fill,
@@ -1230,6 +1301,7 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
                     Some(Paint::Bitmap { .. }) if !is_sliced => s.live_warp().filter(|w| !w.at_rest()).and_then(crate::warp::Warp::mesh).map(Arc::new),
                     _ => None,
                 },
+                merge: s.merge,
             });
         }
         ElementKind::Text(t) => {
@@ -1261,7 +1333,9 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
                 image: None,
                 smooth: true,
                 warp: None,
+                merge: false,
                 joins: false,
+                space: layer_space,
             };
             match &t.field {
                 // Mask artwork: a field's text masks; its box and border don't.
@@ -1302,7 +1376,7 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             let lc = LayerCtx { xf, merged: &merged, fade_run: &fade_run, next_fade: &next_fade, ..*lc };
             let members: Vec<&Element> = members.layers.iter().rev().filter(|l| l.visible && l.kind != LayerKind::Guide).filter_map(|l| l.keyframe_at(0)).flat_map(|k| k.elements.iter().map(|e| &**e)).collect();
             for (at, m) in members.iter().enumerate() {
-                next_fade.set(members.get(at + 1).and_then(|n| merged_fade(n)));
+                next_fade.set(members.get(at + 1).and_then(|n| merged_fade(n, inner.color.add[3] != 0.0)));
                 eval_element(doc, &inner, &lc, m, out, play);
             }
         }

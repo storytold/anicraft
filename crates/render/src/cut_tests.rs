@@ -9,6 +9,7 @@ use std::sync::Arc;
 fn item(path: Path, fill: Paint, rule: FillRule) -> DisplayItem {
     DisplayItem {
         joins: false,
+        space: Affine::IDENTITY,
         path: Arc::new(path),
         transform: Affine::IDENTITY,
         fill: Some(fill),
@@ -25,6 +26,7 @@ fn item(path: Path, fill: Paint, rule: FillRule) -> DisplayItem {
         image: None,
         smooth: true,
         warp: None,
+        merge: false,
     }
 }
 
