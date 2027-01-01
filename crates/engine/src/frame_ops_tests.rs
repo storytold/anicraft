@@ -395,6 +395,28 @@ fn convert_to_frame_by_frame_keeps_what_every_frame_showed() {
 }
 
 #[test]
+fn convert_to_frame_by_frame_keeps_the_frame_effects() {
+    // A classic tween from one keyframe's effects to the next one's, then a motion tween whose
+    // keyframe's effects hold over the whole span.
+    let mut s = session(vec![tweened(key(0, 5, vec![el(1, 0.0)]), Easing::QuadIn), key(5, 1, vec![el(1, 100.0)]), moving(6, 6, 1)]);
+    let blur = |x: u32| json!([{"type": "blur", "blur_x": x, "blur_y": x}]);
+    s.execute("timeline.set_frame_effects", &json!({"frame": 0, "alpha": 100, "blend": "multiply", "filters": blur(2)})).unwrap();
+    s.execute("timeline.set_frame_effects", &json!({"frame": 5, "alpha": 20, "filters": blur(12)})).unwrap();
+    s.execute("timeline.set_frame_effects", &json!({"frame": 6, "alpha": 50, "filters": blur(8)})).unwrap();
+    let looks = |s: &Session| (0..12).map(|f| s.doc.timeline(0).layer_look(0, f)).collect::<Vec<_>>();
+    let before = looks(&s);
+    assert!(before.iter().all(|l| l.filters.len() == 1) && before[3] != before[0] && before[3] != before[5]);
+    let doc = s.doc.clone();
+    s.execute("timeline.convert_to_frame_by_frame", &json!({})).unwrap();
+    assert_eq!(s.doc.timeline(0).layers[0].keyframes.len(), 12);
+    for (f, (now, was)) in looks(&s).iter().zip(&before).enumerate() {
+        assert_eq!(now, was, "frame {f}");
+    }
+    s.undo().unwrap();
+    assert_eq!(s.doc, doc);
+}
+
+#[test]
 fn distribute_to_keyframes_gives_each_object_a_keyframe_and_loses_none() {
     let select = |s: &mut Session, ids: &[u64]| {
         s.selection.clear();
