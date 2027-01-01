@@ -23,6 +23,9 @@
   the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
   `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
   unchanged. See *The whole computer froze while AniCraft was open* in the guide.
+* **Auto Keyframe toggle on the timeline** (#766, requested by wcloudd): with it on, editing
+  artwork on a frame that isn't a keyframe first makes a keyframe there, as F6 does, so earlier
+  frames stay as they were. One undo step; off by default (`timeline.toggle_auto_keyframe`).
 
 ## 0.4.1 (2026-12-30)
 
