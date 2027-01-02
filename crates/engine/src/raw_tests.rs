@@ -470,6 +470,428 @@ fn a_marquee_over_a_whole_raw_shape_selects_it_without_cutting() {
     assert_eq!(count(&s), (1, 4));
 }
 
+#[test]
+fn deleting_marquee_selected_stroke_fuses_same_fill_donut_and_undoes_in_one_step() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+    // 1. Donut: outer oval (radius 100) + inner oval (radius 50) centred at (100, 100), then remove inner fill.
+    run(&mut s, "draw.ellipse", json!({"x": 0, "y": 0, "w": 200, "h": 200, "fill": "#3366cc", "stroke": "#000000", "stroke_width": 2}));
+    run(&mut s, "draw.ellipse", json!({"x": 50, "y": 50, "w": 100, "h": 100, "fill": "#3366cc", "stroke": "#000000", "stroke_width": 2}));
+    run(&mut s, "edit.deselect", json!({}));
+    run(&mut s, "element.pick", json!({"x": 100, "y": 100}));
+    run(&mut s, "edit.delete", json!({}));
+
+    let pre_counts = count(&s);
+    assert_eq!(pre_counts.0, 1, "donut starts with one fill");
+    assert!(pre_counts.1 >= 2, "donut starts with outer and inner strokes");
+    let pre_area = fill_area(&s);
+    let pre_stroke_len: f32 = raw(&s).iter().filter(|e| !is_fill(e)).map(|e| length(e)).sum();
+    let history = s.history_len();
+
+    // 2. Marquee-select the top-right quadrant of the donut (both fill and stroke portions).
+    let cut = run(&mut s, "raw.select_rect", json!({"x0": 100, "y0": -20, "x1": 220, "y1": 100}));
+    assert!(cut["cut"].as_u64().unwrap_or(0) >= 3, "marquee cut fill and strokes: {cut}");
+    assert!(count(&s).0 > 1, "provisional marquee cut splits the fill");
+
+    // 3. Deselect the fill inside the marquee, leaving only the selected stroke portions.
+    run(&mut s, "element.pick", json!({"x": 155, "y": 45, "add": true}));
+    assert!(!s.selection.is_empty(), "stroke portions remain selected");
+    assert!(
+        raw(&s).iter().filter(|e| s.selection.has_id(e.id)).all(|e| !is_fill(e)),
+        "only stroke pieces are selected after deselecting the fill"
+    );
+
+    // 4. Delete the selected stroke.
+    run(&mut s, "edit.delete", json!({}));
+    assert_eq!(s.history_len(), history + 1, "marquee + stroke delete is one undo step");
+
+    // Adjacent pieces of the same donut fill must be fused back into one fill with no internal seam.
+    let fills: Vec<Arc<Element>> = raw(&s).into_iter().filter(|e| is_fill(e)).collect();
+    assert_eq!(fills.len(), 1, "same-fill donut pieces must fuse after deleting marquee stroke");
+    assert!((fill_area(&s) - pre_area).abs() < 2.0, "donut fill area preserved: {} vs {pre_area}", fill_area(&s));
+    let post_stroke_len: f32 = raw(&s).iter().filter(|e| !is_fill(e)).map(|e| length(e)).sum();
+    assert!(post_stroke_len < pre_stroke_len * 0.85, "selected stroke portions were deleted: {post_stroke_len} vs {pre_stroke_len}");
+
+    let donut_loops = polylines(&fills[0]);
+    assert_eq!(donut_loops.len(), 2, "fused donut fill has only outer and hole contours");
+    let center = Vec2::new(100.0, 100.0);
+    for pl in &donut_loops {
+        for &pt in &pl.points {
+            let r = pt.distance(center);
+            assert!(
+                (r - 100.0).abs() < 1.5 || (r - 50.0).abs() < 1.5,
+                "contour point {pt:?} (r={r:.2}) must lie on outer or inner oval, not an internal marquee seam"
+            );
+        }
+    }
+
+    // Undo restores the pre-delete stroke and fill state in one step.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.history_len(), history);
+    assert_eq!(count(&s), pre_counts, "undo restores pre-delete fill and stroke counts");
+    let undone_stroke_len: f32 = raw(&s).iter().filter(|e| !is_fill(e)).map(|e| length(e)).sum();
+    assert!((undone_stroke_len - pre_stroke_len).abs() < 1.0, "undo restores deleted strokes: {undone_stroke_len} vs {pre_stroke_len}");
+    assert!((fill_area(&s) - pre_area).abs() < 2.0, "undo restores fill area");
+
+    // Redo back to the post-delete fused donut, then apply Ink Bottle to the donut fill.
+    run(&mut s, "edit.redo", json!({}));
+    let inked = run(&mut s, "paint.ink", json!({"x": 45, "y": 45, "color": "#00aa00", "width": 4}));
+    let inked_ids = inked["elements"].as_array().expect("Ink Bottle returns raw stroke elements");
+    assert!(!inked_ids.is_empty(), "Ink Bottle outlined the donut fill");
+    let raw_after = raw(&s);
+    assert_eq!(raw_after.iter().filter(|e| is_fill(e)).count(), 1, "donut fill stays a single fused bare fill");
+    let strokes: Vec<&Arc<Element>> = raw_after.iter().filter(|e| !is_fill(e)).collect();
+    assert!(!strokes.is_empty(), "donut has raw outline strokes after Ink Bottle");
+    for st_el in &strokes {
+        let ElementKind::Shape(sh) = &st_el.kind else { panic!("expected shape") };
+        let st = sh.stroke.as_ref().expect("raw outline carries stroke");
+        assert_eq!(st.color, anicraft_doc::Rgba::hex(0x00aa00), "Ink Bottle restyled all donut outline strokes");
+        assert!((st.width - 4.0).abs() < 1e-4, "Ink Bottle applied requested width");
+        for pl in &polylines(st_el) {
+            for &pt in &pl.points {
+                let r = pt.distance(center);
+                assert!(
+                    (r - 100.0).abs() < 1.5 || (r - 50.0).abs() < 1.5,
+                    "Ink Bottle stroke point {pt:?} (r={r:.2}) must lie on outer or inner oval, not a marquee seam"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn deleting_marquee_selected_stroke_keeps_different_fills_separate_and_respects_remaining_stroke() {
+    // Negative control 1: adjacent fills of DIFFERENT colours must NOT fuse when their separating
+    // marquee-selected stroke is deleted, while each fill heals its own marquee cut.
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 100, "fill": "#ff0000", "stroke": "#000000", "stroke_width": 2}));
+    run(&mut s, "draw.rect", json!({"x": 100, "y": 0, "w": 100, "h": 100, "fill": "#0000ff", "stroke": "#000000", "stroke_width": 2}));
+    assert_eq!(count(&s).0, 2, "starts with red and blue fills");
+
+    run(&mut s, "raw.select_rect", json!({"x0": 50, "y0": -10, "x1": 150, "y1": 110}));
+    assert_eq!(count(&s).0, 4, "marquee splits both fills");
+    run(&mut s, "element.pick", json!({"x": 75, "y": 50, "add": true}));
+    run(&mut s, "element.pick", json!({"x": 125, "y": 50, "add": true}));
+    assert!(raw(&s).iter().filter(|e| s.selection.has_id(e.id)).all(|e| !is_fill(e)));
+    run(&mut s, "edit.delete", json!({}));
+
+    let fills: Vec<Arc<Element>> = raw(&s).into_iter().filter(|e| is_fill(e)).collect();
+    assert_eq!(fills.len(), 2, "each colour fused its own marquee seam, but red and blue stayed distinct");
+    for f in &fills {
+        assert!((area(f) - 10_000.0).abs() < 2.0, "each distinct fill keeps its full 100x100 area: {}", area(f));
+    }
+
+    // Negative control 2: a remaining stroke between two same-colour fills still separates them;
+    // deleting that dividing stroke fuses them.
+    let mut t = Session::new(anicraft_doc::Document::default());
+    run(&mut t, "draw.object_drawing", json!({"on": false}));
+    run(&mut t, "draw.rect", json!({"x": 0, "y": 0, "w": 200, "h": 100, "fill": "#ff0000", "stroke": "#000000", "stroke_width": 2}));
+    run(&mut t, "draw.line", json!({"x0": 100, "y0": -10, "x1": 100, "y1": 110, "stroke": "#000000", "stroke_width": 2}));
+    assert_eq!(count(&t).0, 2, "dividing line splits the fill in two");
+
+    // Deleting an unrelated outer edge keeps the dividing stroke intact, so fills stay split.
+    run(&mut t, "element.pick", json!({"x": 50, "y": 0}));
+    run(&mut t, "edit.delete", json!({}));
+    assert_eq!(count(&t).0, 2, "remaining dividing stroke still separates the two same-colour fills");
+
+    // Deleting the dividing stroke itself fuses the two same-colour fills into one.
+    run(&mut t, "element.pick", json!({"x": 100, "y": 50}));
+    run(&mut t, "edit.delete", json!({}));
+    assert_eq!(count(&t).0, 1, "deleting the dividing stroke fuses the two adjacent same-colour fills");
+    assert!((fill_area(&t) - 20_000.0).abs() < 2.0);
+}
+
+#[test]
+fn deleting_marquee_stroke_heals_deselected_cut_on_other_shape_and_layer() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+    let l1 = s.layer;
+    // Two disjoint raw ovals on Layer 1.
+    run(&mut s, "draw.ellipse", json!({"x": 0, "y": 0, "w": 80, "h": 80, "fill": "#3366cc", "stroke": "#000000", "stroke_width": 2}));
+    run(&mut s, "draw.ellipse", json!({"x": 120, "y": 0, "w": 80, "h": 80, "fill": "#cc6633", "stroke": "#000000", "stroke_width": 2}));
+    // And another raw oval on Layer 2 crossing the same marquee's right edge.
+    let l2 = anicraft_doc::LayerId(run(&mut s, "layer.new", json!({}))["layer"].as_u64().unwrap());
+    run(&mut s, "draw.ellipse", json!({"x": 110, "y": 120, "w": 80, "h": 80, "fill": "#33aa55", "stroke": "#000000", "stroke_width": 2}));
+    let history = s.history_len();
+
+    let layer_fills = |s: &Session, l: anicraft_doc::LayerId| {
+        s.elements_on(l).into_iter().filter(|e| matches!(&e.kind, ElementKind::Shape(sh) if sh.merge && sh.fill.is_some())).count()
+    };
+    assert_eq!((layer_fills(&s, l1), layer_fills(&s, l2)), (2, 1));
+
+    // One marquee cuts all three ovals across both layers.
+    run(&mut s, "raw.select_rect", json!({"x0": 40, "y0": -10, "x1": 160, "y1": 210}));
+    assert!(layer_fills(&s, l1) > 2 && layer_fills(&s, l2) > 1, "marquee split fills on both layers");
+
+    // Keep only one stroke piece of the first oval on Layer 1 selected.
+    let keep_stroke = s
+        .elements_on(l1)
+        .into_iter()
+        .find(|e| s.selection.contains(l1, e.id) && !is_fill(e) && s.element_bounds_on(l1, e.id).center().x < 100.0)
+        .expect("a cut stroke piece on first oval")
+        .id;
+    run(&mut s, "element.select", json!({"ids": [keep_stroke.0]}));
+    run(&mut s, "edit.delete", json!({}));
+
+    assert_eq!(s.history_len(), history + 1);
+    assert_eq!(layer_fills(&s, l1), 2, "both ovals on Layer 1 healed their deselected marquee cuts");
+    assert_eq!(layer_fills(&s, l2), 1, "oval on Layer 2 healed its deselected marquee cut");
+
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.history_len(), history);
+    assert_eq!((layer_fills(&s, l1), layer_fills(&s, l2)), (2, 1));
+}
+
+#[test]
+fn lasso_cut_and_gesture_move_on_stroke_heal_deselected_fill_and_noop_keeps_provisional() {
+    let make_donut = || {
+        let mut s = Session::new(anicraft_doc::Document::default());
+        run(&mut s, "draw.object_drawing", json!({"on": false}));
+        run(&mut s, "draw.ellipse", json!({"x": 0, "y": 0, "w": 200, "h": 200, "fill": "#3366cc", "stroke": "#000000", "stroke_width": 2}));
+        run(&mut s, "draw.ellipse", json!({"x": 50, "y": 50, "w": 100, "h": 100, "fill": "#3366cc", "stroke": "#000000", "stroke_width": 2}));
+        run(&mut s, "edit.deselect", json!({}));
+        run(&mut s, "element.pick", json!({"x": 100, "y": 100}));
+        run(&mut s, "edit.delete", json!({}));
+        run(&mut s, "edit.deselect", json!({}));
+        s
+    };
+
+    // 1. Lasso selection + deselect fill + delete stroke fuses the donut fill in one undo step.
+    let mut s = make_donut();
+    let history = s.history_len();
+    run(&mut s, "raw.select_area", json!({"points": [[100, -20], [220, -20], [220, 100], [100, 100]]}));
+    assert!(count(&s).0 > 1, "lasso provisionally split the donut fill");
+    run(&mut s, "element.pick", json!({"x": 155, "y": 45, "add": true}));
+    run(&mut s, "edit.delete", json!({}));
+    assert_eq!(count(&s).0, 1, "lasso stroke delete healed the deselected donut fill");
+    assert_eq!(s.history_len(), history + 1);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(count(&s).0, 1);
+
+    // 2. edit.cut (Ctrl+X) on marquee-selected stroke fuses the donut fill and copies only strokes.
+    let mut c = make_donut();
+    let history = c.history_len();
+    run(&mut c, "raw.select_rect", json!({"x0": 100, "y0": -20, "x1": 220, "y1": 100}));
+    run(&mut c, "element.pick", json!({"x": 155, "y": 45, "add": true}));
+    run(&mut c, "edit.cut", json!({}));
+    assert_eq!(count(&c).0, 1, "Ctrl+X on stroke healed the deselected donut fill");
+    assert!(c.clipboard.elements().all(|e| !is_fill(e)), "clipboard holds only the cut strokes");
+    assert_eq!(c.history_len(), history + 1);
+    run(&mut c, "edit.undo", json!({}));
+    assert_eq!(count(&c).0, 1);
+
+    // 3. No-op command keeps the provisional cut alive with no undo step; gesture move heals the fill.
+    let mut m = make_donut();
+    m.mark_saved();
+    let history = m.history_len();
+    run(&mut m, "raw.select_rect", json!({"x0": 100, "y0": -20, "x1": 220, "y1": 100}));
+    run(&mut m, "element.pick", json!({"x": 155, "y": 45, "add": true}));
+    let cut_counts = count(&m);
+    assert!(cut_counts.0 > 1);
+    run(&mut m, "element.translate", json!({"dx": 0, "dy": 0}));
+    assert_eq!(m.history_len(), history, "no-op translate records no undo step");
+    assert!(!m.is_dirty(), "no-op translate leaves saved document clean");
+    assert_eq!(count(&m), cut_counts, "provisional cut stays intact after no-op");
+    // No-op gesture also keeps the provisional cut intact.
+    m.begin_gesture("Move");
+    m.end_gesture();
+    assert_eq!(m.history_len(), history);
+    assert!(!m.is_dirty());
+    assert_eq!(count(&m), cut_counts);
+    // Real gesture move heals the deselected donut fill and records one undo step.
+    m.begin_gesture("Move");
+    run(&mut m, "element.translate", json!({"dx": 40, "dy": 0}));
+    run(&mut m, "draw.drop", json!({}));
+    m.end_gesture();
+    assert_eq!(m.history_len(), history + 1);
+    assert_eq!(count(&m).0, 1, "moving marquee stroke healed deselected donut fill");
+    run(&mut m, "edit.undo", json!({}));
+    assert_eq!(count(&m).0, 1);
+}
+
+#[test]
+fn chained_shift_marquees_bend_float_and_symbol_picture_stay_consistent() {
+    // 1. Chained Shift-marquees remap to the original element for both heal_cut and commit healing.
+    let mut s = rect_session();
+    run(&mut s, "raw.select_rect", json!({"x0": -20, "y0": -20, "x1": 30, "y1": 100}));
+    run(&mut s, "raw.select_rect", json!({"x0": 70, "y0": -20, "x1": 120, "y1": 100, "add": true}));
+    run(&mut s, "element.pick", json!({"x": 50, "y": 40}));
+    assert_eq!(count(&s), (1, 4), "chained Shift-marquees heal cleanly on pick");
+    assert_eq!(s.selection.len(), 1, "picking unselected cut piece maps back to original fill");
+
+    run(&mut s, "raw.select_rect", json!({"x0": -20, "y0": -20, "x1": 30, "y1": 100}));
+    run(&mut s, "raw.select_rect", json!({"x0": 70, "y0": -20, "x1": 120, "y1": 100, "add": true}));
+    run(&mut s, "element.pick", json!({"x": 15, "y": 40, "add": true}));
+    run(&mut s, "element.pick", json!({"x": 85, "y": 40, "add": true}));
+    assert!(raw(&s).iter().filter(|e| s.selection.has_id(e.id)).all(|e| !is_fill(e)));
+    run(&mut s, "element.set_stroke", json!({"color": "#00aa00"}));
+    assert_eq!(count(&s).0, 1, "chained Shift-marquee commit heals all unselected fill pieces without duplication");
+    assert!((fill_area(&s) - 8000.0).abs() < 0.5, "fill area preserved: {}", fill_area(&s));
+
+    // 2. raw_grab -> begin_gesture("Bend") -> path.bend_segment keeps the grabbed id valid.
+    let mut b = Session::new(anicraft_doc::Document::default());
+    run(&mut b, "draw.object_drawing", json!({"on": false}));
+    run(&mut b, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 80, "fill": "#ff0000", "stroke": null}));
+    run(&mut b, "draw.line", json!({"x0": 150, "y0": 0, "x1": 150, "y1": 80, "stroke": "#000000"}));
+    run(&mut b, "raw.select_rect", json!({"x0": 50, "y0": -10, "x1": 180, "y1": 40}));
+    run(&mut b, "element.pick", json!({"x": 75, "y": 20, "add": true}));
+    let grabbed = b.raw_grab(Vec2::new(25.0, 0.0), 3.0, 4.5);
+    let Some((_, crate::cmds_raw::Grab::Segment { id, cmd, t, at })) = grabbed else {
+        panic!("expected Segment grab on unselected fill edge, got {grabbed:?}");
+    };
+    b.begin_gesture("Bend");
+    let bent = run(&mut b, "path.bend_segment", json!({"x": at.x, "y": at.y, "dx": 0, "dy": -15, "id": id.0, "cmd": cmd, "t": t, "merge": false}));
+    let ids: Vec<u64> = bent["changed"].as_array().unwrap().iter().filter_map(|v| v.as_u64()).collect();
+    run(&mut b, "raw.merge", json!({"ids": ids}));
+    b.end_gesture();
+    assert_eq!(count(&b).0, 1, "bending unselected cut piece succeeds and leaves one fill");
+
+    // 3. draw.float on a topmost cut stroke preserves self.floating without clobbering it.
+    let mut f = Session::new(anicraft_doc::Document::default());
+    run(&mut f, "draw.object_drawing", json!({"on": false}));
+    run(&mut f, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 80, "fill": "#ff0000", "stroke": null}));
+    run(&mut f, "draw.line", json!({"x0": 150, "y0": 0, "x1": 150, "y1": 80, "stroke": "#000000"}));
+    run(&mut f, "raw.select_rect", json!({"x0": 50, "y0": -10, "x1": 180, "y1": 40}));
+    run(&mut f, "element.pick", json!({"x": 75, "y": 20, "add": true}));
+    let floated = run(&mut f, "draw.float", json!({}));
+    assert_eq!(floated["floating"], 1);
+    assert!(f.floating.is_some(), "no-op draw.float keeps floating state intact");
+
+    // 4. Inside an open symbol, stage_picture() stays consistent with self.doc after gesture commit.
+    let mut sym = Session::new(anicraft_doc::Document::default());
+    run(&mut sym, "draw.object_drawing", json!({"on": false}));
+    run(&mut sym, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 80, "fill": "#ff0000", "stroke": "#000000"}));
+    run(&mut sym, "edit.select_all", json!({}));
+    let inst = run(&mut sym, "modify.convert_to_symbol", json!({"name": "Sym"}))["instance"].as_u64().unwrap();
+    run(&mut sym, "symbol.edit", json!({"id": inst}));
+    run(&mut sym, "raw.select_rect", json!({"x0": 0, "y0": -50, "x1": 60, "y1": 50}));
+    let fill_sel: Vec<u64> = sym.selected_elements().into_iter().filter(|(_, e)| is_fill(e)).map(|(_, e)| e.id.0).collect();
+    for fid in fill_sel {
+        run(&mut sym, "element.select", json!({"ids": [fid], "toggle": true}));
+    }
+    let pic_fills = |s: &Session| {
+        let pic = s.stage_picture();
+        let front = pic.front.as_ref().expect("open symbol front");
+        front.timeline.layers[0].keyframe_at(front.frame).unwrap().elements.iter().filter(|e| is_fill(e)).count()
+    };
+    assert!(pic_fills(&sym) > 1, "provisional cut shows split fills in picture before commit");
+    sym.begin_gesture("Move");
+    run(&mut sym, "element.translate", json!({"dx": 30, "dy": 0}));
+    run(&mut sym, "draw.drop", json!({}));
+    sym.end_gesture();
+    assert_eq!(pic_fills(&sym), 1, "open symbol stage_picture reflects healed fill after gesture commit");
+}
+
+#[test]
+fn partial_absorption_in_marquee_does_not_duplicate_fills_or_strokes_on_commit() {
+    let make_split_fill = || {
+        let mut s = Session::new(anicraft_doc::Document::default());
+        run(&mut s, "draw.object_drawing", json!({"on": false}));
+        run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 200, "h": 100, "fill": "#ff0000", "stroke": null}));
+        run(&mut s, "draw.line", json!({"x0": 100, "y0": 0, "x1": 100, "y1": 100, "stroke": "#000000", "stroke_width": 2}));
+        assert_eq!(count(&s).0, 2, "dividing stroke splits the red fill into two pieces");
+        assert!((fill_area(&s) - 20_000.0).abs() < 2.0);
+        s
+    };
+
+    // 1. Moving the marquee-cut piece away must not regenerate the absorbed half at its old spot.
+    let mut m = make_split_fill();
+    run(&mut m, "raw.select_rect", json!({"x0": 50, "y0": -10, "x1": 150, "y1": 110}));
+    m.begin_gesture("Move");
+    run(&mut m, "element.translate", json!({"dx": 0, "dy": 150}));
+    run(&mut m, "draw.drop", json!({}));
+    m.end_gesture();
+    assert!((fill_area(&m) - 20_000.0).abs() < 2.0, "move preserves exact fill area without duplication: {}", fill_area(&m));
+
+    // 2. Recoloring the marquee-cut fill must not leave an overlapping red fill underneath.
+    let mut r = make_split_fill();
+    run(&mut r, "raw.select_rect", json!({"x0": 50, "y0": -10, "x1": 150, "y1": 110}));
+    run(&mut r, "element.set_fill", json!({"color": "#00ff00"}));
+    assert!((fill_area(&r) - 20_000.0).abs() < 2.0, "recolor preserves exact fill area without overlap: {}", fill_area(&r));
+
+    // 3. Grouping the marquee-cut piece must leave only the untouched outer halves (area 10,000) on stage.
+    let mut g = make_split_fill();
+    run(&mut g, "raw.select_rect", json!({"x0": 50, "y0": -10, "x1": 150, "y1": 110}));
+    run(&mut g, "modify.group", json!({}));
+    assert!((fill_area(&g) - 10_000.0).abs() < 2.0, "group leaves exact ungrouped fill area on stage: {}", fill_area(&g));
+
+    // 4. Deselecting the fused fill while cut border strokes keep the provisional cut live, then
+    // moving the dividing stroke by dx = 10, heals both marquee seams without duplicating F0.
+    let mut d = Session::new(anicraft_doc::Document::default());
+    run(&mut d, "draw.object_drawing", json!({"on": false}));
+    run(&mut d, "draw.rect", json!({"x": 0, "y": 0, "w": 200, "h": 100, "fill": "#ff0000", "stroke": "#000000", "stroke_width": 2}));
+    run(&mut d, "draw.line", json!({"x0": 100, "y0": 0, "x1": 100, "y1": 100, "stroke": "#000000", "stroke_width": 2}));
+    assert_eq!(count(&d).0, 2);
+    run(&mut d, "raw.select_rect", json!({"x0": 50, "y0": -10, "x1": 150, "y1": 110}));
+    run(&mut d, "element.pick", json!({"x": 75, "y": 50, "add": true}));
+    assert!(raw(&d).iter().filter(|e| d.selection.has_id(e.id)).all(|e| !is_fill(e)));
+    d.begin_gesture("Move");
+    run(&mut d, "element.translate", json!({"dx": 10, "dy": 0}));
+    run(&mut d, "draw.drop", json!({}));
+    d.end_gesture();
+    assert_eq!(count(&d).0, 2, "shifted dividing stroke splits healed fill cleanly into two pieces");
+    assert!((fill_area(&d) - 20_000.0).abs() < 2.0, "moving dividing stroke preserves exact fill area: {}", fill_area(&d));
+
+    // 5. Same partial-absorption case for collinear strokes split by a crossing stroke inside the marquee.
+    let mut st = Session::new(anicraft_doc::Document::default());
+    run(&mut st, "draw.object_drawing", json!({"on": false}));
+    run(&mut st, "draw.line", json!({"x0": 0, "y0": 50, "x1": 200, "y1": 50, "stroke": "#000000", "stroke_width": 2}));
+    run(&mut st, "draw.line", json!({"x0": 100, "y0": 40, "x1": 100, "y1": 60, "stroke": "#000000", "stroke_width": 2}));
+    let pre_len: f32 = raw(&st).iter().map(|e| length(e)).sum();
+    run(&mut st, "raw.select_rect", json!({"x0": 50, "y0": 0, "x1": 150, "y1": 100}));
+    st.begin_gesture("Move");
+    run(&mut st, "element.translate", json!({"dx": 0, "dy": 150}));
+    run(&mut st, "draw.drop", json!({}));
+    st.end_gesture();
+    let post_len: f32 = raw(&st).iter().map(|e| length(e)).sum();
+    assert!((post_len - pre_len).abs() < 1.5, "moving cut collinear strokes preserves exact total stroke length: {post_len} vs {pre_len}");
+}
+
+#[test]
+fn deleting_widely_separated_raw_strokes_preserves_untouched_middle_artwork() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+
+    // Cluster A at x = 0..100 (split by stroke at x = 50).
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 100, "fill": "#ff0000", "stroke": null}));
+    run(&mut s, "draw.line", json!({"x0": 50, "y0": 0, "x1": 50, "y1": 100, "stroke": "#000000", "stroke_width": 2}));
+
+    // Untouched middle artwork at x = 500..650: one named raw shape and one turned-off fill (PaintMemory).
+    run(&mut s, "draw.rect", json!({"x": 500, "y": 0, "w": 60, "h": 60, "fill": "#00aa00", "stroke": null}));
+    let named_id = raw(&s).into_iter().find(|e| s.element_bounds(e.id).center().x > 490.0).unwrap().id;
+    {
+        let kf = s.editable_keyframe().unwrap();
+        let el = kf.elements.iter_mut().find(|e| e.id == named_id).unwrap();
+        Arc::make_mut(el).name = "KeepMe".to_string();
+    }
+    run(&mut s, "draw.rect", json!({"x": 600, "y": 0, "w": 50, "h": 50, "fill": "#aaaa00", "stroke": null}));
+    let off_id = raw(&s).into_iter().find(|e| s.element_bounds(e.id).center().x > 590.0).unwrap().id;
+    run(&mut s, "element.select", json!({"ids": [off_id.0]}));
+    run(&mut s, "element.set_fill", json!({"color": null}));
+    assert!(s.elements_on(s.layer).into_iter().any(|e| e.id == off_id), "turned-off fill raw shape exists before delete");
+
+    // Cluster B at x = 1000..1100 (split by stroke at x = 1050).
+    run(&mut s, "draw.rect", json!({"x": 1000, "y": 0, "w": 100, "h": 100, "fill": "#0000ff", "stroke": null}));
+    run(&mut s, "draw.line", json!({"x0": 1050, "y0": 0, "x1": 1050, "y1": 100, "stroke": "#000000", "stroke_width": 2}));
+
+    // Delete both widely separated dividing strokes together.
+    let stroke_a = raw(&s).into_iter().find(|e| !is_fill(e) && s.element_bounds(e.id).center().x < 200.0).unwrap().id;
+    let stroke_b = raw(&s).into_iter().find(|e| !is_fill(e) && s.element_bounds(e.id).center().x > 900.0).unwrap().id;
+    run(&mut s, "element.select", json!({"ids": [stroke_a.0, stroke_b.0]}));
+    run(&mut s, "edit.delete", json!({}));
+
+    let els = s.elements_on(s.layer);
+    let cluster_a_fills: Vec<&Arc<Element>> = els.iter().filter(|e| is_fill(e) && s.element_bounds(e.id).center().x < 200.0).collect();
+    let cluster_b_fills: Vec<&Arc<Element>> = els.iter().filter(|e| is_fill(e) && s.element_bounds(e.id).center().x > 900.0).collect();
+    assert_eq!(cluster_a_fills.len(), 1, "Cluster A fused into one fill");
+    assert_eq!(cluster_b_fills.len(), 1, "Cluster B fused into one fill");
+
+    let kept_named = els.iter().find(|e| e.id == named_id).expect("untouched middle named raw shape kept its exact ElementId");
+    assert_eq!(kept_named.name, "KeepMe", "untouched middle raw shape kept its name");
+    assert!(els.iter().any(|e| e.id == off_id), "untouched middle turned-off fill (PaintMemory) survived without being merged away");
+}
+
 // ----- the lasso (`raw.select_area`, issue #515) -------------------------------------------------
 
 #[test]
@@ -749,4 +1171,160 @@ fn raw_drag_timings() {
     time(&mut s, "selection move frame with snapping", &|s| {
         let _ = s.execute("element.translate", &json!({"dx": 0.5, "dy": 0, "snap": 10, "from": [10, 10]}));
     });
+}
+
+#[test]
+fn commit_healing_keeps_returned_command_element_ids_valid() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 80, "fill": "#cc3333", "stroke": null}));
+    // Adjacent unrelated stroke touching the left edge must not be confused with the healed fill.
+    run(&mut s, "draw.line", json!({"x0": 0, "y0": 0, "x1": 0, "y1": 80, "stroke": "#2244aa", "stroke_width": 2}));
+    let cut = run(&mut s, "raw.select_rect", json!({"x0": 50, "y0": -10, "x1": 110, "y1": 90}));
+    assert!(cut["cut"].as_u64().unwrap_or(0) >= 1);
+    let res = run(&mut s, "draw.rect", json!({"x": 60, "y": 10, "w": 20, "h": 20, "fill": "#cc3333", "stroke": null}));
+    let returned_id = res["element"].as_u64().expect("draw.rect returns element id");
+    let elements: Vec<u64> = res["elements"].as_array().expect("draw.rect returns elements").iter().filter_map(|v| v.as_u64()).collect();
+    assert!(!elements.is_empty() && elements.contains(&returned_id), "elements {elements:?} should contain {returned_id}");
+    let present = raw(&s);
+    let present_ids: Vec<u64> = present.iter().map(|e| e.id.0).collect();
+    assert!(present_ids.contains(&returned_id), "returned element id {returned_id} must still exist in keyframe {present_ids:?}");
+    let returned_el = present.iter().find(|e| e.id.0 == returned_id).unwrap();
+    assert!(is_fill(returned_el), "returned id must refer to the healed red fill, not the touching stroke");
+    for id in &elements {
+        assert!(present_ids.contains(id), "returned elements entry {id} must exist in keyframe {present_ids:?}");
+    }
+    let sel_res = s.execute_command("element.select", &json!({"ids": [returned_id]}));
+    assert!(sel_res.is_ok(), "element.select on returned id must succeed: {sel_res:?}");
+    // Consumer check: single-step undo returns cleanly to the pre-draw state.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(raw(&s).iter().filter(|e| is_fill(e)).count(), 1);
+}
+
+#[test]
+fn deleting_adjacent_stroke_keeps_touching_neighbour_name() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+    let rect_res = run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 80, "fill": "#3366cc", "stroke": null}));
+    let rect_id = rect_res["element"].as_u64().unwrap();
+    run(&mut s, "element.select", json!({"ids": [rect_id]}));
+    run(&mut s, "element.rename", json!({"name": "HeroFill"}));
+    let line_res = run(&mut s, "draw.line", json!({"x0": 100, "y0": 0, "x1": 100, "y1": 80, "stroke": "#000000", "stroke_width": 2}));
+    let line_id = line_res["element"].as_u64().unwrap();
+    run(&mut s, "element.select", json!({"ids": [line_id]}));
+    run(&mut s, "edit.delete", json!({}));
+    let names: Vec<String> = raw(&s).iter().map(|e| e.name.clone()).collect();
+    assert!(names.iter().any(|n| n == "HeroFill"), "touching neighbour lost its name: {names:?}");
+
+    // Negative control: two same-colour fills separated by a stroke fuse when the stroke is deleted,
+    // so the combined piece does not misattribute one side's name.
+    let mut s2 = Session::new(anicraft_doc::Document::default());
+    run(&mut s2, "draw.object_drawing", json!({"on": false}));
+    run(&mut s2, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 80, "fill": "#22aa44", "stroke": null}));
+    run(&mut s2, "draw.line", json!({"x0": 50, "y0": 0, "x1": 50, "y1": 80, "stroke": "#000000", "stroke_width": 2}));
+    let left_id = raw(&s2).iter().find(|e| is_fill(e)).unwrap().id.0;
+    run(&mut s2, "element.select", json!({"ids": [left_id]}));
+    run(&mut s2, "element.rename", json!({"name": "LeftGreen"}));
+    let stroke_id = raw(&s2).iter().find(|e| !is_fill(e)).unwrap().id.0;
+    run(&mut s2, "element.select", json!({"ids": [stroke_id]}));
+    run(&mut s2, "edit.delete", json!({}));
+    let fills: Vec<_> = raw(&s2).into_iter().filter(|e| is_fill(e)).collect();
+    assert_eq!(fills.len(), 1, "same-colour halves should fuse into one fill");
+    assert_eq!(fills[0].name, "", "fused fill must not inherit only one half's name");
+}
+
+#[test]
+fn deleting_adjacent_stroke_keeps_unpainted_raw_neighbour() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 80, "fill": "#3366cc", "stroke": null}));
+    let line_res = run(&mut s, "draw.line", json!({"x0": 100, "y0": 0, "x1": 100, "y1": 80, "stroke": "#000000", "stroke_width": 2}));
+    let line_id = line_res["element"].as_u64().unwrap();
+    let rect_id = raw(&s).iter().find(|e| is_fill(e)).expect("fill exists after line draw").id.0;
+    run(&mut s, "element.select", json!({"ids": [rect_id]}));
+    run(&mut s, "element.set_fill", json!({"color": null}));
+    assert!(raw(&s).iter().any(|e| e.id.0 == rect_id), "unpainted shape exists right before stroke delete");
+    run(&mut s, "element.select", json!({"ids": [line_id]}));
+    run(&mut s, "edit.delete", json!({}));
+    let present_ids: Vec<u64> = raw(&s).iter().map(|e| e.id.0).collect();
+    assert!(present_ids.contains(&rect_id), "unpainted shape {rect_id} was deleted: {present_ids:?}");
+    // Consumer check: toggling Fill back on restores the remembered colour from PaintMemory by ID.
+    run(&mut s, "element.select", json!({"ids": [rect_id]}));
+    run(&mut s, "element.set_fill", json!({"on": true}));
+    let restored = raw(&s).into_iter().find(|e| e.id.0 == rect_id).expect("shape still present after re-enabling fill");
+    assert!(is_fill(&restored), "PaintMemory should restore fill on preserved element id {rect_id}");
+}
+
+#[test]
+fn commit_healing_does_not_remap_to_touching_different_color_fill() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+    // Blue fill below, red fill above, touching along y = 80.
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 80, "w": 100, "h": 40, "fill": "#2244aa", "stroke": null}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 80, "fill": "#cc3333", "stroke": null}));
+    // Provisional marquee cut over the left half of both fills.
+    let cut = run(&mut s, "raw.select_rect", json!({"x0": -10, "y0": -10, "x1": 50, "y1": 130}));
+    assert!(cut["cut"].as_u64().unwrap_or(0) >= 1);
+    // Draw a red rect inside the left red half; commit healing remerges the right halves.
+    let res = run(&mut s, "draw.rect", json!({"x": 10, "y": 10, "w": 20, "h": 20, "fill": "#cc3333", "stroke": null}));
+    let returned_id = res["element"].as_u64().expect("draw.rect returns element id");
+    let elements: Vec<u64> = res["elements"].as_array().expect("draw.rect returns elements").iter().filter_map(|v| v.as_u64()).collect();
+    let present = raw(&s);
+    let red = anicraft_doc::Paint::Solid(anicraft_doc::Rgba::parse_hex("#cc3333").unwrap());
+    let returned_el = present.iter().find(|e| e.id.0 == returned_id).expect("returned element exists");
+    let returned_fill = match &returned_el.kind {
+        ElementKind::Shape(sh) => sh.fill.clone(),
+        _ => None,
+    };
+    assert_eq!(returned_fill, Some(red), "returned element {returned_id} must be the healed red fill");
+    assert_eq!(elements, vec![returned_id], "elements must not include the touching blue fill");
+    assert!(s.execute_command("element.select", &json!({"ids": [returned_id]})).is_ok());
+}
+
+#[test]
+fn commit_healing_keeps_exact_id_across_stroke_separated_same_color_fills() {
+    for (cut_y0, cut_y1, draw_x, draw_y, expect_cx) in [
+        (-10.0, 40.0, 110.0, 10.0, 150.0),
+        (40.0, 90.0, 110.0, 50.0, 150.0),
+        (-10.0, 40.0, 10.0, 10.0, 50.0),
+    ] {
+        let mut s = Session::new(anicraft_doc::Document::default());
+        run(&mut s, "draw.object_drawing", json!({"on": false}));
+        // Two same-colour fills separated vertically at x = 100 by a dividing black stroke.
+        run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 200, "h": 80, "fill": "#cc3333", "stroke": null}));
+        run(&mut s, "draw.line", json!({"x0": 100, "y0": 0, "x1": 100, "y1": 80, "stroke": "#000000", "stroke_width": 2}));
+        let cut = run(&mut s, "raw.select_rect", json!({"x0": -10, "y0": cut_y0, "x1": 210, "y1": cut_y1}));
+        assert!(cut["cut"].as_u64().unwrap_or(0) >= 1);
+        let res = run(&mut s, "draw.rect", json!({"x": draw_x, "y": draw_y, "w": 20, "h": 20, "fill": "#cc3333", "stroke": null}));
+        let returned_id = res["element"].as_u64().expect("draw.rect returns element id");
+        let elements: Vec<u64> = res["elements"].as_array().expect("draw.rect returns elements").iter().filter_map(|v| v.as_u64()).collect();
+        let present = raw(&s);
+        let returned_el = present.iter().find(|e| e.id.0 == returned_id).expect("returned element exists");
+        assert!(is_fill(returned_el), "returned element must be a fill");
+        let cx = match &returned_el.kind {
+            ElementKind::Shape(sh) => sh.path.bounds().transformed(&returned_el.transform).center().x,
+            other => panic!("expected raw shape, got {other:?}"),
+        };
+        assert!((cx - expect_cx).abs() < 2.0, "returned element {returned_id} center x={cx} should be near {expect_cx} (not across the dividing stroke)");
+        assert_eq!(elements, vec![returned_id], "elements {elements:?} must not include the fill across the dividing stroke");
+        assert!(s.execute_command("element.select", &json!({"ids": [returned_id]})).is_ok());
+    }
+}
+
+#[test]
+fn break_apart_fill_and_named_stroke_over_occluded_stroke_keeps_name() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+    run(&mut s, "draw.line", json!({"x0": 0, "y0": 40, "x1": 100, "y1": 40, "stroke": "#000000", "stroke_width": 2}));
+    run(&mut s, "draw.object_drawing", json!({"on": true}));
+    let f = run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 80, "fill": "#cc3333", "stroke": null}));
+    let s2 = run(&mut s, "draw.line", json!({"x0": 0, "y0": 40, "x1": 100, "y1": 40, "stroke": "#000000", "stroke_width": 2}));
+    let f_id = f["element"].as_u64().unwrap();
+    let s2_id = s2["element"].as_u64().unwrap();
+    run(&mut s, "element.select", json!({"ids": [s2_id]}));
+    run(&mut s, "element.rename", json!({"name": "TopLine"}));
+    run(&mut s, "element.select", json!({"ids": [f_id, s2_id]}));
+    run(&mut s, "modify.break_apart", json!({}));
+    let stroke_names: Vec<String> = raw(&s).iter().filter(|e| !is_fill(e)).map(|e| e.name.clone()).collect();
+    assert_eq!(stroke_names, vec!["TopLine".to_string()]);
 }

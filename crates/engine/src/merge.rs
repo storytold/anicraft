@@ -175,6 +175,8 @@ pub(crate) struct Remerged {
     pub inside: Vec<ElementId>,
     /// Each piece and the index in `parts` of its topmost source.
     pub from: Vec<(ElementId, usize)>,
+    /// Each piece and every index in `parts` that contributed to it.
+    pub sources: Vec<(ElementId, Vec<usize>)>,
     /// Destination run per output piece, in output order.
     pub piece_runs: Vec<usize>,
 }
@@ -306,9 +308,17 @@ fn remerge_doc(doc: &mut Document, parts: &[Part], cutter: Option<&Path>, run_of
     };
     // Item numbers back to part numbers (parts that are not raw shapes made no item).
     let part_of: Vec<usize> = parts.iter().enumerate().filter(|(_, p)| !matches!(p, Part::Shape(e, _) if mergeable(e).is_none())).map(|(i, _)| i).collect();
+    let mut item_pieces = vec![0usize; items.len()];
+    for piece in merged.fills.iter().chain(merged.strokes.iter()) {
+        for &src_item in &piece.items {
+            if let Some(count) = item_pieces.get_mut(src_item) {
+                *count += 1;
+            }
+        }
+    }
     let mut out: Vec<Arc<Element>> = Vec::with_capacity(merged.fills.len() + merged.strokes.len());
     let mut piece_runs = Vec::new();
-    let (mut picked, mut inside, mut from) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut picked, mut inside, mut from, mut sources) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (piece, is_fill) in merged.fills.iter().map(|p| (p, true)).chain(merged.strokes.iter().map(|p| (p, false))) {
         let (fill, stroke, color, run) = if is_fill {
             // Erased regions (and anything without a style) are left out.
@@ -333,18 +343,27 @@ fn remerge_doc(doc: &mut Document, parts: &[Part], cutter: Option<&Path>, run_of
         if piece.inside {
             inside.push(id);
         }
+        let src_parts: Vec<usize> = piece.items.iter().filter_map(|&idx| part_of.get(idx).copied()).collect();
+        let mut name = String::new();
         if let Some(&part) = part_of.get(piece.item) {
             from.push((id, part));
+            if piece.items.len() == 1
+                && item_pieces.get(piece.item) == Some(&1)
+                && let Some(Part::Shape(src, _)) = parts.get(part)
+            {
+                name = src.name.clone();
+            }
         }
+        sources.push((id, src_parts));
         out.push(Arc::new(Element {
             id,
-            name: String::new(),
+            name,
             transform: Affine::translate(c.x, c.y),
             color,
             kind: ElementKind::Shape(Shape { path: Arc::new(piece.path.transformed(&Affine::translate(-c.x, -c.y))), fill: fill.map(|f| f.transformed(&Affine::translate(-c.x, -c.y))), stroke, fill_rule: Default::default(), merge: true, warp: None, primitive: None }),
         }));
     }
-    Some(Remerged { out, picked, inside, from, piece_runs })
+    Some(Remerged { out, picked, inside, from, sources, piece_runs })
 }
 
 /// Floating and newly merged raw paint belongs on top of the raw drawing,

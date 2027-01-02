@@ -968,9 +968,40 @@ fn delete(s: &mut Session, _: &Value) -> Result<Value> {
     }
     let kf = s.editable_keyframe()?;
     let before = kf.elements.len();
-    kf.elements.retain(|e| !sel.contains(&e.id));
+    let mut removed_raw: Vec<anicraft_geom::Rect> = Vec::new();
+    kf.elements.retain(|e| {
+        if sel.contains(&e.id) {
+            if let Some(sh) = crate::merge::mergeable(e) {
+                removed_raw.push(crate::merge::reach(sh, &e.transform));
+            }
+            false
+        } else {
+            true
+        }
+    });
     let n = before - kf.elements.len();
     s.selection.clear();
+    // Deleting a raw stroke or shape can remove the boundary separating adjacent same-fill raw
+    // shapes (or leave smooth strokes ready to chain again): re-merge touching raw neighbours.
+    if !removed_raw.is_empty() {
+        let touching: Vec<ElementId> = s
+            .editable_keyframe()?
+            .elements
+            .iter()
+            .filter(|e| {
+                crate::merge::mergeable(e).is_some_and(|sh| {
+                    (sh.fill.is_some() || sh.stroke.is_some()) && {
+                        let b = crate::merge::reach(sh, &e.transform);
+                        removed_raw.iter().any(|r| !b.intersect(r).is_empty())
+                    }
+                })
+            })
+            .map(|e| e.id)
+            .collect();
+        if !touching.is_empty() {
+            crate::cmds_raw::remerge_clusters_in_place(s, &touching)?;
+        }
+    }
     Ok(json!({"deleted": n}))
 }
 

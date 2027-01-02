@@ -779,7 +779,7 @@ fn marquee_layer(s: &mut Session, r: &Rect, mut picked: Vec<ElementId>, partial:
         let cutter = Path::rect(r.min.x, r.min.y, r.width(), r.height());
         match merge::remerge_for_replace(s, &existing, &idx, &parts, Some(&cutter), None) {
             Some(rm) if !rm.inside.is_empty() => {
-                origin = rm.from.iter().filter_map(|&(piece, part)| idx.get(part).and_then(|&i| existing.get(i)).map(|e| (piece, e.id))).collect();
+                origin = rm.from.iter().filter_map(|&(piece, part)| idx.get(part).and_then(|&i| existing.get(i)).map(|e| (here, piece, e.id))).collect();
                 cut = rm.inside.len();
                 let gone: Vec<ElementId> = idx.iter().filter_map(|&i| existing.get(i)).map(|e| e.id).collect();
                 s.selection.retain(|l, id| l != here || !gone.contains(&id));
@@ -1087,7 +1087,7 @@ fn lasso_layer(s: &mut Session, cutter: &Path, mut picked: Vec<ElementId>, parti
         let parts: Vec<Part> = idx.iter().filter_map(|&i| existing.get(i)).map(|e| Part::Shape(e.as_ref(), s.selection.contains(here, e.id))).collect();
         match merge::remerge_for_replace(s, &existing, &idx, &parts, Some(cutter), None) {
             Some(rm) if !rm.inside.is_empty() => {
-                origin = rm.from.iter().filter_map(|&(piece, part)| idx.get(part).and_then(|&i| existing.get(i)).map(|e| (piece, e.id))).collect();
+                origin = rm.from.iter().filter_map(|&(piece, part)| idx.get(part).and_then(|&i| existing.get(i)).map(|e| (here, piece, e.id))).collect();
                 cut = rm.inside.len();
                 let gone: Vec<ElementId> = idx.iter().filter_map(|&i| existing.get(i)).map(|e| e.id).collect();
                 s.selection.retain(|l, id| l != here || !gone.contains(&id));
@@ -1138,12 +1138,47 @@ fn merge_cmd(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) struct RemergeMap {
     pub gone: Vec<ElementId>,
     pub from: Vec<(ElementId, ElementId)>,
+    pub replaced: Vec<(ElementId, Vec<ElementId>)>,
 }
 
 /// Merges the raw shapes `ids` again with the raw shapes they touch, keeping their stacking (an
 /// edit changed them in place). Selected shapes' pieces stay selected.
 pub(crate) fn remerge_in_place(s: &mut Session, ids: &[ElementId]) -> Result<()> {
     remerge_in_place_mapped(s, ids).map(|_| ())
+}
+
+/// Partitions `ids` into touching spatial clusters and calls [`remerge_in_place`] per cluster,
+/// so widely separated edits do not union into a single bounding box that drags untouched raw
+/// shapes in between into `planar::merge`.
+pub(crate) fn remerge_clusters_in_place(s: &mut Session, ids: &[ElementId]) -> Result<()> {
+    remerge_clusters_in_place_mapped(s, ids).map(|_| ())
+}
+
+/// [`remerge_clusters_in_place`], returning each merged cluster's replacement map.
+pub(crate) fn remerge_clusters_in_place_mapped(s: &mut Session, ids: &[ElementId]) -> Result<Vec<RemergeMap>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let items: Vec<(ElementId, Rect)> = s
+        .editable_keyframe()?
+        .elements
+        .iter()
+        .filter(|e| ids.contains(&e.id))
+        .filter_map(|e| mergeable(e).filter(|sh| sh.fill.is_some() || sh.stroke.is_some()).map(|sh| (e.id, reach(sh, &e.transform))))
+        .collect();
+    if items.is_empty() {
+        return Ok(Vec::new());
+    }
+    let boxes: Vec<Rect> = items.iter().map(|(_, b)| *b).collect();
+    let mut maps = Vec::new();
+    for group in merge::touching_groups(&boxes) {
+        let cluster: Vec<ElementId> = group.into_iter().map(|i| items[i].0).collect();
+        let map = remerge_in_place_mapped(s, &cluster)?;
+        if !map.gone.is_empty() {
+            maps.push(map);
+        }
+    }
+    Ok(maps)
 }
 
 /// [`remerge_in_place`], returning the pieces that came from `ids` when a merge happened (every
@@ -1173,19 +1208,42 @@ fn remerge_mapped(s: &mut Session, ids: &[ElementId], original: Option<&[Arc<Ele
     }
     let kf = s.editable_keyframe()?;
     let existing = kf.elements.clone();
-    let area = existing.iter().filter(|e| ids.contains(&e.id)).filter_map(|e| mergeable(e).map(|sh| reach(sh, &e.transform))).fold(Rect::EMPTY, |r, b| r.union(&b));
+    let area = existing.iter().filter(|e| ids.contains(&e.id)).filter_map(|e| mergeable(e).filter(|sh| sh.fill.is_some() || sh.stroke.is_some()).map(|sh| reach(sh, &e.transform))).fold(Rect::EMPTY, |r, b| r.union(&b));
     if area.is_empty() {
         return Ok(RemergeMap::default());
     }
-    let touching: Vec<usize> = existing.iter().enumerate().filter(|(_, e)| mergeable(e).is_some_and(|sh| !reach(sh, &e.transform).intersect(&area).is_empty())).map(|(i, _)| i).collect();
+    let touching: Vec<usize> = existing.iter().enumerate().filter(|(_, e)| mergeable(e).is_some_and(|sh| (sh.fill.is_some() || sh.stroke.is_some()) && !reach(sh, &e.transform).intersect(&area).is_empty())).map(|(i, _)| i).collect();
     let here = s.layer;
     let parts: Vec<Part> = touching.iter().filter_map(|&i| existing.get(i)).map(|e| Part::Shape(e.as_ref(), s.selection.contains(here, e.id))).collect();
     // Too much to merge at once: the shapes stay as edited.
     let Some(rm) = merge::remerge_edit(s, &existing, &touching, &parts, original) else { return Ok(RemergeMap::default()) };
     let gone: Vec<ElementId> = touching.iter().filter_map(|&i| existing.get(i)).map(|e| e.id).collect();
     let from: Vec<(ElementId, ElementId)> = rm.from.iter().filter_map(|&(piece, part)| touching.get(part).and_then(|&i| existing.get(i)).map(|e| (piece, e.id))).collect();
+    let replaced = build_remerge_replacements(&existing, &touching, &gone, &rm.sources);
     merge::replace(s, &touching, rm.piece_runs, rm.out, None)?;
     s.selection.retain(|l, id| l != here || !gone.contains(&id));
     s.selection.extend_on(here, rm.picked);
-    Ok(RemergeMap { gone, from })
+    Ok(RemergeMap { gone, from, replaced })
+}
+
+fn build_remerge_replacements(
+    existing: &[Arc<Element>],
+    touching: &[usize],
+    gone: &[ElementId],
+    sources: &[(ElementId, Vec<usize>)],
+) -> Vec<(ElementId, Vec<ElementId>)> {
+    let mut by_source: std::collections::HashMap<ElementId, Vec<ElementId>> = std::collections::HashMap::new();
+    for (piece, src_parts) in sources {
+        for &part in src_parts {
+            if let Some(&i) = touching.get(part)
+                && let Some(src_el) = existing.get(i)
+            {
+                let entry = by_source.entry(src_el.id).or_default();
+                if !entry.contains(piece) {
+                    entry.push(*piece);
+                }
+            }
+        }
+    }
+    gone.iter().copied().filter_map(|old_id| by_source.remove(&old_id).filter(|r| !r.is_empty()).map(|r| (old_id, r))).collect()
 }

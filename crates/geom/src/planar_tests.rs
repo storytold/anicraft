@@ -442,3 +442,12 @@ fn a_face_with_a_hole_and_two_disjoint_spans_survives_the_merge() {
         }
     }
 }
+
+#[test]
+fn stroke_provenance_stops_at_intervening_occluding_fill() {
+    let r = rect(0.0, 0.0, 100.0, 100.0);
+    let horiz = Path::line(Vec2::new(0.0, 50.0), Vec2::new(100.0, 50.0));
+    let m = run(&[stroked(&horiz, None, 1), fill(&r, 2), stroked(&horiz, None, 1)]);
+    assert_eq!(m.strokes.len(), 1);
+    assert_eq!(m.strokes[0].items, vec![2], "occluded stroke 0 under fill 1 must not be in stroke 2's items");
+}

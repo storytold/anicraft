@@ -566,8 +566,8 @@ pub struct Session {
     pub(crate) brought: Vec<transfer::Brought>,
 }
 
-/// Each piece of a marquee's cut, with the shape it was cut from.
-pub(crate) type CutOrigin = Vec<(ElementId, ElementId)>;
+/// Each piece of a marquee's cut, with its layer and the shape it was cut from.
+pub(crate) type CutOrigin = Vec<(LayerId, ElementId, ElementId)>;
 
 /// The fill and the stroke each shape had when it was turned off (the Fill and Stroke
 /// checkboxes in Properties), so turning it on again brings back that colour, gradient or line
@@ -615,8 +615,8 @@ struct Provisional {
     /// The document with the cut, and its state.
     cut: Document,
     state: history::StateId,
-    /// Each piece and the shape it was cut from.
-    origin: Vec<(ElementId, ElementId)>,
+    /// Each piece, with its layer and the shape it was cut from.
+    origin: CutOrigin,
     /// The pieces inside the marquee(s): while one of them is selected, the cut is in use.
     inside: Vec<ElementId>,
 }
@@ -769,7 +769,13 @@ impl Session {
                 }
                 return;
             }
-            self.provisional = None;
+            if let Some(p) = self.provisional.take()
+                && self.heal_unselected_cut_on_commit(&p, true).is_some()
+            {
+                self.state = history::fresh_state();
+                self.revision += 1;
+                self.drop_caches();
+            }
         }
         self.record(before);
     }
@@ -941,7 +947,7 @@ impl Session {
         }
         let pending = self.pending_cut.take();
         match result {
-            Ok(v) => {
+            Ok(mut v) => {
                 let changed = match &cut {
                     Some((_, doc)) => self.doc != *doc,
                     // O(changed): unchanged subtrees compare by pointer.
@@ -958,8 +964,14 @@ impl Session {
                         // A marquee's cut: provisional, no step (yet).
                         Some((origin, inside)) => self.begin_cut(before, cut.is_some(), origin, inside),
                         None => {
-                            if cut.is_some() {
-                                self.provisional = None;
+                            if cut.is_some()
+                                && let Some(p) = self.provisional.take()
+                            {
+                                let allow_remerge = params.get("merge") != Some(&Value::Bool(false));
+                                if let Some(remapped) = self.heal_unselected_cut_on_commit(&p, allow_remerge) {
+                                    remap_result_ids(&mut v, &remapped);
+                                    self.drop_caches();
+                                }
                             }
                             if self.gesture.is_none() {
                                 self.record(before);
@@ -1053,23 +1065,170 @@ impl Session {
     /// Keeps a marquee's cut provisional. `before` is the document before it; `chained` when
     /// it cut a provisional cut again (Shift), whose pieces then lead back to the shapes the
     /// first cut took.
-    fn begin_cut(&mut self, before: history::Snapshot, chained: bool, origin: Vec<(ElementId, ElementId)>, inside: Vec<ElementId>) {
+    fn begin_cut(&mut self, before: history::Snapshot, chained: bool, origin: CutOrigin, inside: Vec<ElementId>) {
         let (mut origin, mut inside) = (origin, inside);
         if chained && let Some(p) = self.provisional.take() {
             inside.extend(p.inside.iter().copied());
+            // Remember intermediate piece IDs that the second cut replaced before remapping `o.2`.
+            let replaced: Vec<(LayerId, ElementId)> = origin.iter().map(|&(l, _, src)| (l, src)).collect();
             for o in &mut origin {
-                if let Some(&(_, first)) = p.origin.iter().find(|(piece, _)| *piece == o.1) {
-                    o.1 = first;
+                if let Some(&(_, _, first)) = p.origin.iter().find(|&&(l, piece, _)| l == o.0 && piece == o.2) {
+                    o.2 = first;
                 }
             }
-            let new: Vec<ElementId> = origin.iter().map(|o| o.0).collect();
-            origin.extend(p.origin.into_iter().filter(|(piece, _)| !new.contains(piece)));
+            let new: Vec<(LayerId, ElementId)> = origin.iter().map(|&(l, piece, _)| (l, piece)).collect();
+            origin.extend(
+                p.origin
+                    .into_iter()
+                    .filter(|&(l, piece, _)| !new.contains(&(l, piece)) && !replaced.contains(&(l, piece))),
+            );
         }
         // A marquee alone leaves the document as it was saved.
         if self.saved_state == Some(before.state) {
             self.saved_state = Some(self.state);
         }
         self.provisional = Some(Provisional { before, cut: self.doc.clone(), state: self.state, origin, inside });
+    }
+
+    /// Heals provisionally cut shapes whose pieces were left unselected when an edit commits `p`:
+    /// - when all cut pieces of a pre-cut shape remain untouched on its keyframe, restores the exact
+    ///   pre-cut shape from `p.before.doc`;
+    /// - when only some of its cut pieces remain untouched (e.g. a moved piece was dropped onto one
+    ///   half), re-merges those surviving pieces in place so the marquee seam heals.
+    fn heal_unselected_cut_on_commit(
+        &mut self,
+        p: &Provisional,
+        allow_remerge: bool,
+    ) -> Option<std::collections::HashMap<ElementId, Vec<ElementId>>> {
+        if self.scene != p.before.scene || self.editing != p.before.editing || self.frame != p.before.frame {
+            return None;
+        }
+        let mut layers: Vec<LayerId> = Vec::new();
+        for &(layer, _, _) in &p.origin {
+            if !layers.contains(&layer) {
+                layers.push(layer);
+            }
+        }
+        let before_tl = crate::editing::edited(&p.before.doc, p.before.scene, &p.before.editing);
+        let cut_tl = crate::editing::edited(&p.cut, p.before.scene, &p.before.editing);
+        let mut changed = false;
+        let mut remapped: std::collections::HashMap<ElementId, Vec<ElementId>> = std::collections::HashMap::new();
+        for layer in layers {
+            let Some(before_kf) = before_tl.layer(layer).and_then(|l| l.keyframe_at(p.before.frame)) else { continue };
+            let Some(cut_kf) = cut_tl.layer(layer).and_then(|l| l.keyframe_at(p.before.frame)) else { continue };
+            let mut groups: Vec<(ElementId, Vec<ElementId>)> = Vec::new();
+            for &(l, piece, orig) in &p.origin {
+                if l != layer {
+                    continue;
+                }
+                if let Some((_, pieces)) = groups.iter_mut().find(|(o, _)| *o == orig) {
+                    if !pieces.contains(&piece) {
+                        pieces.push(piece);
+                    }
+                } else {
+                    groups.push((orig, vec![piece]));
+                }
+            }
+            // Pre-cut elements removed when the marquee/lasso cut ran.
+            let removed_before: Vec<(usize, &Arc<Element>)> = before_kf
+                .elements
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| !cut_kf.elements.iter().any(|c| c.id == e.id))
+                .collect();
+            let could_fuse_or_occlude = |orig_idx: usize, a: &Element, other_idx: usize, b: &Element| -> bool {
+                let (Some(sa), Some(sb)) = (crate::merge::mergeable(a), crate::merge::mergeable(b)) else {
+                    return false;
+                };
+                if crate::merge::reach(sa, &a.transform).intersect(&crate::merge::reach(sb, &b.transform)).is_empty() {
+                    return false;
+                }
+                (sa.fill.is_some() && sb.fill.is_some())
+                    || (sa.stroke.is_some() && sb.stroke.is_some())
+                    || (other_idx > orig_idx && sb.fill.is_some())
+            };
+            let mut remerge_ids: Vec<ElementId> = Vec::new();
+            {
+                let Ok(cur_tl) = crate::editing::edited_mut(&mut self.doc, self.scene, &self.editing) else { return changed.then_some(remapped) };
+                let Some(cur_layer) = cur_tl.layer_mut(layer) else { continue };
+                let Some(kf_idx) = cur_layer.keyframe_index_at(self.frame) else { continue };
+                let Some(kf) = cur_layer.keyframe_mut(kf_idx) else { continue };
+                for (orig, pieces) in groups {
+                    let cut_pieces: Vec<&Arc<Element>> = cut_kf.elements.iter().filter(|e| pieces.contains(&e.id)).collect();
+                    if cut_pieces.is_empty() || cut_pieces.iter().any(|e| self.selection.contains(layer, e.id)) {
+                        continue;
+                    }
+                    let mut unchanged_idx: Vec<usize> = Vec::new();
+                    let mut unchanged_ids: Vec<ElementId> = Vec::new();
+                    for (i, cur_el) in kf.elements.iter().enumerate() {
+                        if cut_pieces.iter().any(|cut_el| cur_el.id == cut_el.id && (Arc::ptr_eq(cur_el, cut_el) || cur_el == *cut_el)) {
+                            unchanged_idx.push(i);
+                            unchanged_ids.push(cur_el.id);
+                        }
+                    }
+                    if unchanged_idx.is_empty() {
+                        continue;
+                    }
+                    // Direct restoration from `before_kf` is safe only when `orig` could not have
+                    // partially fused with (or been occluded by) another removed pre-cut shape
+                    // during `planar::merge_cut`; otherwise its geometry may live in a piece
+                    // attributed to another source, so fall back to in-place re-merge.
+                    let orig_entry = before_kf.elements.iter().enumerate().find(|(_, e)| e.id == orig);
+                    let may_have_fused = orig_entry.is_none_or(|(orig_idx, orig_el)| {
+                        removed_before
+                            .iter()
+                            .any(|&(other_idx, other)| other.id != orig && could_fuse_or_occlude(orig_idx, orig_el, other_idx, other))
+                    });
+                    if !may_have_fused
+                        && unchanged_idx.len() == cut_pieces.len()
+                        && let Some((_, orig_el)) = orig_entry
+                    {
+                        let at = unchanged_idx[0];
+                        for &i in unchanged_idx.iter().rev() {
+                            kf.elements.remove(i);
+                        }
+                        kf.elements.insert(at.min(kf.elements.len()), orig_el.clone());
+                        for old_id in unchanged_ids {
+                            remapped.insert(old_id, vec![orig_el.id]);
+                        }
+                        changed = true;
+                    } else if allow_remerge {
+                        remerge_ids.extend(unchanged_ids);
+                    }
+                }
+            }
+            if !remerge_ids.is_empty() && !self.floating.as_ref().is_some_and(|f| f.items.iter().any(|&(l, _)| l == layer)) {
+                let before_remerge = self.doc.clone();
+                if let Ok(maps) = self.with_layer(layer, |s| crate::cmds_raw::remerge_clusters_in_place_mapped(s, &remerge_ids)) {
+                    for map in maps {
+                        for (old_id, repl) in map.replaced {
+                            for existing in remapped.values_mut() {
+                                if existing.contains(&old_id) {
+                                    let mut updated = Vec::new();
+                                    for &id in existing.iter() {
+                                        if id == old_id {
+                                            for &r in &repl {
+                                                if !updated.contains(&r) {
+                                                    updated.push(r);
+                                                }
+                                            }
+                                        } else if !updated.contains(&id) {
+                                            updated.push(id);
+                                        }
+                                    }
+                                    *existing = updated;
+                                }
+                            }
+                            remapped.insert(old_id, repl);
+                        }
+                    }
+                    if self.doc != before_remerge {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        changed.then_some(remapped)
     }
 
     /// Takes back a provisional cut that the selection has let go of (none of the pieces inside
@@ -1095,7 +1254,7 @@ impl Session {
         }
         let mut sel = Selection::default();
         for (layer, id) in self.selection.iter() {
-            let id = p.origin.iter().find(|(piece, _)| *piece == id).map_or(id, |o| o.1);
+            let id = p.origin.iter().find(|&&(l, piece, _)| l == layer && piece == id).map_or(id, |o| o.2);
             sel.insert(layer, id);
         }
         if self.saved_state == Some(p.state) {
@@ -1592,6 +1751,42 @@ pub fn element_label(doc: &Document, e: &Element) -> String {
         }
     };
     if e.name.is_empty() { kind } else { format!("{} ({kind})", e.name) }
+}
+
+fn remap_result_ids(v: &mut Value, remapped: &std::collections::HashMap<ElementId, Vec<ElementId>>) {
+    let Some(obj) = v.as_object_mut() else { return };
+    for key in ["element", "id", "recolored"] {
+        if let Some(id) = obj.get(key).and_then(Value::as_u64)
+            && let Some(repl) = remapped.get(&ElementId(id))
+            && let Some(&first) = repl.first()
+        {
+            obj.insert(key.into(), Value::from(first.0));
+        }
+    }
+    for key in ["elements", "ids", "changed", "created", "selected"] {
+        if let Some(arr) = obj.get(key).and_then(Value::as_array) {
+            let mut out: Vec<Value> = Vec::with_capacity(arr.len());
+            let mut seen: Vec<u64> = Vec::with_capacity(arr.len());
+            for item in arr {
+                if let Some(id) = item.as_u64() {
+                    if let Some(repl) = remapped.get(&ElementId(id)) {
+                        for &r in repl {
+                            if !seen.contains(&r.0) {
+                                seen.push(r.0);
+                                out.push(Value::from(r.0));
+                            }
+                        }
+                    } else if !seen.contains(&id) {
+                        seen.push(id);
+                        out.push(Value::from(id));
+                    }
+                } else {
+                    out.push(item.clone());
+                }
+            }
+            obj.insert(key.into(), Value::Array(out));
+        }
+    }
 }
 
 #[cfg(test)]

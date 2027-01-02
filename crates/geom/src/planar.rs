@@ -53,6 +53,8 @@ pub struct Piece {
     pub style: u32,
     pub path: Path,
     pub item: usize,
+    /// Every input item index that contributed to this piece (sorted ascending, deduplicated).
+    pub items: Vec<usize>,
     /// Inside the cutter ([`merge_cut`]); always false from [`merge`].
     pub inside: bool,
     /// For a stroke piece: the stretches of its items' paths it runs along, in order, each as
@@ -818,8 +820,9 @@ impl Map {
             .map(|&p| (0..items.len()).filter(|&i| regions[i].covers(p, items[i].fill_rule)).collect())
             .collect();
         let fill_of = |f: usize| covers[f].last().and_then(|&i| items[i].fill.map(|s| (s, i)));
-        // An edge's stroke shows unless a later fill covers both its sides.
-        let stroke_of: Vec<Option<usize>> = self
+        // An edge's stroke shows unless a later fill covers both its sides; also record the
+        // highest fill below it covering both sides, which occludes any lower stroke on this edge.
+        let stroke_of: Vec<Option<(usize, Option<usize>)>> = self
             .edges
             .iter()
             .enumerate()
@@ -827,7 +830,11 @@ impl Map {
                 let z = edge.strokes.iter().copied().filter(|&i| i < items.len()).max()?;
                 let (l, r) = (face(2 * e), face(2 * e + 1));
                 let hidden = l.zip(r).is_some_and(|(l, r)| covers[l].iter().any(|&i| i > z && covers[r].contains(&i)));
-                (!hidden).then_some(z)
+                if hidden {
+                    return None;
+                }
+                let floor = l.zip(r).and_then(|(l, r)| covers[l].iter().rev().copied().find(|&i| i < z && covers[r].contains(&i)));
+                Some((z, floor))
             })
             .collect();
         // The cutter's edges divide like a stroke that never shows.
@@ -845,14 +852,29 @@ impl Map {
         }
         let roots = group.roots();
         let gid = |f: Option<usize>| f.filter(|&f| fill_of(f).is_some()).and_then(|f| roots.get(f).copied());
-        // Each region's style and topmost item, and whether it is inside the cutter (the
-        // cutter's edges bound every region, so one sample tells).
-        let mut top: HashMap<usize, (u32, usize, bool)> = HashMap::new();
+        // Each region's style, topmost item, contributing items, and whether it is inside the
+        // cutter (the cutter's edges bound every region, so one sample tells).
+        struct FillGroup {
+            style: u32,
+            item: usize,
+            inside: bool,
+            items: Vec<usize>,
+        }
+        let mut top: HashMap<usize, FillGroup> = HashMap::new();
         for (f, sample) in samples.iter().enumerate() {
             if let (Some(g), Some((style, item))) = (gid(Some(f)), fill_of(f)) {
                 let inside = cutter.covers(*sample, FillRule::EvenOdd);
-                let t = top.entry(g).or_insert((style, item, inside));
-                t.1 = t.1.max(item);
+                let t = top.entry(g).or_insert_with(|| FillGroup { style, item, inside, items: Vec::new() });
+                t.item = t.item.max(item);
+                for &ci in covers[f].iter().rev() {
+                    if items[ci].fill == Some(style) {
+                        if !t.items.contains(&ci) {
+                            t.items.push(ci);
+                        }
+                    } else {
+                        break;
+                    }
+                }
             }
         }
         let mut out = Merged::default();
@@ -881,9 +903,12 @@ impl Map {
             match piece_of.get(&g) {
                 Some(&i) => out.fills[i].path.cmds.extend(path.cmds),
                 None => {
-                    let (style, item, inside) = top.get(&g).copied().unwrap_or((0, 0, false));
+                    let FillGroup { style, item, inside, mut items } =
+                        top.remove(&g).unwrap_or(FillGroup { style: 0, item: 0, inside: false, items: Vec::new() });
+                    items.sort_unstable();
+                    items.dedup();
                     piece_of.insert(g, out.fills.len());
-                    out.fills.push(Piece { style, path, item, inside, spans: Vec::new() });
+                    out.fills.push(Piece { style, path, item, items, inside, spans: Vec::new() });
                 }
             }
         }
@@ -893,8 +918,8 @@ impl Map {
 
     /// Visible strokes, chained through vertices where exactly two of one style meet smoothly
     /// (and never across the cutter).
-    fn strokes(&self, items: &[Item], stroke_of: &[Option<usize>], cut_edge: &[bool], cutter: &Region, segs: &[Seg], out: &mut Merged) {
-        let style = |e: usize| stroke_of[e].and_then(|z| items[z].stroke);
+    fn strokes(&self, items: &[Item], stroke_of: &[Option<(usize, Option<usize>)>], cut_edge: &[bool], cutter: &Region, segs: &[Seg], out: &mut Merged) {
+        let style = |e: usize| stroke_of[e].and_then(|(z, _)| items[z].stroke);
         let shown: Vec<Vec<Half>> = self.around.iter().map(|l| l.iter().copied().filter(|&h| style(h / 2).is_some()).collect()).collect();
         let on_cut: Vec<bool> = self.around.iter().map(|l| l.iter().any(|&h| cut_edge[h / 2])).collect();
         // The half that carries on from `h` at its end, if the run goes on.
@@ -937,11 +962,33 @@ impl Map {
                 halves.push(n);
                 h = n;
             }
-            let item = halves.iter().filter_map(|&h| stroke_of[h / 2]).max().unwrap_or(0);
+            let item = halves.iter().filter_map(|&h| stroke_of[h / 2].map(|(z, _)| z)).max().unwrap_or(0);
+            let mut piece_items: Vec<usize> = Vec::new();
+            for &h in &halves {
+                let Some((z, floor)) = stroke_of[h / 2] else { continue };
+                let mut edge_strokes: Vec<usize> =
+                    self.edges[h / 2].strokes.iter().copied().filter(|&si| si < items.len() && si <= z && items[si].stroke.is_some()).collect();
+                edge_strokes.sort_unstable_by(|a, b| b.cmp(a));
+                edge_strokes.dedup();
+                for si in edge_strokes {
+                    if floor.is_some_and(|fl| si < fl) {
+                        break;
+                    }
+                    if items[si].stroke == Some(st) {
+                        if !piece_items.contains(&si) {
+                            piece_items.push(si);
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            piece_items.sort_unstable();
+            piece_items.dedup();
             // A run along the cutter's edge counts as inside it.
             let inside = halves.iter().any(|&h| cut_edge[h / 2]) || halves.get(halves.len() / 2).is_some_and(|&h| cutter.covers(eval(&self.curve(h), 0.5), FillRule::EvenOdd));
             let (path, spans) = self.emit_spans(&halves, closed, segs);
-            out.strokes.push(Piece { style: st, path, item, inside, spans });
+            out.strokes.push(Piece { style: st, path, item, items: piece_items, inside, spans });
         }
     }
 
