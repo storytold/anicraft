@@ -1,7 +1,7 @@
-//! AniCraft legacy Flash import (layer L2): the Flash 8–CS4 era `.fla` container and its
-//! record streams.
+//! AniCraft legacy Flash import (layer L2): the `.fla` container of Flash MX 2004 to
+//! CS4 and its record streams.
 //!
-//! A `.fla` saved by Flash 8 through CS4 is an OLE2 **compound binary file** (Microsoft
+//! A `.fla` saved by any Flash before CS5 is an OLE2 **compound binary file** (Microsoft
 //! `[MS-CFB]`), unlike the zip packages Flash CS5 and Animate write (imported by `anicraft-xfl`,
 //! ADR 0009 and ADR 0054). This crate reads the container through `craft-cfb`, craft-libs'
 //! shared reader of that public specification ([`cfb`]), and exposes the document's streams
@@ -16,13 +16,17 @@
 //! instances, tweens), [`shape`] the shape records' styles and straight and curved edges,
 //! [`text`] the `CPicText` records' static and dynamic text fields, [`library`] the folders,
 //! bitmaps and sounds `Contents` lists, and [`doc`] maps them into the AniCraft model the way the
-//! XFL importer maps Animate's (ADR 0120).
+//! XFL importer maps Animate's (ADR 0120). What Flash MX 2004 and CS3 store
+//! differently is told apart by the private `layout` and read by `contents` (their `Contents`)
+//! and the record readers (ADR 0147).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 pub mod archive;
 pub mod cfb;
+mod contents;
 pub mod doc;
+mod layout;
 pub mod library;
 pub mod records;
 pub mod report;
@@ -36,12 +40,14 @@ mod tests_archive;
 #[cfg(test)]
 mod tests_bounds;
 #[cfg(test)]
+mod tests_older;
+#[cfg(test)]
 mod text_tests;
 
 pub use doc::import;
 pub use report::{ImportError, Report};
 
-/// The OLE2 compound-document magic: the first bytes of a Flash 8–CS4 `.fla`.
+/// The OLE2 compound-document magic: the first bytes of a `.fla` from before Flash CS5.
 pub const MAGIC: [u8; 8] = [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1];
 
 /// The file's first bytes are the legacy compound-binary magic (its name doesn't matter).

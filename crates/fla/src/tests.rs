@@ -1524,6 +1524,39 @@ fn media_document_with(page: Vec<u8>, with_bitmap: bool) -> Vec<u8> {
 }
 
 #[test]
+fn a_shape_filled_with_a_bitmap_shows_it_where_the_fill_places_it() {
+    use anicraft_doc::{ElementKind, Paint};
+    // The rectangle's first fill made a bitmap fill: item 7, at two pixels per image pixel,
+    // moved (10, −5) px.
+    let mut body = rectangle_body();
+    let kind = 24 + 1 + 4 + 2 + 4;
+    body[kind] = 0x40;
+    let mut placed: Vec<u8> = [40 << 16, 0, 0, 40 << 16, 200, -100i32].iter().flat_map(|v| v.to_le_bytes()).collect();
+    placed.extend(7u16.to_le_bytes());
+    body.splice(kind + 2..kind + 2, placed);
+    let page = || {
+        let mut w = Ar::new();
+        w.page(|w| {
+            w.layer("photo", 0, None, |w| w.frame(&body, &FrameSpec { duration: 1, ..FrameSpec::default() }, |_| {}));
+        });
+        w.out
+    };
+    let fills = |doc: &anicraft_doc::Document| -> Vec<Paint> {
+        scene(doc).layers[0].keyframes[0].elements.iter().filter_map(|e| match &e.kind {
+            ElementKind::Shape(s) => s.fill.clone(),
+            _ => None,
+        }).collect()
+    };
+    let (doc, report) = super::doc::import(&media_document_with(page(), true)).expect("opens");
+    let expected = Paint::Bitmap { bitmap: doc.bitmaps[0].id, repeat: true, matrix: anicraft_geom::Affine { m: [2.0, 0.0, 0.0, 2.0, 10.0, -5.0] } };
+    assert!(fills(&doc).contains(&expected), "{:?} / {:?}", fills(&doc), report.skipped);
+    // Without its image the fill is left out and said, never pointed at another bitmap.
+    let (doc, report) = super::doc::import(&media_document_with(page(), false)).expect("opens");
+    assert!(!fills(&doc).iter().any(|f| matches!(f, Paint::Bitmap { .. })));
+    assert!(report.skipped.contains_key("bitmap fills of missing bitmaps"), "{:?}", report.skipped);
+}
+
+#[test]
 fn a_button_whose_settings_do_not_decode_keeps_none_of_them_and_says_so() {
     // A nonzero word where the settings end with 0: their layout isn't the one decoded.
     let (doc, report) = super::doc::import(&media_document_with(media_page_with(0, 7), true)).expect("opens");

@@ -8,8 +8,8 @@ use std::fmt;
 pub enum ImportError {
     #[error(transparent)]
     Container(#[from] crate::cfb::Error),
-    #[error("this .fla is from an unsupported Flash version: AniCraft reads the Flash 8–CS4 era")]
-    UnsupportedVersion,
+    #[error("this .fla is from an unsupported Flash version (its contents are version {0:#04x}): AniCraft reads Flash MX 2004 to CS4")]
+    UnsupportedVersion(u8),
     #[error("this legacy Flash document is damaged: {0}")]
     BadStructure(&'static str),
 }

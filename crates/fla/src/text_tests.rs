@@ -20,6 +20,7 @@ pub(crate) struct Style {
     pub(crate) line: i16,
     pub(crate) indent: i16,
     pub(crate) letter: i16,
+    pub(crate) url: &'static str,
     pub(crate) target: &'static str,
     pub(crate) render: u8,
     pub(crate) thickness: f32,
@@ -27,7 +28,7 @@ pub(crate) struct Style {
 
 impl Default for Style {
     fn default() -> Style {
-        Style { size: 240, face: "Arial", rgba: [0, 0, 0, 255], bold: false, italic: false, kern: true, position: 0, align: 0, line: 40, indent: 0, letter: 0, target: "", render: 1, thickness: 0.0 }
+        Style { size: 240, face: "Arial", rgba: [0, 0, 0, 255], bold: false, italic: false, kern: true, position: 0, align: 0, line: 40, indent: 0, letter: 0, url: "", target: "", render: 1, thickness: 0.0 }
     }
 }
 
@@ -65,7 +66,8 @@ fn block(s: &Style) -> Vec<u8> {
     out.extend(s.indent.to_le_bytes());
     out.extend([0; 4]);
     out.extend(s.letter.to_le_bytes());
-    out.extend([0; 5]);
+    out.extend(bare(s.url));
+    out.extend([0; 4]);
     out.extend(bare(s.target));
     out.extend([0x02, s.render]);
     out.extend(s.thickness.to_le_bytes());
@@ -185,6 +187,25 @@ fn runs_keep_their_own_styles() {
     let s = &t.runs[2].style;
     assert_eq!((s.shift, s.align, s.target.as_str(), s.standard_rendering), (BaselineShift::Superscript, Alignment::Right, "_blank", true));
     assert!(!t.standard_rendering(), "the record's rendering is its first run's");
+}
+
+#[test]
+fn a_linked_text_keeps_its_words_and_its_link() {
+    let link = |url| Style { url, target: "_blank", ..Style::default() };
+    let runs = [(units("See "), Style::default()), (units("my page"), link("page.html")), (units(" or this"), link("javascript:go()"))];
+    let t = text::decode(&record(&Head::default(), &runs), 0).unwrap();
+    assert_eq!(t.runs.iter().map(|r| (r.text.as_str(), r.style.url.as_str())).collect::<Vec<_>>(), [("See ", ""), ("my page", "page.html"), (" or this", "javascript:go()")]);
+    assert_eq!(t.runs[1].style.target, "_blank");
+    assert!(t.approximations.is_empty(), "{:?}", t.approximations);
+    // An address that could run code never reaches the document, and the report says so.
+    let Some(fonts) = fonts() else { return };
+    let mut report = Report::default();
+    let (block, _) = t.block(fonts, &mut Faces::new(), &mut report).expect("a text");
+    assert_eq!(block.text, "See my page or this");
+    assert_eq!(block.styled_runs().iter().filter(|r| r.style.url == "page.html").count(), 1);
+    assert!(block.styled_runs().iter().all(|r| !r.style.url.contains("javascript")));
+    assert_eq!(report.skipped.get("links with an address AniCraft can't use (their text is kept)"), Some(&1));
+    assert_eq!(report.skipped.get("the window a link opens in (the link itself is kept)"), Some(&1));
 }
 
 #[test]

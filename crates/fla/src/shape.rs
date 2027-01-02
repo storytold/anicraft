@@ -42,7 +42,13 @@
 //! A fill is RGBA, a kind byte (00 solid, 10 linear, 12 radial) and a byte not yet
 //! understood; a gradient adds its matrix (as above), a stop count (u8), the focal point
 //! (i32, in 1/255 of the radius), four bytes (zero in every corpus file) and the stops
-//! (u8 ratio in 1/255, RGBA).
+//! (u8 ratio in 1/255, RGBA). A repeated bitmap (kind 40) adds its matrix, which scales image
+//! pixels to twips, and the media item id of its bitmap (u16). Kinds 41 to 43 weren't seen.
+//!
+//! Files from before Flash 8 differ in the styles alone ([`Styles::Older`], ADR 0147): a gradient
+//! has no focal point and no four bytes after its stop count, and a stroke is its RGBA, its
+//! width and only the first four style bytes (dash and field), with no fill of its own. Those
+//! versions had no cap, join or miter settings: every line is round.
 //!
 //! Each edge record starts with a flag byte of four 2-bit fields, low to high: the pen
 //! move, the control point, the anchor, the style change. A point field says how its
@@ -55,13 +61,15 @@
 //! to the anchor. The pen starts at the origin.
 
 use anicraft_doc::stroke_style::{DEFAULT_MITER_LIMIT, MAX_MITER_LIMIT, MIN_MITER_LIMIT};
-use anicraft_doc::{Cap, Dash, GradientStop, Join, Paint, Rgba, Shape, Stroke, StrokeStyle, MAX_FOCAL};
+use anicraft_doc::{BitmapId, Cap, Dash, GradientStop, Join, Paint, Rgba, Shape, Stroke, StrokeStyle, MAX_FOCAL};
 use anicraft_geom::{Affine, FillRule, Path, Vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Edge coordinates count 1/256 twip: this many make a pixel.
 const UNITS_PER_PX: f64 = 256.0 * 20.0;
+/// Twips in a pixel.
+const TWIPS: f32 = 20.0;
 /// Half the side of the square a gradient is defined on, in pixels (16384 twips / 20).
 const GRADIENT_HALF: f32 = 819.2;
 /// The object header between a shape's class tag and its matrix.
@@ -99,7 +107,8 @@ pub struct Edge {
 #[derive(Clone, Debug)]
 pub struct ShapeRecord {
     pub matrix: Affine,
-    /// Fill styles in index order (`None`: a gradient without stops, which draws nothing).
+    /// Fill styles in index order (`None`: a gradient without stops, which draws nothing). A
+    /// bitmap fill holds its media item id (`Contents`) until [`crate::doc`] looks it up.
     pub fills: Vec<Option<Paint>>,
     pub strokes: Vec<Stroke>,
     /// Each stroke's kind as stored, in the same order (the drawn [`Stroke`] holds what
@@ -129,6 +138,15 @@ pub enum ShapeError {
     Count,
     #[error("more styles or edges than a shape may hold")]
     TooLarge,
+}
+
+/// How a body stores its fill and stroke styles.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Styles {
+    /// Flash MX 2004.
+    Older,
+    /// Flash 8 on.
+    Flash8,
 }
 
 /// Bounded little-endian reads: every read past the end is [`ShapeError::Truncated`].
@@ -192,7 +210,7 @@ fn add(a: (i64, i64), b: (i64, i64)) -> (i64, i64) {
 }
 
 /// A fill style: RGBA, kind, a byte not yet understood, and a gradient's definition.
-fn fill(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<Option<Paint>, ShapeError> {
+fn fill(r: &mut Reader, styles: Styles, approximations: &mut Vec<&'static str>) -> Result<Option<Paint>, ShapeError> {
     let color = rgba(r.bytes()?);
     let kind = r.u8()?;
     r.u8()?; // varies on solid fills; no observed effect
@@ -201,8 +219,11 @@ fn fill(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<Option
         0x10 | 0x12 => {
             let m = r.matrix()?;
             let count = r.u8()?;
-            let focal = r.i32()? as f32 / 255.0;
-            if r.bytes::<4>()? != [0; 4] {
+            let focal = match styles {
+                Styles::Flash8 => r.i32()? as f32 / 255.0,
+                Styles::Older => 0.0,
+            };
+            if styles == Styles::Flash8 && r.bytes::<4>()? != [0; 4] {
                 approximations.push("gradient overflow and colour-space settings (drawn with the defaults)");
             }
             let mut stops = Vec::with_capacity(count as usize);
@@ -218,6 +239,12 @@ fn fill(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<Option
                 *f = if focal.is_finite() { focal.clamp(-MAX_FOCAL, MAX_FOCAL) } else { 0.0 };
             }
             Ok(Some(paint.with_frame(&m.mul(&Affine::scale(GRADIENT_HALF, GRADIENT_HALF)), None)))
+        }
+        0x40 => {
+            // The image's pixels to twips; `matrix` has already put the translation in pixels.
+            let [a, b, c, d, tx, ty] = r.matrix()?.m;
+            let matrix = Affine { m: [a / TWIPS, b / TWIPS, c / TWIPS, d / TWIPS, tx, ty] };
+            Ok(Some(Paint::Bitmap { bitmap: BitmapId(u64::from(r.u16()?)), repeat: true, matrix }))
         }
         other => Err(ShapeError::FillKind(other)),
     }
@@ -273,10 +300,16 @@ impl StrokeKind {
 
 /// A stroke style: RGBA, width in twips, ten bytes of style (dash and gap, cap, join, miter
 /// limit), then the stroke's own fill (for a solid stroke, its colour again).
-fn stroke(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<(Stroke, StrokeKind), ShapeError> {
+fn stroke(r: &mut Reader, styles: Styles, approximations: &mut Vec<&'static str>) -> Result<(Stroke, StrokeKind), ShapeError> {
     let mut color = rgba(r.bytes()?);
     let width = (r.u16()? as f32 / 20.0).clamp(0.05, 1000.0);
-    let style: [u8; 10] = r.bytes()?;
+    let style: [u8; 10] = match styles {
+        Styles::Flash8 => r.bytes()?,
+        Styles::Older => {
+            let [a, b, c, d] = r.bytes()?;
+            [a, b, c, d, 0, 0, 1, 1, 0, 0] // a round cap and join, as those versions draw
+        }
+    };
     let cap = match style[6] {
         0 => Cap::Butt,
         2 => Cap::Square,
@@ -294,8 +327,12 @@ fn stroke(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<(Str
     let kind = StrokeKind::of(&style);
     let (dash, left_out) = kind.dash();
     approximations.extend(left_out);
-    match fill(r, approximations)? {
+    if styles == Styles::Older {
+        return Ok((Stroke::new(color, width).with_style(StrokeStyle { cap, join, miter_limit, dash }), kind));
+    }
+    match fill(r, styles, approximations)? {
         Some(Paint::Solid(_)) | None => {}
+        Some(Paint::Bitmap { .. }) => approximations.push("strokes filled with a bitmap (drawn in one colour)"),
         Some(gradient) => {
             approximations.push("gradient strokes (drawn in one colour)");
             color = gradient.primary_color();
@@ -306,19 +343,19 @@ fn stroke(r: &mut Reader, approximations: &mut Vec<&'static str>) -> Result<(Str
 
 /// Decodes the shape body whose matrix ends at `at` (the offset of its `05` byte).
 pub fn decode(data: &[u8], at: usize) -> Result<ShapeRecord, ShapeError> {
-    decode_counted(data, at).0
+    decode_counted(data, at, Styles::Flash8).0
 }
 
 /// [`decode`], and how many bytes it read, whether it decoded or not: what the object walker
 /// charges a trial against its stream's work budget.
-pub(crate) fn decode_counted(data: &[u8], at: usize) -> (Result<ShapeRecord, ShapeError>, usize) {
+pub(crate) fn decode_counted(data: &[u8], at: usize, styles: Styles) -> (Result<ShapeRecord, ShapeError>, usize) {
     let Some(start) = at.checked_sub(MATRIX) else { return (Err(ShapeError::NotShape), 0) };
     let mut r = Reader { data, at: start };
-    let record = decode_in(&mut r);
+    let record = decode_in(&mut r, styles);
     (record, r.at.saturating_sub(start))
 }
 
-fn decode_in(r: &mut Reader) -> Result<ShapeRecord, ShapeError> {
+fn decode_in(r: &mut Reader, layout: Styles) -> Result<ShapeRecord, ShapeError> {
     let matrix = r.matrix()?;
     if r.u8()? != 0x05 {
         return Err(ShapeError::NotShape);
@@ -334,7 +371,7 @@ fn decode_in(r: &mut Reader) -> Result<ShapeRecord, ShapeError> {
     }
     let mut fills = Vec::with_capacity(fill_count.min(64));
     for _ in 0..fill_count {
-        fills.push(fill(r, &mut approximations)?);
+        fills.push(fill(r, layout, &mut approximations)?);
     }
     let stroke_count = r.u16()? as usize;
     if stroke_count > MAX_STYLES {
@@ -343,7 +380,7 @@ fn decode_in(r: &mut Reader) -> Result<ShapeRecord, ShapeError> {
     let mut strokes = Vec::with_capacity(stroke_count.min(64));
     let mut stroke_kinds = Vec::with_capacity(stroke_count.min(64));
     for _ in 0..stroke_count {
-        let (stroke, kind) = stroke(r, &mut approximations)?;
+        let (stroke, kind) = stroke(r, layout, &mut approximations)?;
         strokes.push(stroke);
         stroke_kinds.push(kind);
     }

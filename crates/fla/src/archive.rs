@@ -59,7 +59,19 @@
 //! object of a known class there that doesn't parse stops the skip, since what it holds took
 //! numbers that can't be counted. Nothing here panics or reads past the end; a stream that
 //! doesn't make sense is refused as a whole.
+//!
+//! The layout above is Flash 8's. Streams of Flash MX 2004 and of CS3 differ in their version
+//! bytes and a few fields: [`crate::layout`] tells them apart, and the frame fields differ like
+//! this (ADR 0147):
+//!
+//! ```text
+//! first byte   17 (MX 2004), 18 (8), 1A (CS3)
+//! the end      3 × u32 in 17; as 18 in 1A
+//! no u16 before the kind byte in MX 2004
+//! the actions  a u32 version first; version 5 (CS3) holds 4 more bytes before the script
+//! ```
 
+use crate::layout::{Layout, Record, INSTANCE_FLASH8};
 use crate::shape::{self, ShapeRecord};
 use crate::text::TextRecord;
 use anicraft_geom::Affine;
@@ -85,11 +97,10 @@ const MAX_REF_RUN: usize = 64;
 /// The base point of a page, layer or frame: none.
 const NO_POINT: [u8; 8] = [0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80];
 
-pub const KIND_PAGE: u8 = 0x07;
-pub const KIND_LAYER: u8 = 0x0B;
-pub const KIND_SHAPE: u8 = 0x03;
-pub const KIND_INSTANCE: u8 = 0x13;
-pub const KIND_BITMAP: u8 = 0x02;
+/// The first keyframe version with five closing numbers (Flash 8).
+const TAIL_FLASH8: u8 = 0x18;
+/// CS3's action block version.
+const ACTIONS_CS3: u32 = 5;
 /// A frame's sound out point when none is set (the sound plays to its end).
 pub const NO_OUT_POINT: u32 = 0x3FFF_FFFF;
 /// The first byte of a button instance's own settings, and of a movie clip's.
@@ -300,6 +311,8 @@ enum Head {
 struct Parser<'a> {
     d: &'a [u8],
     at: usize,
+    /// The stream's layout, from its first object's base version.
+    layout: Option<Layout>,
     map: Vec<Entry>,
     classes: Vec<String>,
     nodes: Vec<Node>,
@@ -318,6 +331,8 @@ struct Snap {
 }
 
 struct Base {
+    /// The kind byte its head ended with.
+    kind: u8,
     flag: u8,
     children: Vec<usize>,
     x: i32,
@@ -335,7 +350,7 @@ pub(crate) fn parse_within(data: &[u8], budget: usize) -> Result<Graph, Bad> {
     if data.first() != Some(&0x01) {
         return Err(Bad);
     }
-    let mut p = Parser { d: data, at: 1, map: vec![Entry::Null], classes: Vec::new(), nodes: Vec::new(), depth: 0, budget, trials: 0, resyncs: 0 };
+    let mut p = Parser { d: data, at: 1, layout: None, map: vec![Entry::Null], classes: Vec::new(), nodes: Vec::new(), depth: 0, budget, trials: 0, resyncs: 0 };
     let root = p.obj(None)?.ok_or(Bad)?;
     if !matches!(p.nodes.get(root), Some(Node::Page { .. })) {
         return Err(Bad);
@@ -467,9 +482,9 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// One object (`None` for the null tag). `parent` is the kind byte of the object it is a
+    /// One object (`None` for the null tag). `parent` is the class of the object it is a
     /// child of, when it is one: where an undecoded tail ends.
-    fn obj(&mut self, parent: Option<u8>) -> R<Option<usize>> {
+    fn obj(&mut self, parent: Option<Record>) -> R<Option<usize>> {
         match self.tag()? {
             Tag::Null => Ok(None),
             Tag::Ref(i) => match self.map.get(i) {
@@ -495,11 +510,15 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn body(&mut self, class: usize, parent: Option<u8>) -> R<Node> {
+    fn body(&mut self, class: usize, parent: Option<Record>) -> R<Node> {
         let name = self.classes.get(class).cloned().unwrap_or_default();
         match name.as_str() {
             "CPicPage" => {
-                let base = self.base(KIND_PAGE)?;
+                let base = self.base(Record::Page)?;
+                if !self.layout.is_some_and(Layout::has_word) {
+                    // What an older page ends with isn't decoded; nothing follows it.
+                    return Ok(Node::Page { layers: base.children });
+                }
                 self.skip(8)?;
                 let n = self.u32()?;
                 let n = self.count(n)?;
@@ -509,7 +528,7 @@ impl<'a> Parser<'a> {
             "CPicLayer" => self.layer(),
             "CPicFrame" => self.frame(),
             "CPicShape" => {
-                let base = self.base(KIND_SHAPE)?;
+                let base = self.base(Record::Shape)?;
                 let record = self.shape_body()?;
                 Ok(Node::Shape(ShapeObj { flag: base.flag, drawing_object: base.word == 1, record: Some(record), members: base.children }))
             }
@@ -554,21 +573,25 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The common head of a `CPic*` object; `kind` is the kind byte it must end with.
-    fn base(&mut self, kind: u8) -> R<Base> {
-        if self.u8()? != 0x04 {
-            return Err(Bad);
-        }
+    /// The common head of a `CPic*` object of class `record`, whose kind byte must be one its
+    /// stream's layout has. The first object's base version sets that layout.
+    fn base(&mut self, record: Record) -> R<Base> {
+        let version = self.u8()?;
+        let layout = match self.layout {
+            Some(l) if l.base() == version => l,
+            Some(_) => return Err(Bad),
+            None => *self.layout.insert(Layout::of(version).ok_or(Bad)?),
+        };
         let flag = self.u8()?;
         let mut children = Vec::new();
         loop {
             let snap = self.snap();
-            match self.obj(Some(kind)) {
+            match self.obj(Some(record)) {
                 Ok(None) => break,
                 Ok(Some(n)) => children.push(n),
                 Err(Bad) => {
                     self.restore(snap);
-                    children.push(self.skip_child(kind)?);
+                    children.push(self.skip_child(record)?);
                 }
             }
             if children.len() > MAX_OBJECTS {
@@ -577,16 +600,17 @@ impl<'a> Parser<'a> {
         }
         let x = self.i32()?;
         let y = self.i32()?;
-        let word = self.u16()?;
-        if self.u8()? != kind {
+        let word = if layout.has_word() { self.u16()? } else { 0 };
+        let kind = self.u8()?;
+        if !layout.kinds(record).contains(&kind) {
             return Err(Bad);
         }
-        Ok(Base { flag, children, x, y, word })
+        Ok(Base { kind, flag, children, x, y, word })
     }
 
     /// Skips the child object starting here (one that didn't decode): its tag, then up to
-    /// where its parent (of kind `parent`) continues. Returns its placeholder node.
-    fn skip_child(&mut self, parent: u8) -> R<usize> {
+    /// where its parent (of class `parent`) continues. Returns its placeholder node.
+    fn skip_child(&mut self, parent: Record) -> R<usize> {
         let class = match self.tag()? {
             Tag::New(c) => c,
             _ => return Err(Bad),
@@ -607,7 +631,7 @@ impl<'a> Parser<'a> {
     /// read. An object of a class declared before that doesn't parse can't be skipped: it and
     /// what it holds took numbers this pass can't count, and a later back-reference would find
     /// the wrong object, so the skip fails instead.
-    fn resync(&mut self, parent: Option<u8>) -> R<()> {
+    fn resync(&mut self, parent: Option<Record>) -> R<()> {
         let from = self.at;
         let mut numbered_to = from;
         for i in from..self.d.len() {
@@ -641,23 +665,42 @@ impl<'a> Parser<'a> {
         Err(Bad)
     }
 
-    /// Whether the parent's children end at `i`: `00 00`, then a base with no point and the
-    /// parent's kind, then the start of what that kind holds next.
-    fn parent_end_at(&self, i: usize, kind: u8) -> bool {
+    /// Whether the children of a parent of class `record` end at `i`: `00 00`, then a base with
+    /// no point and the parent's kind, then the start of what that kind holds next. A group's
+    /// point may have been moved: its own artwork must then decode, and the list of cubic hints
+    /// after it must fit. That is charged for, and when it costs more than is left the budget is
+    /// spent, so the scan this is asked from stops.
+    fn parent_end_at(&mut self, i: usize, record: Record) -> bool {
+        let Some(layout) = self.layout else { return false };
         let d = self.d;
         let at = |o: usize| i.checked_add(o).and_then(|j| d.get(j)).copied();
-        if at(0) != Some(0) || at(1) != Some(0) || at(12) != Some(kind) {
+        let word = if layout.has_word() { 2 } else { 0 };
+        let kind = 10 + word;
+        if at(0) != Some(0) || at(1) != Some(0) || !at(kind).is_some_and(|k| layout.kinds(record).contains(&k)) {
             return false;
         }
         let point = i.checked_add(2).and_then(|s| d.get(s..s.checked_add(8)?));
-        if point != Some(&NO_POINT[..]) || at(10).is_none_or(|w| w > 1) || at(11) != Some(0) {
+        let moved = point != Some(&NO_POINT[..]);
+        if (moved && record != Record::Shape) || (word != 0 && (at(10).is_none_or(|w| w > 1) || at(11) != Some(0))) {
             return false;
         }
-        match kind {
-            KIND_SHAPE => at(13 + 24) == Some(0x05),
-            KIND_LAYER => at(13) == Some(0xFF) && at(14) == Some(0xFE) && at(15) == Some(0xFF),
+        let holds = match record {
+            Record::Shape | Record::Frame => at(kind + 25) == Some(0x05),
+            Record::Layer => at(kind + 1) == Some(0xFF) && at(kind + 2) == Some(0xFE) && at(kind + 3) == Some(0xFF),
             _ => true,
+        };
+        if !holds || !moved {
+            return holds;
         }
+        let Some(body) = i.checked_add(kind + 25) else { return false };
+        let (decoded, read) = shape::decode_counted(d, body, layout.shape_styles());
+        if self.charge(read).is_err() {
+            self.budget = 0;
+            return false;
+        }
+        let Ok(record) = decoded else { return false };
+        let hints = record.end.checked_add(4).and_then(|to| d.get(record.end..to)?.first_chunk().map(|n| (to, u32::from_le_bytes(*n) as usize)));
+        hints.is_some_and(|(from, n)| n <= shape::MAX_EDGES && n.saturating_mul(32) <= d.len() - from)
     }
 
     /// Whether an object of a known class (or a new class's declaration) starts at `i`.
@@ -685,7 +728,8 @@ impl<'a> Parser<'a> {
         } else {
             return None;
         };
-        (byte(body) == Some(0x04) && byte(body + 1).is_some_and(|f| f < 0x10)).then_some(head)
+        let base = self.layout.map(Layout::base);
+        (base.is_some() && byte(body) == base && byte(body + 1).is_some_and(|f| f < 0x10)).then_some(head)
     }
 
     /// The length of a reference at `i` (`n`, or `7F FF` and a u32) to an object read before:
@@ -754,9 +798,10 @@ impl<'a> Parser<'a> {
 
     /// A shape body, or why it didn't decode.
     fn shape_body_or_why(&mut self) -> Result<ShapeRecord, shape::ShapeError> {
+        let styles = self.layout.map_or(shape::Styles::Flash8, Layout::shape_styles);
         let at05 = self.at.checked_add(24).ok_or(shape::ShapeError::Truncated)?;
         // A shape that doesn't decode is charged what it read, too.
-        let (record, read) = shape::decode_counted(self.d, at05);
+        let (record, read) = shape::decode_counted(self.d, at05, styles);
         self.charge(read).map_err(|_| shape::ShapeError::TooLarge)?;
         let record = record?;
         self.at = record.end;
@@ -769,7 +814,7 @@ impl<'a> Parser<'a> {
     }
 
     fn layer(&mut self) -> R<Node> {
-        let base = self.base(KIND_LAYER)?;
+        let base = self.base(Record::Layer)?;
         let name = self.string()?;
         let [current, hidden, locked] = self.arr::<3>()?;
         self.skip(4)?;
@@ -783,7 +828,7 @@ impl<'a> Parser<'a> {
     }
 
     fn frame(&mut self) -> R<Node> {
-        let base = self.base(KIND_SHAPE)?;
+        let base = self.base(Record::Frame)?;
         let start = self.at;
         let (raw, raw_error) = match self.shape_body_or_why() {
             Ok(r) => (Some(r), None),
@@ -801,19 +846,20 @@ impl<'a> Parser<'a> {
         Ok(Node::Frame(Box::new(f)))
     }
 
-    /// Moves to the frame fields after raw artwork that didn't decode: the first `18` from
-    /// which the fields parse and the next object (or the layer's end) follows.
+    /// Moves to the frame fields after raw artwork that didn't decode: the first version
+    /// byte from which the fields parse and the next object (or the layer's end) follows.
     fn find_frame_tail(&mut self) -> R<()> {
         let from = self.at;
+        let versions = self.layout.map_or(&[][..], Layout::frame_tails);
         for i in from..self.d.len() {
             self.budget = self.budget.checked_sub(1).ok_or(Bad)?;
-            if self.d.get(i) != Some(&0x18) || self.trials >= MAX_TRIALS {
+            if !self.d.get(i).is_some_and(|b| versions.contains(b)) || self.trials >= MAX_TRIALS {
                 continue;
             }
             self.trials += 1;
             let snap = self.snap();
             self.at = i;
-            let ok = self.frame_tail().is_ok() && self.continues_at(self.at, Some(KIND_LAYER));
+            let ok = self.frame_tail().is_ok() && self.continues_at(self.at, Some(Record::Layer));
             self.restore(snap);
             if ok {
                 self.at = i;
@@ -825,7 +871,8 @@ impl<'a> Parser<'a> {
     }
 
     fn frame_tail(&mut self) -> R<FrameRec> {
-        if self.u8()? != 0x18 {
+        let version = self.u8()?;
+        if !self.layout.is_some_and(|l| l.frame_tails().contains(&version)) {
             return Err(Bad);
         }
         let duration = self.u16()?;
@@ -845,38 +892,54 @@ impl<'a> Parser<'a> {
         let out_point = self.u32()?;
         self.skip(2)?; // the sound's zoom in the editor
         let label = self.string()?;
-        self.skip(16)?; // the frame actions' header
-        let script = self.string()?;
+        let mut f = FrameRec { duration, tween, tween_flags, ease, sound, envelope, loops, sync, in_point, out_point, label, ..FrameRec::default() };
+        f.script = self.script()?;
         self.skip(8)?;
-        let label_kind = self.u32()?;
+        f.label_kind = self.u32()?;
         self.obj(None)?; // the shape tween's cache
         self.skip(4)?;
-        let hints = match self.obj(None)? {
-            Some(list) => self.hints_of(list),
-            None => Vec::new(),
-        };
+        if let Some(list) = self.obj(None)? {
+            f.hints = self.hints_of(list);
+        }
         self.string()?;
-        let mut flags = [0u32; 5];
-        for v in flags.iter_mut() {
-            *v = self.u32()?;
+        if version < TAIL_FLASH8 {
+            self.skip(12)?;
+            return Ok(f);
         }
-        let mut eases = Vec::new();
-        if flags[4] != 0 {
-            for _ in 0..6 {
-                let n = self.u32()?;
-                let n = self.count(n)?;
-                let mut curve = Vec::with_capacity(n.min(64));
-                for _ in 0..n {
-                    let mut a = [0f64; 6];
-                    for v in a.iter_mut() {
-                        *v = self.f64()?;
-                    }
-                    curve.push(a);
+        f.eases = self.eases()?;
+        Ok(f)
+    }
+
+    /// An action block's script, on a keyframe or an instance alike: u32 version (4 MX 2004 and 8,
+    /// 5 CS3), 12 bytes, 4 more in version 5, the script.
+    fn script(&mut self) -> R<String> {
+        let version = self.u32()?;
+        self.skip(if version == ACTIONS_CS3 { 16 } else { 12 })?;
+        self.string()
+    }
+
+    /// The five numbers that close a keyframe from Flash 8 on, and the custom ease curves the
+    /// last one says follow.
+    fn eases(&mut self) -> R<Vec<Vec<[f64; 6]>>> {
+        self.skip(16)?;
+        if self.u32()? == 0 {
+            return Ok(Vec::new());
+        }
+        let mut eases = Vec::with_capacity(6);
+        for _ in 0..6 {
+            let n = self.u32()?;
+            let n = self.count(n)?;
+            let mut curve = Vec::with_capacity(n.min(64));
+            for _ in 0..n {
+                let mut a = [0f64; 6];
+                for v in a.iter_mut() {
+                    *v = self.f64()?;
                 }
-                eases.push(curve);
+                curve.push(a);
             }
+            eases.push(curve);
         }
-        Ok(FrameRec { duration, tween, tween_flags, ease, sound, envelope, loops, sync, in_point, out_point, label, label_kind, eases, raw: None, raw_error: None, hints, script, elements: Vec::new() })
+        Ok(eases)
     }
 
     /// The hints in a decoded hint list, in order.
@@ -888,10 +951,10 @@ impl<'a> Parser<'a> {
         }).collect()
     }
 
-    /// Whether the bytes at `i` are where an object's parent (of kind `parent`) continues: its
+    /// Whether the bytes at `i` are where an object's parent (of class `parent`) continues: its
     /// end or a next sibling's head, maybe behind references to objects read before (siblings
     /// too). Without a known parent, anything goes.
-    fn continues_at(&self, i: usize, parent: Option<u8>) -> bool {
+    fn continues_at(&mut self, i: usize, parent: Option<Record>) -> bool {
         let Some(k) = parent else { return true };
         let mut i = i;
         for _ in 0..=MAX_REF_RUN {
@@ -908,10 +971,10 @@ impl<'a> Parser<'a> {
 
     /// A text record (its head here), decoded by [`crate::text`]; one in a layout not seen,
     /// or that doesn't end where its parent continues, is skipped.
-    fn text(&mut self, parent: Option<u8>) -> R<Node> {
+    fn text(&mut self, parent: Option<Record>) -> R<Node> {
         // A text that doesn't decode, or doesn't end where its parent continues, is charged
         // what it read, too.
-        let (decoded, read) = crate::text::decode_counted(self.d, self.at);
+        let (decoded, read) = crate::text::decode_counted(self.d, self.at, self.layout.ok_or(Bad)?);
         self.charge(read)?;
         if let Ok(t) = decoded
             && self.continues_at(t.end, parent)
@@ -923,12 +986,12 @@ impl<'a> Parser<'a> {
         Ok(Node::Skipped("CPicText".into()))
     }
 
-    /// A bitmap instance: the common head (kind 02, no children), its matrix, its media item
+    /// A bitmap instance: the common head (no children), its matrix, its media item
     /// id and a byte (0 on every corpus instance); one in a layout not seen is skipped.
-    fn bitmap(&mut self, parent: Option<u8>) -> R<Node> {
+    fn bitmap(&mut self, parent: Option<Record>) -> R<Node> {
         let snap = self.snap();
         let decoded = (|| -> R<BitmapRec> {
-            let base = self.base(KIND_BITMAP)?;
+            let base = self.base(Record::Bitmap)?;
             if !base.children.is_empty() {
                 return Err(Bad);
             }
@@ -947,8 +1010,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn instance(&mut self, class: InstanceClass, parent: Option<u8>) -> R<Node> {
-        let base = self.base(KIND_INSTANCE)?;
+    fn instance(&mut self, class: InstanceClass, parent: Option<Record>) -> R<Node> {
+        let base = self.base(Record::Instance)?;
         let matrix = self.matrix()?;
         let first_frame = self.u16()?;
         let loop_mode = self.u16()?;
@@ -967,6 +1030,60 @@ impl<'a> Parser<'a> {
         color.tint = self.arr()?;
         let name = self.string()?;
         let item = self.u16()?;
+        let mut rec = InstanceRec {
+            class,
+            locked: base.flag & 0x04 != 0,
+            matrix,
+            point: (base.x, base.y),
+            first_frame,
+            loop_mode,
+            color,
+            name,
+            item,
+            blend: 1,
+            filters: 0,
+            script: String::new(),
+            track_as_menu: false,
+            extras_skipped: false,
+        };
+        self.persistent_data()?;
+        self.skip(1)?;
+        if base.kind >= INSTANCE_FLASH8 {
+            rec.filters = self.u8()?;
+        }
+        if rec.filters != 0 {
+            // A filter list (layout not decoded), the blend after it, and any settings.
+            self.resync(parent)?;
+            rec.extras_skipped = true;
+            return Ok(Node::Instance(Box::new(rec)));
+        }
+        if base.kind >= INSTANCE_FLASH8 {
+            rec.blend = self.u8()?;
+            self.skip(2)?;
+        }
+        if class != InstanceClass::Graphic {
+            let snap = self.snap();
+            let common_name = rec.name.clone();
+            if !self.extras(&mut rec, parent) {
+                self.restore(snap);
+                self.forget_extras(&mut rec, common_name, parent)?;
+            }
+        }
+        Ok(Node::Instance(Box::new(rec)))
+    }
+
+    /// Settings in a layout not seen: skipped whole, what they had put on `rec` too.
+    fn forget_extras(&mut self, rec: &mut InstanceRec, name: String, parent: Option<Record>) -> R<()> {
+        rec.script.clear();
+        rec.track_as_menu = false;
+        rec.name = name;
+        self.resync(parent)?;
+        rec.extras_skipped = true;
+        Ok(())
+    }
+
+    /// An instance's persistent data: three bytes, then a flag and named values.
+    fn persistent_data(&mut self) -> R<()> {
         self.skip(3)?;
         if self.u8()? != 0 {
             if self.u32()? != 1 {
@@ -981,58 +1098,18 @@ impl<'a> Parser<'a> {
                 self.string()?;
             }
         }
-        self.skip(1)?;
-        let filters = self.u8()?;
-        let mut rec = InstanceRec {
-            class,
-            locked: base.flag & 0x04 != 0,
-            matrix,
-            point: (base.x, base.y),
-            first_frame,
-            loop_mode,
-            color,
-            name,
-            item,
-            blend: 1,
-            filters,
-            script: String::new(),
-            track_as_menu: false,
-            extras_skipped: false,
-        };
-        if filters != 0 {
-            // A filter list (layout not decoded), the blend after it, and any settings.
-            self.resync(parent)?;
-            rec.extras_skipped = true;
-            return Ok(Node::Instance(Box::new(rec)));
-        }
-        rec.blend = self.u8()?;
-        self.skip(2)?;
-        if class != InstanceClass::Graphic {
-            let snap = self.snap();
-            let common_name = rec.name.clone();
-            if !self.extras(&mut rec, parent) {
-                // Settings in a layout not seen: skipped whole, the name they carried too.
-                self.restore(snap);
-                rec.script.clear();
-                rec.track_as_menu = false;
-                rec.name = common_name;
-                self.resync(parent)?;
-                rec.extras_skipped = true;
-            }
-        }
-        Ok(Node::Instance(Box::new(rec)))
+        Ok(())
     }
 
     /// A button's or movie clip's own settings after the common instance fields: whether they
     /// decoded (a movie clip's component settings after its name are skipped, and say so).
-    fn extras(&mut self, rec: &mut InstanceRec, parent: Option<u8>) -> bool {
+    fn extras(&mut self, rec: &mut InstanceRec, parent: Option<Record>) -> bool {
         let want = if rec.class == InstanceClass::Button { BUTTON_EXTRAS } else { SPRITE_EXTRAS };
         let head = (|| -> R<()> {
             if self.u8()? != want {
                 return Err(Bad);
             }
-            self.skip(16)?; // the actions' header
-            rec.script = self.string()?;
+            rec.script = self.script()?;
             if rec.class == InstanceClass::Button {
                 rec.track_as_menu = self.u8()? != 0;
             }
@@ -1087,5 +1164,22 @@ impl<'a> Parser<'a> {
         let strokes = self.u16()? as usize;
         self.skip(strokes * 10)?;
         Ok(Node::Morph)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_group_end_that_costs_more_than_the_budget_spends_it() {
+        // `00 00`, a point the artist moved, the group's kind, its matrix, then artwork cut short.
+        let flash8 = Layout::of(4).unwrap();
+        let mut d = vec![0, 0, 100, 0, 0, 0, 100, 0, 0, 0, 0, 0, flash8.kinds(Record::Shape)[0]];
+        d.extend([0; 24]);
+        d.push(0x05);
+        let mut p = Parser { d: &d, at: 0, layout: Some(flash8), map: Vec::new(), classes: Vec::new(), nodes: Vec::new(), depth: 0, budget: 3, trials: 0, resyncs: 0 };
+        assert!(!p.parent_end_at(0, Record::Shape));
+        assert_eq!(p.budget, 0, "left as it was, a scan could try the next place unpaid, and the next");
     }
 }

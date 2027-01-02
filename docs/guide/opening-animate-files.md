@@ -140,10 +140,10 @@ again to see the text as designed.
 Once you save, the `.anicraft` document keeps the letter shapes, so it looks the same on
 computers without the font.
 
-## Flash 8 to CS4 files
+## Flash MX 2004 to CS4 files
 
-A `.fla` saved by **Flash 8, CS3 or CS4** uses an older, binary format. AniCraft opens it like
-any other Animate file, untitled, so saving asks for a new `.anicraft` name.
+A `.fla` saved by **Flash MX 2004, 8, CS3 or CS4** uses an older, binary format. AniCraft
+opens it like any other Animate file, untitled, so saving asks for a new `.anicraft` name.
 
 * **What comes across**: scenes, layers and layer folders, keyframes and their timing, shapes
   with their curves, gradients and strokes (dashed and dotted ones with their pattern), groups,
@@ -151,15 +151,16 @@ any other Animate file, untitled, so saving asks for a new `.anicraft` name.
   with their eases and shape hints, static and dynamic text, bitmaps, sounds on frames, button
   names, Library folders, and the stage size and frame rate.
 * **Frame scripts** are kept exactly as written, but don't run in Test Movie.
-* **Not yet**: filters, movie clip component settings and bitmap fills are left out, and
+* **Not yet**: filters, movie clip component settings, and bitmap fills other than plain repeating
+  ones are left out, and
   ragged, stipple and hatched strokes are drawn solid. An instance with filters also loses its blend mode and is
   drawn as Normal. The report names each of them.
 
 ## Old, damaged and unusual files
 
-* A `.fla` saved by **Flash MX 2004 or earlier**, or by a version AniCraft doesn't read, can't
-  be opened yet. AniCraft says so: open it in Animate (or Flash 8 to CS4) and save it again,
-  then open that copy.
+* A `.fla` saved by **Flash MX or earlier**, or by another version AniCraft doesn't read, can't be
+  opened yet. AniCraft says so, with the version number it found: open the file in a later Flash
+  or in Animate and save it again, then open that copy.
 * A renamed `.fla` still opens; AniCraft recognises it by what is inside.
 * Flash and Animate write most `.fla` files with a small slip in the archive's closing record
   (it overstates the size of the file list). AniCraft opens them as Animate does.
