@@ -252,6 +252,50 @@ fn a_cancelled_publish_is_a_failure_with_its_report() {
 }
 
 #[test]
+fn an_interrupted_png_sequence_lists_only_the_frames_it_wrote() {
+    for cancel in [true, false] {
+        let (mut s, dir) = saved("interrupted-sequence");
+        run(&mut s, "publish.settings_set", json!({"format": "png_sequence", "from": 1, "to": 3, "scale": 0.1}));
+        let frames = dir.join("walk_frames");
+        std::fs::create_dir(&frames).unwrap();
+        let first = frames.join("frame_00002.png");
+        let stale = frames.join("frame_00004.png");
+        std::fs::write(&stale, b"previous publish").unwrap();
+        if cancel {
+            let stop = Arc::new(Control::default());
+            stop.cancel_at(1);
+            s.job = Some(stop);
+        } else {
+            // A folder at the second frame's destination makes that write fail.
+            std::fs::create_dir(frames.join("frame_00003.png")).unwrap();
+        }
+        let err = s.execute("file.publish", &json!({"formats": ["png_sequence"], "confirm": true})).unwrap_err();
+        let report = err.report().unwrap();
+        assert_eq!(report["formats"][0]["status"], if cancel { "cancelled" } else { "failed" });
+        assert_eq!(report["files"], json!([first.display().to_string()]));
+        assert_eq!(report["formats"][0]["files"], report["files"]);
+        assert!(first.is_file() && s.published.contains(&first));
+        assert!(!s.published.contains(&stale));
+        assert_eq!(std::fs::read(stale).unwrap(), b"previous publish");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_rolled_back_sprite_sheet_does_not_claim_the_old_image() {
+    let (mut s, dir) = saved("rolled-back-sheet");
+    run(&mut s, "publish.settings_set", json!({"format": "sprite_sheet", "to": 1, "scale": 0.1}));
+    let image = dir.join("walk_sheet.png");
+    std::fs::write(&image, b"old sheet").unwrap();
+    std::fs::create_dir(dir.join("walk_sheet.json")).unwrap();
+    let err = s.execute("file.publish", &json!({"formats": ["sprite_sheet"], "confirm": true})).unwrap_err();
+    assert_eq!(err.report().unwrap()["files"], json!([]));
+    assert!(!s.published.contains(&image));
+    assert_eq!(std::fs::read(image).unwrap(), b"old sheet");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_publish_that_left_artwork_out_says_so_in_the_result_and_the_summary() {
     // A frame too large to draw in one go: the exporter leaves artwork out, and the publish says so.
     let dir = temp("left-out");
