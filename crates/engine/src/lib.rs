@@ -36,6 +36,7 @@ mod cmds_retime;
 mod cmds_hints;
 mod cmds_effects;
 mod cmds_layer;
+mod cmds_layer_copy;
 pub mod cmds_symbol_frames;
 pub mod cmds_library;
 pub mod cmds_macro;
@@ -210,6 +211,7 @@ pub fn commands() -> Vec<CommandSpec> {
     v.extend(cmds_hints::specs());
     v.extend(cmds_scene::specs());
     v.extend(cmds_frames::specs());
+    v.extend(cmds_layer_copy::specs());
     v.extend(onion::specs());
     v.extend(multi::specs());
     v.extend(cmds_draw::specs());
@@ -490,6 +492,8 @@ pub struct Session {
     pub clipboard: cmds_modify::Clipboard,
     /// Copied frames (Copy Frames), separate from copied artwork.
     pub frame_clipboard: cmds_frames::FrameClipboard,
+    /// Copied layers (Copy Layers, #979), separate from copied artwork and frames.
+    pub layer_clipboard: cmds_layer_copy::LayerClipboard,
     /// A copied ease (Copy Ease, ADR 0081), for Paste Ease.
     pub ease_clipboard: Option<anicraft_doc::Easing>,
     /// A command is editing a motion tween's target (auto-key, ADR 0016).
@@ -562,8 +566,8 @@ pub struct Session {
     /// new with every New and Open. A copy remembers it, so a paste knows whether the artwork
     /// came from this document or another.
     pub origin: u64,
-    /// Symbols pastes brought in from other documents, so the same one isn't brought twice.
-    pub(crate) brought: Vec<transfer::Brought>,
+    /// Library items pastes brought in from other documents, so the same one isn't brought twice.
+    pub(crate) brought: transfer::Brought,
 }
 
 /// Each piece of a marquee's cut, with the shape it was cut from.
@@ -662,6 +666,7 @@ impl Session {
             dl_cache: RefCell::new(None),
             clipboard: cmds_modify::Clipboard::default(),
             frame_clipboard: cmds_frames::FrameClipboard::default(),
+            layer_clipboard: cmds_layer_copy::LayerClipboard::default(),
             layer_sel: Vec::new(),
             ease_clipboard: None,
             motion_edit: None,
@@ -692,7 +697,7 @@ impl Session {
             gesture_rec: 0,
             record_as: None,
             origin: transfer::fresh_origin(),
-            brought: Vec::new(),
+            brought: transfer::Brought::default(),
         }
     }
 
@@ -778,6 +783,7 @@ impl Session {
     /// the last step; an unchanged document records nothing and forgets them.
     fn record(&mut self, mut before: Snapshot) {
         if self.doc != before.doc {
+            self.layer_clipboard.edited(self.origin, before.doc.next_id);
             before.commands = self.rec.take();
             self.history.record(before, &self.doc);
         } else {
@@ -801,12 +807,14 @@ impl Session {
         let brushes = std::mem::take(&mut self.brushes);
         let filter_presets = std::mem::take(&mut self.filter_presets);
         let filter_clipboard = self.filter_clipboard.take();
+        let layer_clipboard = std::mem::take(&mut self.layer_clipboard);
         *self = Session::new(doc);
         self.recent = recent;
         self.brushes = brushes;
         self.filter_presets = filter_presets;
-        // Like copied artwork, copied filters carry across to the next document.
+        // Like copied artwork, copied filters and layers carry across to the next document.
         self.filter_clipboard = filter_clipboard;
+        self.layer_clipboard = layer_clipboard;
         // The clipboard survives New/Open, so artwork can move between documents.
         self.clipboard = clipboard;
         self.frame_clipboard = frame_clipboard;
@@ -855,6 +863,7 @@ impl Session {
         swap(&mut self.text_style, &mut from.text_style);
         swap(&mut self.clipboard, &mut from.clipboard);
         swap(&mut self.frame_clipboard, &mut from.frame_clipboard);
+        swap(&mut self.layer_clipboard, &mut from.layer_clipboard);
         swap(&mut self.ease_clipboard, &mut from.ease_clipboard);
         swap(&mut self.filter_clipboard, &mut from.filter_clipboard);
         swap(&mut self.plugins, &mut from.plugins);
@@ -1154,6 +1163,7 @@ impl Session {
             Ok(v) => {
                 // Later requests must see this change (display list, hit tests): new state.
                 if self.doc != before.doc {
+                    self.layer_clipboard.edited(self.origin, before.doc.next_id);
                     self.state = history::fresh_state();
                 }
                 self.fix_selection();
@@ -1698,6 +1708,8 @@ mod tests_bone_chain;
 mod tests_mixed_bone;
 #[cfg(test)]
 mod view_tests;
+#[cfg(test)]
+mod layer_copy_tests;
 #[cfg(test)]
 mod layer_order_tests;
 #[cfg(test)]

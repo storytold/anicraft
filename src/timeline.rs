@@ -1187,6 +1187,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 menus::cmd_item(app, ui, id);
             }
             ui.rule();
+            for id in ["layer.copy", "layer.paste", "layer.duplicate"] {
+                menus::cmd_item(app, ui, id);
+            }
+            ui.rule();
             for id in ["layer.toggle_visible", "layer.toggle_lock", "layer.toggle_outline"] {
                 menus::cmd_item(app, ui, id);
             }
