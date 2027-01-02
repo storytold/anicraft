@@ -34,7 +34,7 @@ pub(crate) const SLOTS: &[Slot] = {
         Slot { id: "warp", tools: &[Warp] },
         Slot { id: "rigging", tools: &[Bone, Bind] },
         Slot { id: "camera", tools: &[Camera] },
-        Slot { id: "navigation", tools: &[Hand] },
+        Slot { id: "navigation", tools: &[Hand, TimeScrub] },
         Slot { id: "zoom", tools: &[Zoom] },
     ]
 };
