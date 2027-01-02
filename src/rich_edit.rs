@@ -190,6 +190,12 @@ pub fn layout_job(runs: &[TextRun], last: &str, text: &str, zoom: f32, wrap: f32
 /// than firing a tool shortcut.
 fn refocus_stage_text(ctx: &egui::Context, te: &mut TextEditing) {
     let id = crate::stage::stage_text_id();
+    // Consume the Enter/Escape that ended the Properties control so the newly focused multiline
+    // stage editor does not process it in the same pass and overwrite the selected text.
+    ctx.input_mut(|i| {
+        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+        i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+    });
     if let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id) {
         let (a, b) = te.sel;
         state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(a as usize), egui::text::CCursor::new(b as usize))));
@@ -307,7 +313,32 @@ pub fn selection_rows(app: &mut App, ui: &mut egui::Ui) {
         }
         return;
     }
-    let (cp, pp) = (CharPatch::parse(&edit.params).unwrap_or_default(), ParaPatch::parse(&edit.params).unwrap_or_default());
+    let cp = match CharPatch::parse(&edit.params) {
+        Ok(cp) => cp,
+        Err(e) => {
+            app.status_err(crate::i18n::t_dyn(&e.to_string()).into_owned());
+            if let Some(te) = app.text_edit.as_mut() {
+                settle_style_snapshot(&ctx, te, numbers.active, numbers.committed);
+                if numbers.finished {
+                    refocus_stage_text(&ctx, te);
+                }
+            }
+            return;
+        }
+    };
+    let pp = match ParaPatch::parse(&edit.params) {
+        Ok(pp) => pp,
+        Err(e) => {
+            app.status_err(crate::i18n::t_dyn(&e.to_string()).into_owned());
+            if let Some(te) = app.text_edit.as_mut() {
+                settle_style_snapshot(&ctx, te, numbers.active, numbers.committed);
+                if numbers.finished {
+                    refocus_stage_text(&ctx, te);
+                }
+            }
+            return;
+        }
+    };
     if let Some(te) = app.text_edit.as_mut() {
         if let Some(resp) = &edit.field {
             if te.style_snapshot.as_ref().is_none_or(|s| s.field_id != resp.id) {

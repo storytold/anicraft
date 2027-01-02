@@ -1797,7 +1797,7 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
                 }
             }
             let mut extra = TextExtra { shift: sum.shift, underline: sum.underline, url: sum.url.clone(), indent: p0.indent, left_margin: p0.left_margin, right_margin: p0.right_margin, layout_mixed: paras.iter().any(|p| p.indent != p0.indent || p.left_margin != p0.left_margin || p.right_margin != p0.right_margin) };
-            if let Some(edit) = text_more_rows(ui, &mut extra) {
+            if let Some(edit) = ui.push_id((app.tabs.active_id(), e.id), |ui| text_more_rows(ui, &mut extra)).inner {
                 if let Some(resp) = &edit.field {
                     transform_fields(app, &[resp], edit.label, |app| {
                         app.run("text.edit", edit.params);
@@ -3147,6 +3147,15 @@ fn record_text_number(out: &mut Option<TextPropEdit>, state: Option<&mut TextNum
     }
 }
 
+#[derive(Clone, Debug)]
+struct TextLinkDraft {
+    text: String,
+    source: Option<String>,
+    edited: bool,
+    pass: u64,
+    menu_grace: u8,
+}
+
 /// Baseline shift, underline, link, indent and margin rows. Returns the edit made, as params
 /// (one key per change), with an undo label.
 pub fn text_more_rows(ui: &mut egui::Ui, x: &mut TextExtra) -> Option<TextPropEdit> {
@@ -3182,20 +3191,55 @@ pub fn text_more_rows_with(ui: &mut egui::Ui, x: &mut TextExtra, mut numbers: Op
         mixed_chars(ui, x.underline.is_none());
     });
     row_prose(ui, tr!("Link"), |ui| {
-        let mut url = x.url.clone().unwrap_or_default();
-        let r = ui.add(crate::interface::Input::new(&mut url).desired_width(170.0).mono().hint_text(if x.url.is_none() { tr!("mixed") } else { tr!("https://…") }).name(tr!("Link"))).on_hover_text(tr!("Where the characters link to in SVG and other exports; empty for no link"));
+        let id = ui.make_persistent_id("text_link");
+        let now = ui.ctx().cumulative_pass_nr();
+        let prior = ui
+            .data(|d| d.get_temp::<TextLinkDraft>(id))
+            .filter(|draft| now.saturating_sub(draft.pass) <= 1 && draft.source == x.url);
+        let had_draft = prior.is_some();
+        let mut draft = prior
+            .unwrap_or_else(|| TextLinkDraft { text: x.url.clone().unwrap_or_default(), source: x.url.clone(), edited: false, pass: now, menu_grace: 0 });
+        let r = ui
+            .add(
+                crate::interface::Input::new(&mut draft.text)
+                    .persistent_id("text_link")
+                    .desired_width(170.0)
+                    .mono()
+                    .hint_text(if x.url.is_none() { tr!("mixed") } else { tr!("https://…") })
+                    .name(tr!("Link")),
+            )
+            .on_hover_text(tr!("Where the characters link to in SVG and other exports; empty for no link"));
+        draft.edited |= r.changed();
         let escaped = crate::interface::escaped(&r);
         let entered = crate::interface::entered(&r);
+        let ended = crate::interface::edit_ended(&r);
+        let focused = crate::interface::holds_focus(&r);
+        let menu_pending = ui.data(|d| d.get_temp::<bool>(r.id.with("edit_menu_pending"))).unwrap_or(false);
+        let menu_held = menu_pending || ((had_draft || r.secondary_clicked()) && crate::interface::overlay_open(ui.ctx()));
         if let Some(state) = numbers.as_deref_mut() {
             if escaped || entered {
                 state.finished = true;
-            } else if crate::interface::edit_ended(&r) {
+            } else if ended {
                 state.keep_focus = true;
             }
         }
-        if crate::interface::edit_ended(&r) && !escaped && x.url.as_deref() != Some(url.trim()) {
-            x.url = Some(url.trim().to_string());
-            out = Some(TextPropEdit { label: tr_noop!("Text link"), params: json!({"url": url.trim()}), field: None });
+        if ended || (!focused && !menu_held && draft.menu_grace == 0 && r.changed()) {
+            ui.data_mut(|d| d.remove::<TextLinkDraft>(id));
+            if !escaped && draft.edited && x.url.as_deref() != Some(draft.text.trim()) {
+                let trimmed = draft.text.trim().to_string();
+                x.url = Some(trimmed.clone());
+                out = Some(TextPropEdit { label: tr_noop!("Text link"), params: json!({"url": trimmed}), field: None });
+            }
+        } else if focused || menu_held {
+            draft.pass = now;
+            draft.menu_grace = 2;
+            ui.data_mut(|d| d.insert_temp(id, draft));
+        } else if had_draft && draft.menu_grace > 0 {
+            draft.pass = now;
+            draft.menu_grace -= 1;
+            ui.data_mut(|d| d.insert_temp(id, draft));
+        } else {
+            ui.data_mut(|d| d.remove::<TextLinkDraft>(id));
         }
     });
     row(ui, tr!("Indent"), |ui| {
@@ -7003,5 +7047,363 @@ mod tests {
         assert!((read_at(&app, 0).1 - 80.0).abs() < 0.1, "Escape reverted frame 0 pose");
         assert!((read_at(&app, 5).1 - 80.0).abs() < 0.1, "Escape reverted frame 5 pose");
         assert_eq!(app.s.history().undo_len(), undo3, "Escape on Bone angle left zero undo steps");
+    }
+
+    /// #1173: while editing text on the stage, text typed into Link in Properties stays in the
+    /// field across frames until Enter, Escape or a focus change.
+    #[test]
+    fn text_selection_link_field_keeps_typed_text_commits_and_cancels_on_escape() {
+        use egui::accesskit::{Node, Role};
+        use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Properties);
+
+        let made = app.run("text.create", json!({"text": "Hello world", "x": 100.0, "y": 100.0})).expect("text element");
+        let text_id = anicraft_engine::doc::ElementId(made["element"].as_u64().expect("element id"));
+        let block = app
+            .s
+            .visible_elements()
+            .into_iter()
+            .find_map(|e| match &e.kind {
+                ElementKind::Text(t) if e.id == text_id => Some((**t).clone()),
+                _ => None,
+            })
+            .expect("created text block");
+        let mut te = crate::app::TextEditing::new(Pos2::new(100.0, 100.0), Some(text_id), Some(&block), &app.s.text_style);
+        te.sel = (0, 5);
+        app.text_edit = Some(te);
+
+        let input = |events: Vec<Event>, modifiers: Modifiers| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1400.0))),
+            events: std::iter::once(Event::ModifiersChanged(modifiers)).chain(events).collect(),
+            ..Default::default()
+        };
+        let frame = |ctx: &egui::Context, app: &mut App, events: Vec<Event>, modifiers: Modifiers| -> Vec<(egui::accesskit::NodeId, Node)> {
+            crate::interface::before_input(ctx, 1.0);
+            let mut out = ctx.run_ui(input(events, modifiers), |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let settle = |ctx: &egui::Context, app: &mut App| {
+            let mut nodes = Vec::new();
+            for _ in 0..4 {
+                nodes = frame(ctx, app, Vec::new(), Modifiers::NONE);
+            }
+            nodes
+        };
+        let click = |ctx: &egui::Context, app: &mut App, at: Pos2| {
+            frame(ctx, app, vec![Event::PointerMoved(at)], Modifiers::NONE);
+            frame(ctx, app, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], Modifiers::NONE);
+            frame(ctx, app, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+            settle(ctx, app)
+        };
+        let press_key = |ctx: &egui::Context, app: &mut App, key: Key| {
+            frame(ctx, app, vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+            frame(ctx, app, vec![Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+            settle(ctx, app)
+        };
+        let link_node = |nodes: &[(egui::accesskit::NodeId, Node)]| -> Node {
+            nodes
+                .iter()
+                .filter(|(_, n)| n.role() == Role::TextInput && n.label().is_some_and(|l| l.starts_with("Link")))
+                .min_by(|a, b| a.1.bounds().map_or(f64::MAX, |r| r.y0).total_cmp(&b.1.bounds().map_or(f64::MAX, |r| r.y0)))
+                .map(|(_, n)| n.clone())
+                .expect("Link text field in Properties")
+        };
+        let node_center = |n: &Node| {
+            let b = n.bounds().expect("node bounds");
+            Pos2::new(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32)
+        };
+        let runs_urls = |app: &App| -> Vec<(u32, String)> {
+            app.s
+                .visible_elements()
+                .into_iter()
+                .find_map(|e| match &e.kind {
+                    ElementKind::Text(t) if e.id == text_id => Some(t.styled_runs().into_iter().map(|r| (r.chars, r.style.url)).collect()),
+                    _ => None,
+                })
+                .expect("text block still present")
+        };
+
+        let nodes = settle(&ctx, &mut app);
+        let link_pos = node_center(&link_node(&nodes));
+        let steps_before = app.s.history().undo_len();
+
+        // Focus Link and type in two chunks separated by idle passes: text must remain in field.
+        click(&ctx, &mut app, link_pos);
+        frame(&ctx, &mut app, vec![Event::Text("https://".into())], Modifiers::NONE);
+        let nodes = settle(&ctx, &mut app);
+        assert_eq!(link_node(&nodes).value(), Some("https://"), "typed prefix survives later passes");
+        // OS window blur (e.g. Alt-Tabbing to a browser to copy a URL) must keep the draft.
+        let mut blur_in = input(vec![Event::WindowFocused(false)], Modifiers::NONE);
+        blur_in.focused = false;
+        crate::interface::before_input(&ctx, 1.0);
+        let mut out = ctx.run_ui(blur_in, |ui| app.frame(ui));
+        out.textures_delta.clear();
+        for _ in 0..3 {
+            let mut idle_blur = input(Vec::new(), Modifiers::NONE);
+            idle_blur.focused = false;
+            crate::interface::before_input(&ctx, 1.0);
+            let mut out = ctx.run_ui(idle_blur, |ui| app.frame(ui));
+            out.textures_delta.clear();
+        }
+        frame(&ctx, &mut app, vec![Event::WindowFocused(true)], Modifiers::NONE);
+        let nodes = settle(&ctx, &mut app);
+        assert_eq!(link_node(&nodes).value(), Some("https://"), "draft survives OS window focus loss");
+        frame(&ctx, &mut app, vec![Event::Text("example.com".into())], Modifiers::NONE);
+        let nodes = settle(&ctx, &mut app);
+        assert_eq!(link_node(&nodes).value(), Some("https://example.com"), "full typed URL survives later passes");
+        // Right-clicking Link to open Craft's EditMenu must keep the uncommitted draft across passes
+        // and restore focus when Escape closes the menu.
+        let link_pos = node_center(&link_node(&nodes));
+        frame(&ctx, &mut app, vec![Event::PointerMoved(link_pos)], Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerButton { pos: link_pos, button: PointerButton::Secondary, pressed: true, modifiers: Modifiers::NONE }], Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::PointerButton { pos: link_pos, button: PointerButton::Secondary, pressed: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+        let nodes = settle(&ctx, &mut app);
+        assert!(crate::interface::overlay_open(&ctx), "right-click opened Craft EditMenu overlay");
+        assert_eq!(link_node(&nodes).value(), Some("https://example.com"), "draft survives open EditMenu overlay");
+        let nodes = press_key(&ctx, &mut app, Key::Escape);
+        assert!(!crate::interface::overlay_open(&ctx), "Escape closed EditMenu overlay");
+        assert_eq!(link_node(&nodes).value(), Some("https://example.com"), "draft survives closing EditMenu with Escape");
+        assert_eq!(runs_urls(&app), vec![(11, String::new())], "uncommitted draft does not mutate the text block yet");
+
+        // Enter commits the link to only the selected 5 characters.
+        let nodes = press_key(&ctx, &mut app, Key::Enter);
+        assert_eq!(app.text_edit.as_ref().map(|t| t.text.as_str()), Some("Hello world"), "Enter in Link must not insert a newline into stage text");
+        assert_eq!(app.text_edit.as_ref().map(|t| t.sel), Some((0, 5)), "Enter in Link keeps the stage text selection intact");
+        assert_eq!(runs_urls(&app), vec![(5, "https://example.com".into()), (6, String::new())], "Enter commits link to selected characters");
+        app.s.end_gesture();
+        assert_eq!(app.s.history().undo_len(), steps_before + 1, "committing link records one undo step");
+        assert_eq!(link_node(&nodes).value(), Some("https://example.com"), "committed URL remains shown");
+        let svg = anicraft_engine::render::svg::to_svg(&anicraft_engine::doc::evaluate(&app.s.doc, 0), &app.s.doc.stage);
+        assert!(svg.contains("https://example.com"), "SVG export carries the committed text link");
+
+        // Typing more and pressing Escape discards the draft without committing or starting an edit.
+        let steps_after_enter = app.s.history().undo_len();
+        let state_after_enter = app.s.state;
+        let link_pos = node_center(&link_node(&nodes));
+        click(&ctx, &mut app, link_pos);
+        press_key(&ctx, &mut app, Key::End);
+        frame(&ctx, &mut app, vec![Event::Text("/discard".into())], Modifiers::NONE);
+        let nodes = settle(&ctx, &mut app);
+        assert_eq!(link_node(&nodes).value(), Some("https://example.com/discard"), "draft shows while editing");
+        let nodes = press_key(&ctx, &mut app, Key::Escape);
+        assert_eq!(runs_urls(&app), vec![(5, "https://example.com".into()), (6, String::new())], "Escape discards the draft");
+        assert!(!app.s.in_gesture(), "Escape opens no edit gesture");
+        assert_eq!(app.s.state, state_after_enter, "Escape leaves session state unchanged");
+        assert_eq!(app.s.history().undo_len(), steps_after_enter, "Escape adds no undo step");
+        assert_eq!(link_node(&nodes).value(), Some("https://example.com"), "field reverts to committed URL after Escape");
+
+        // Focus change (Tab) commits an edited URL as well.
+        let link_pos = node_center(&link_node(&nodes));
+        click(&ctx, &mut app, link_pos);
+        press_key(&ctx, &mut app, Key::End);
+        frame(&ctx, &mut app, vec![Event::Text("/docs".into())], Modifiers::NONE);
+        let nodes = settle(&ctx, &mut app);
+        assert_eq!(link_node(&nodes).value(), Some("https://example.com/docs"), "draft stays before Tab");
+        let nodes = press_key(&ctx, &mut app, Key::Tab);
+        assert_eq!(runs_urls(&app), vec![(5, "https://example.com/docs".into()), (6, String::new())], "Tab focus loss commits the edited link");
+        assert_eq!(link_node(&nodes).value(), Some("https://example.com/docs"));
+
+        // Unsafe URL submitted while editing on stage surfaces an error without opening a gesture.
+        app.s.end_gesture();
+        app.status = None;
+        let steps_before_bad = app.s.history().undo_len();
+        let link_pos = node_center(&link_node(&nodes));
+        click(&ctx, &mut app, link_pos);
+        press_key(&ctx, &mut app, Key::End);
+        for _ in 0..30 {
+            frame(&ctx, &mut app, vec![Event::Key { key: Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+            frame(&ctx, &mut app, vec![Event::Key { key: Key::Backspace, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+        }
+        frame(&ctx, &mut app, vec![Event::Text("javascript:alert(1)".into())], Modifiers::NONE);
+        settle(&ctx, &mut app);
+        let nodes = press_key(&ctx, &mut app, Key::Enter);
+        assert_eq!(runs_urls(&app), vec![(5, "https://example.com/docs".into()), (6, String::new())], "unsafe URL does not alter selected characters");
+        assert!(app.status.as_ref().is_some_and(|s| s.error), "unsafe URL surfaces an error while editing on stage");
+        assert!(!app.s.in_gesture(), "rejected URL opens no stray edit gesture");
+        assert_eq!(app.s.history().undo_len(), steps_before_bad, "rejected URL adds no undo step");
+        assert_eq!(link_node(&nodes).value(), Some("https://example.com/docs"), "field reverts to stored URL");
+    }
+
+    /// #1173: on a selected text block (outside stage editing), Link keeps typed text across
+    /// frames, commits on Enter, preserves mixed links when unfocused without editing, rejects
+    /// script URLs cleanly, and does not leak a stale draft to another selected text block.
+    #[test]
+    fn selected_text_block_link_field_commits_preserves_mixed_and_isolates_drafts() {
+        use egui::accesskit::{Node, Role};
+        use egui::{Event, Key, Modifiers, PointerButton, Pos2};
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Properties);
+
+        let a_id = anicraft_engine::doc::ElementId(
+            app.run(
+                "text.create",
+                json!({
+                    "text": "one two",
+                    "x": 80.0,
+                    "y": 80.0,
+                    "runs": [
+                        {"chars": 3, "url": "https://a.example"},
+                        {"chars": 4, "url": ""}
+                    ]
+                }),
+            )
+            .expect("mixed text block")["element"]
+                .as_u64()
+                .expect("a id"),
+        );
+        let b_id = anicraft_engine::doc::ElementId(
+            app.run("text.create", json!({"text": "other", "x": 80.0, "y": 200.0})).expect("second text block")["element"].as_u64().expect("b id"),
+        );
+        app.run("element.select", json!({"ids": [a_id.0]})).expect("select A");
+
+        let input = |events: Vec<Event>, modifiers: Modifiers| egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1400.0))),
+            events: std::iter::once(Event::ModifiersChanged(modifiers)).chain(events).collect(),
+            ..Default::default()
+        };
+        let frame = |ctx: &egui::Context, app: &mut App, events: Vec<Event>, modifiers: Modifiers| -> Vec<(egui::accesskit::NodeId, Node)> {
+            crate::interface::before_input(ctx, 1.0);
+            let mut out = ctx.run_ui(input(events, modifiers), |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.map(|u| u.nodes).unwrap_or_default()
+        };
+        let settle = |ctx: &egui::Context, app: &mut App| {
+            let mut nodes = Vec::new();
+            for _ in 0..4 {
+                nodes = frame(ctx, app, Vec::new(), Modifiers::NONE);
+            }
+            nodes
+        };
+        let click = |ctx: &egui::Context, app: &mut App, at: Pos2| {
+            frame(ctx, app, vec![Event::PointerMoved(at)], Modifiers::NONE);
+            frame(ctx, app, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }], Modifiers::NONE);
+            frame(ctx, app, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+            settle(ctx, app)
+        };
+        let press_key = |ctx: &egui::Context, app: &mut App, key: Key| {
+            frame(ctx, app, vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+            frame(ctx, app, vec![Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+            settle(ctx, app)
+        };
+        let link_node = |nodes: &[(egui::accesskit::NodeId, Node)]| -> Node {
+            nodes
+                .iter()
+                .find(|(_, n)| n.role() == Role::TextInput && n.label().is_some_and(|l| l.starts_with("Link")))
+                .map(|(_, n)| n.clone())
+                .expect("Link text field in Properties")
+        };
+        let node_center = |n: &Node| {
+            let b = n.bounds().expect("node bounds");
+            Pos2::new(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32)
+        };
+        let runs_urls = |app: &App, id: anicraft_engine::doc::ElementId| -> Vec<(u32, String)> {
+            app.s
+                .visible_elements()
+                .into_iter()
+                .find_map(|e| match &e.kind {
+                    ElementKind::Text(t) if e.id == id => Some(t.styled_runs().into_iter().map(|r| (r.chars, r.style.url)).collect()),
+                    _ => None,
+                })
+                .expect("text block present")
+        };
+
+        // Focus and blur a mixed Link field without typing: existing per-run URLs stay intact.
+        let nodes = settle(&ctx, &mut app);
+        let link_pos = node_center(&link_node(&nodes));
+        let steps = app.s.history().undo_len();
+        click(&ctx, &mut app, link_pos);
+        press_key(&ctx, &mut app, Key::Tab);
+        assert_eq!(runs_urls(&app, a_id), vec![(3, "https://a.example".into()), (4, String::new())], "leaving an unedited mixed Link field must not wipe links");
+        assert_eq!(app.s.history().undo_len(), steps, "no undo step when nothing was edited");
+
+        // Type a URL across passes and press Enter: whole block gets the URL.
+        let nodes = settle(&ctx, &mut app);
+        let link_pos = node_center(&link_node(&nodes));
+        click(&ctx, &mut app, link_pos);
+        frame(&ctx, &mut app, vec![Event::Text("https://whole.example".into())], Modifiers::NONE);
+        let nodes = settle(&ctx, &mut app);
+        assert_eq!(link_node(&nodes).value(), Some("https://whole.example"));
+        let nodes = press_key(&ctx, &mut app, Key::Enter);
+        assert_eq!(runs_urls(&app, a_id), vec![(7, "https://whole.example".into())]);
+        assert_eq!(link_node(&nodes).value(), Some("https://whole.example"));
+
+        // Nearby failure: an unsafe script URL is rejected by text.edit and the field reverts.
+        let link_pos = node_center(&link_node(&nodes));
+        click(&ctx, &mut app, link_pos);
+        press_key(&ctx, &mut app, Key::End);
+        for _ in 0..30 {
+            frame(&ctx, &mut app, vec![Event::Key { key: Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+            frame(&ctx, &mut app, vec![Event::Key { key: Key::Backspace, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+        }
+        frame(&ctx, &mut app, vec![Event::Text("javascript:alert(1)".into())], Modifiers::NONE);
+        settle(&ctx, &mut app);
+        let nodes = press_key(&ctx, &mut app, Key::Enter);
+        assert_eq!(runs_urls(&app, a_id), vec![(7, "https://whole.example".into())], "unsafe URL must not overwrite valid link");
+        assert!(app.status.as_ref().is_some_and(|s| s.error), "unsafe URL surfaces an error");
+        assert_eq!(link_node(&nodes).value(), Some("https://whole.example"), "field reverts to stored URL after rejection");
+
+        // Unmounting while a draft exists must not leak into another text block selected later.
+        let link_pos = node_center(&link_node(&nodes));
+        click(&ctx, &mut app, link_pos);
+        press_key(&ctx, &mut app, Key::End);
+        frame(&ctx, &mut app, vec![Event::Text("/stale".into())], Modifiers::NONE);
+        settle(&ctx, &mut app);
+        app.run("edit.deselect", json!({})).expect("deselect");
+        settle(&ctx, &mut app);
+        app.run("element.select", json!({"ids": [b_id.0]})).expect("select B");
+        let nodes = settle(&ctx, &mut app);
+        assert_eq!(link_node(&nodes).value().unwrap_or_default(), "", "stale draft from A must not appear on B");
+        assert_eq!(runs_urls(&app, b_id), vec![(5, String::new())]);
+
+        // Clearing an existing link to empty and pressing Enter removes the link.
+        app.run("element.select", json!({"ids": [a_id.0]})).expect("re-select A");
+        let nodes = settle(&ctx, &mut app);
+        let link_pos = node_center(&link_node(&nodes));
+        click(&ctx, &mut app, link_pos);
+        press_key(&ctx, &mut app, Key::End);
+        for _ in 0..30 {
+            frame(&ctx, &mut app, vec![Event::Key { key: Key::Backspace, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+            frame(&ctx, &mut app, vec![Event::Key { key: Key::Backspace, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+        }
+        settle(&ctx, &mut app);
+        let nodes = press_key(&ctx, &mut app, Key::Enter);
+        assert_eq!(runs_urls(&app, a_id), vec![(7, String::new())], "clearing Link removes the URL");
+        assert_eq!(link_node(&nodes).value().unwrap_or_default(), "");
+
+        // Switching open document tabs with Ctrl+Tab must not leak an uncommitted draft into a
+        // text block with the same per-document ElementId in another tab.
+        app.tabs.keep_first();
+        app.perform("file.new", json!({}));
+        assert_eq!(app.tabs.len(), 2, "second document tab opened");
+        let tab1_id = anicraft_engine::doc::ElementId(
+            app.run("text.create", json!({"text": "Doc one", "x": 80.0, "y": 80.0})).expect("tab 1 text")["element"].as_u64().expect("tab1 id"),
+        );
+        assert_eq!(tab1_id, a_id, "new tab reuses per-document ElementId");
+        app.run("element.select", json!({"ids": [tab1_id.0]})).expect("select tab 1 text");
+        assert!(crate::tabs::activate(&mut app, 0));
+        app.run("element.select", json!({"ids": [a_id.0]})).expect("select tab 0 text");
+        let nodes = settle(&ctx, &mut app);
+        let link_pos = node_center(&link_node(&nodes));
+        click(&ctx, &mut app, link_pos);
+        frame(&ctx, &mut app, vec![Event::Text("https://tab0.example".into())], Modifiers::NONE);
+        let nodes = settle(&ctx, &mut app);
+        assert_eq!(link_node(&nodes).value(), Some("https://tab0.example"));
+        // Ctrl+Tab switches to tab 1 while tab 0's Link field still has an uncommitted draft.
+        let ctrl = Modifiers { ctrl: true, ..Modifiers::NONE };
+        frame(&ctx, &mut app, vec![Event::Key { key: Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: ctrl }], ctrl);
+        frame(&ctx, &mut app, vec![Event::Key { key: Key::Tab, physical_key: None, pressed: false, repeat: false, modifiers: ctrl }], ctrl);
+        let nodes = settle(&ctx, &mut app);
+        assert_eq!(app.tabs.active(), 1, "Ctrl+Tab switched to tab 1");
+        assert_eq!(link_node(&nodes).value().unwrap_or_default(), "", "tab 0 Link draft must not leak into tab 1");
+        let _ = press_key(&ctx, &mut app, Key::Enter);
+        assert_eq!(runs_urls(&app, tab1_id), vec![(7, String::new())], "Enter in tab 1 must not commit tab 0 draft");
     }
 }
