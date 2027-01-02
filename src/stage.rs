@@ -336,11 +336,16 @@ pub(crate) fn is_move_drag(drag: Drag) -> bool {
     matches!(drag, Drag::Move { .. } | Drag::SnapMove { .. } | Drag::MultiMove { .. } | Drag::Transform { kind: XfKind::Move, .. } | Drag::MultiTransform { kind: XfKind::Move, .. })
 }
 
-/// Whether selection boxes and raw-shape stipple show on the stage: hidden while a Selection-tool
-/// move holds the artwork (#592), shown again on release. Free Transform keeps its box and
-/// handles while its body is dragged, as Animate does; only the ghost marks the move there.
+/// Whether selection boxes show on the stage: hidden while a Selection-tool move holds the
+/// artwork (#592), shown again on release. Free Transform keeps its box and handles while its
+/// body is dragged, as Animate does; only the ghost marks the move there.
 pub(crate) fn show_selection_chrome(drag: Drag) -> bool {
     !matches!(drag, Drag::Move { .. } | Drag::SnapMove { .. } | Drag::MultiMove { .. })
+}
+
+/// Whether `tool` marks selected raw artwork with stipple instead of a box of its own (#1119).
+fn stipples_raw_artwork(tool: Tool) -> bool {
+    matches!(tool, Tool::Select | Tool::Lasso | Tool::Transform)
 }
 
 /// Captures a faint press-position snapshot of the selected artwork when a move drag begins
@@ -1684,11 +1689,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let transforming = app.tool == Tool::Transform;
     // An open envelope (ADR 0080) shows its mesh instead of boxes.
     let enveloped = crate::shape_envelope::shown(app).is_some() || crate::shape_distort::shown(app).is_some();
-    // Hide selection boxes and stipple during a Selection-tool move drag (#592).
+    // Hide selection boxes during a Selection-tool move drag, and stipple during any (#592).
     let show_chrome = show_selection_chrome(app.drag);
     // Selected raw fills and strokes (ADRs 0031, 0041) show an
     // Animate-style stipple overlay instead of a bounding box.
-    if show_edges && show_chrome && matches!(app.tool, Tool::Select | Tool::Lasso) && !preview {
+    if show_edges && !is_move_drag(app.drag) && stipples_raw_artwork(app.tool) && !(transforming && enveloped) && !preview {
         let gap = dot_gap_points(ppp);
         let to_px = Affine::translate(origin.x, origin.y)
             .mul(&Affine::scale(zoom, zoom));
@@ -1833,7 +1838,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // Transform shows the fill's handles (ADR 0074).
             continue;
         }
-        if matches!(app.tool, Tool::Select | Tool::Lasso) && raw.contains(&(layer, id)) {
+        if stipples_raw_artwork(app.tool) && raw.contains(&(layer, id)) {
             continue; // dots above
         }
         if transforming && enveloped {
@@ -7410,6 +7415,46 @@ mod pointer_tests {
         assert!(show_selection_chrome(app.drag), "selection chrome predicate returns on release");
         assert!(boxes_after > 0, "selection box comes back on release");
         assert_eq!(pivots_after, 0, "drag-only pivot circle hides on release");
+    }
+
+    /// #1119: Free Transform keeps the stipple of selected raw artwork, with one box round it all.
+    /// Drawing objects keep their own faint box, and a move drag hides the stipple.
+    #[test]
+    fn free_transform_keeps_the_stipple_of_raw_artwork_without_boxes_round_its_pieces() {
+        for with_object in [false, true] {
+            let (mut app, ctx, at) = scene();
+            if with_object {
+                app.run("draw.rect", json!({"x": 340, "y": 100, "w": 60, "h": 40, "fill": "#00ff00", "stroke": null, "object": true}));
+            }
+            app.run("edit.select_all", json!({}));
+            let mut t = 1.0;
+            let mut frame = |app: &mut App, events: Vec<Event>| {
+                t += 0.05;
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), time: Some(t), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+                out.textures_delta.clear();
+                let pattern = app.stage_cache.pattern.as_ref().map(|(_, texture)| texture.id());
+                let stippled = out.shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Mesh(m) if Some(m.texture_id) == pattern));
+                let faint = T.selection.gamma_multiply(0.45);
+                let boxes = out.shapes.iter().filter(|s| matches!(&s.shape, egui::Shape::Rect(r) if r.stroke.color == faint)).count();
+                (stippled, boxes)
+            };
+            assert!(app.s.selection.len() > 1, "a fill and its outline");
+            assert_eq!(frame(&mut app, Vec::new()), (true, 0), "the Selection tool");
+            let selected = app.s.selection.len();
+            app.tool = Tool::Transform;
+            frame(&mut app, Vec::new());
+            assert_eq!(frame(&mut app, Vec::new()), (true, usize::from(with_object)), "Free Transform");
+            assert_eq!(app.s.selection.len(), selected);
+
+            let (inside, moved) = (at(150.0, 130.0), at(190.0, 160.0));
+            frame(&mut app, vec![Event::PointerMoved(inside)]);
+            frame(&mut app, vec![button(inside, true)]);
+            let (stippled, _) = frame(&mut app, vec![Event::PointerMoved(moved)]);
+            assert!(is_move_drag(app.drag) && !stippled, "a move shows the artwork itself: {:?}", app.drag);
+            frame(&mut app, vec![button(moved, false)]);
+            assert!(frame(&mut app, Vec::new()).0, "the stipple is back on release");
+        }
     }
 
     /// A multi-frame raw move in progress, made with the pointer as a user makes it: the right raw

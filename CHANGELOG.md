@@ -58,6 +58,9 @@
   playhead reaches the end of a scene (or is about to loop), only that scene's sounds are playing,
   so a window that is covered or not redrawn can no longer let the next scene's sound through.
   Event sounds still ringing at the end play out as before. Test Movie and exports are unchanged.
+* **Free Transform keeps the dots on selected raw artwork** (#1119). Switching from the Selection
+  tool no longer removes them, and raw fills and lines no longer get a faint box each: one box
+  goes round the whole selection. Drawing objects and symbols in it keep theirs.
 * **Cancelling a video export stops an encoder that has stalled.** A cancel now ends an ffmpeg
   that has stopped reading its input, or that keeps running after its input has ended, within
   moments, and the existing file is kept. Before, the export could wait for the encoder
