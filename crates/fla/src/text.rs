@@ -19,7 +19,9 @@
 //! +63  CString (empty in the corpus)
 //!      runs: { u16 n, attribute block, n UTF-16 units } … u16 0
 //!            (with no characters: one attribute block without its n, then u16 0)
-//!      trailer: CString · 8 bytes · CString · CString · 3 bytes
+//!      trailer: CString · 8 bytes · CString · CString · u8 has_filters (when 1: u32 n,
+//!               n Flash 8 filter records, as on symbol instances in [`crate::archive`]) ·
+//!               2 bytes
 //! ```
 //!
 //! An attribute block (offsets from its first byte; `F` and `T` are the face's and the
@@ -39,8 +41,9 @@
 //! with byte-identical attribute blocks, which the decode merges back, as XFL shows them.
 //! Strings in the header and trailer are MFC `CArchive` strings (read by `Reader::cstring` in `archive`).
 
+use crate::archive::{self, FilterError, FilterRec};
 use crate::report::Report;
-use anicraft_doc::{BaselineShift, CharStyle, ColorEffect, Element, ElementId, ElementKind, LineType, ParagraphStyle, Rgba, TextAlign, TextBlock, TextField, TextKind, TextRun};
+use anicraft_doc::{BaselineShift, CharStyle, ColorEffect, Element, ElementId, ElementKind, FilterEntry, LineType, ParagraphStyle, Rgba, TextAlign, TextBlock, TextField, TextKind, TextRun};
 use anicraft_geom::{Affine, Path, Vec2};
 use anicraft_text::{Align, FaceMatch, Fonts, TextError as LayoutError};
 use std::collections::HashMap;
@@ -86,6 +89,8 @@ pub enum TextError {
     Unclosed,
     #[error("a string in the record isn't one")]
     String,
+    #[error("a filter on the text isn't of a decoded kind")]
+    Filter,
     #[error("more runs, characters or string units than a text may hold")]
     TooLarge,
 }
@@ -160,6 +165,8 @@ pub struct TextRecord {
     pub selectable: bool,
     /// The runs; a text without characters has one, empty, carrying its style.
     pub runs: Vec<Run>,
+    /// Decoded Flash 8–CS4 filters on the text block, in order.
+    pub filters: Vec<FilterRec>,
     /// What was read the nearest way AniCraft can, or left out, as report kinds.
     pub approximations: Vec<&'static str>,
     /// Where the record ended (the byte after its trailer).
@@ -417,15 +424,35 @@ fn decode_in(r: &mut Reader, at: usize) -> Result<TextRecord, TextError> {
             }
         }
     }
-    // The trailer: three CStrings around fixed bytes, empty or zero in the corpus.
+    // The trailer: three CStrings around fixed bytes, an optional Flash 8 filter list, and two
+    // trailing bytes (empty or zero in the corpus).
     let named = !r.cstring()?.is_empty();
     let fixed: [u8; 8] = r.bytes()?;
     let named = named | !r.cstring()?.is_empty() | !r.cstring()?.is_empty();
-    let tail: [u8; 3] = r.bytes()?;
+    let has_filters = r.u8()?;
+    let filters = match has_filters {
+        0 => Vec::new(),
+        1 => {
+            let (decoded, read) = archive::decode_filters(r.data, r.at);
+            // Advance `r.at` by what was read even on error so `decode_counted` charges it.
+            r.at = r.at.saturating_add(read);
+            match decoded {
+                Ok((list, end)) => {
+                    r.at = end;
+                    list
+                }
+                Err(FilterError::Truncated) => return Err(TextError::Truncated),
+                Err(FilterError::TooLarge) => return Err(TextError::TooLarge),
+                Err(FilterError::Unknown) => return Err(TextError::Filter),
+            }
+        }
+        _ => return Err(TextError::Filter),
+    };
+    let tail: [u8; 2] = r.bytes()?;
     if named {
         note(&mut approximations, "text field strings (not decoded yet)");
     }
-    if fixed != [0; 8] || tail != [0; 3] {
+    if fixed != [0; 8] || tail != [0; 2] {
         note(&mut approximations, "text field settings of an unknown kind (left out)");
     }
     let runs = merged.into_iter().map(|(units, style, _)| Run { text: String::from_utf16_lossy(&units), style }).collect();
@@ -441,6 +468,7 @@ fn decode_in(r: &mut Reader, at: usize) -> Result<TextRecord, TextError> {
         lines,
         selectable: selectable != 0,
         runs,
+        filters,
         approximations,
         end: r.at,
     })
@@ -601,7 +629,8 @@ impl TextRecord {
         let text: String = styled.text.chars().take(keep).collect();
         // A fixed-width field wraps inside its margins; an auto-size one never wraps.
         let width = if self.auto_expand { None } else { width };
-        let mut block = TextBlock { text: text.clone(), width, ..TextBlock::default() };
+        let filters: Vec<FilterEntry> = self.filters.iter().map(crate::doc::filter_entry).collect();
+        let mut block = TextBlock { text: text.clone(), width, filters, ..TextBlock::default() };
         block.set_styles(styled.runs, styled.paragraphs);
         match lay_out(fonts, &mut block, &text, width) {
             Ok(l) => {
@@ -618,6 +647,9 @@ impl TextRecord {
                 return None;
             }
         }
+        for _ in &block.filters {
+            report.keep("filters");
+        }
         Some((block, Vec2::new(self.left() + GUTTER, self.top() + GUTTER)))
     }
 
@@ -630,7 +662,11 @@ impl TextRecord {
         let text: String = styled.text.chars().take(keep).collect();
         // Dynamic fields store 0 in the static "selectable" byte; Animate's default holds.
         let field = TextField { lines: self.lines, selectable: true, ..TextField::new(self.kind) };
-        let mut block = TextBlock { text: text.clone(), ..TextBlock::default() };
+        let filters: Vec<FilterEntry> = self.filters.iter().map(crate::doc::filter_entry).collect();
+        for _ in &filters {
+            report.keep("filters");
+        }
+        let mut block = TextBlock { text: text.clone(), filters, ..TextBlock::default() };
         block.set_styles(styled.runs, styled.paragraphs);
         let wrap = width.and_then(|w| field.wrap_width(w));
         // A fixed box that doesn't wrap still aligns its lines in the box.

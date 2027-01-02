@@ -1,9 +1,10 @@
 //! Text record tests, on records encoded here from the grammar in [`crate::text`] alone (no
 //! corpus bytes: the corpus is CC BY-NC-SA).
 
+use crate::archive::{self, FilterKindRec, Node};
 use crate::text::{self, Alignment, Faces, TextError, CHUNK, GUTTER};
 use crate::Report;
-use anicraft_doc::{BaselineShift, ElementId, ElementKind, LineType, Rgba, TextAlign, TextKind};
+use anicraft_doc::{BaselineShift, ElementId, ElementKind, Filter, LineType, Rgba, TextAlign, TextKind};
 use anicraft_text::Fonts;
 
 /// One run's attributes, as the encoder writes them.
@@ -389,4 +390,220 @@ fn text_after_a_run_that_fills_the_field_exactly_is_reported_as_cut() {
     };
     assert!(!cut(""), "a field filled exactly loses nothing");
     assert!(cut("x"), "the run after it is left out, and said so");
+}
+
+struct FilterBase {
+    enabled: bool,
+    rgba: [u8; 4],
+    distance: f32,
+    blur_x: f32,
+    blur_y: f32,
+    angle: f32,
+    quality: u32,
+    strength: u32,
+}
+
+fn push_drop_shadow_base(out: &mut Vec<u8>, b: &FilterBase) {
+    out.extend([0x04, 0x01]);
+    out.extend((b.enabled as u32).to_le_bytes());
+    out.extend(b.rgba);
+    out.extend(b.distance.to_le_bytes());
+    out.extend(b.blur_x.to_le_bytes());
+    out.extend(b.blur_y.to_le_bytes());
+    out.extend(b.angle.to_le_bytes());
+    out.extend(0u32.to_le_bytes()); // inner
+    out.extend(0u32.to_le_bytes()); // knockout
+    out.extend(b.quality.to_le_bytes());
+    out.extend(b.strength.to_le_bytes());
+    out.extend(0u32.to_le_bytes()); // hide_object
+}
+
+fn glow_filter(enabled: bool, rgba: [u8; 4], blur: f32, quality: u32, strength: u32) -> Vec<u8> {
+    let mut out = vec![0x02, 0x03];
+    push_drop_shadow_base(&mut out, &FilterBase { enabled, rgba, distance: 5.0, blur_x: blur, blur_y: blur, angle: std::f32::consts::FRAC_PI_4, quality, strength });
+    out
+}
+
+fn drop_shadow_filter(enabled: bool, rgba: [u8; 4], distance: f32, blur: f32, angle: f32, quality: u32, strength: u32) -> Vec<u8> {
+    let mut out = vec![0x00];
+    push_drop_shadow_base(&mut out, &FilterBase { enabled, rgba, distance, blur_x: blur, blur_y: blur, angle, quality, strength });
+    out
+}
+
+fn blur_filter(enabled: bool, blur_x: f32, blur_y: f32, quality: u32) -> Vec<u8> {
+    let mut out = vec![0x01, 0x03];
+    push_drop_shadow_base(&mut out, &FilterBase { enabled, rgba: [0, 0, 0, 255], distance: 0.0, blur_x, blur_y, angle: 0.0, quality, strength: 100 });
+    out
+}
+
+/// A text record with an optional Flash 8 filter list in its trailer.
+fn record_with_filters(h: &Head, runs: &[(Vec<u16>, Style)], filters: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = record(h, runs);
+    // Replace the trailing `[0, 0, 0]` (has_filters=0 + 2 tail bytes).
+    out.truncate(out.len() - 3);
+    if filters.is_empty() {
+        out.extend([0, 0, 0]);
+    } else {
+        out.push(1);
+        out.extend((filters.len() as u32).to_le_bytes());
+        for f in filters {
+            out.extend(f);
+        }
+        out.extend([0, 0]);
+    }
+    out
+}
+
+#[test]
+fn a_filtered_static_text_decodes_filters_and_maps_them_to_the_block() {
+    let filters = [
+        glow_filter(true, [255, 255, 255, 255], 10.0, 1, 1000),
+        drop_shadow_filter(true, [0, 0, 0, 128], 4.0, 6.0, std::f32::consts::FRAC_PI_4, 2, 100),
+        blur_filter(false, 8.0, 4.0, 3),
+    ];
+    let bytes = record_with_filters(&Head::default(), &[(units("OUR HERO"), Style::default())], &filters);
+    let t = text::decode(&bytes, 0).unwrap();
+    assert_eq!(t.end, bytes.len());
+    assert!(t.approximations.is_empty(), "{:?}", t.approximations);
+    assert_eq!(t.filters.len(), 3);
+    assert!(t.filters[0].enabled && matches!(t.filters[0].kind, FilterKindRec::Glow { blur_x, strength: 1000, .. } if blur_x == 10.0));
+    assert!(t.filters[1].enabled && matches!(t.filters[1].kind, FilterKindRec::DropShadow { distance, quality: 2, .. } if distance == 4.0));
+    assert!(!t.filters[2].enabled && matches!(t.filters[2].kind, FilterKindRec::Blur { blur_x, blur_y, quality: 3 } if blur_x == 8.0 && blur_y == 4.0));
+
+    let Some(fonts) = fonts() else { return };
+    let (mut faces, mut report) = (Faces::new(), Report::default());
+    let el = t.to_element(ElementId(9), fonts, &mut faces, &mut report).unwrap();
+    let ElementKind::Text(b) = &el.kind else { panic!("a text element") };
+    assert_eq!(b.text, "OUR HERO");
+    assert_eq!(b.filters.len(), 3);
+    assert!(b.filters[0].enabled);
+    assert!(matches!(b.filters[0].filter, Filter::Glow { blur_x, strength, quality: 1, .. } if blur_x == 10.0 && strength == 10.0));
+    assert!(b.filters[1].enabled);
+    assert!(matches!(b.filters[1].filter, Filter::DropShadow { distance, blur_x, quality: 2, .. } if distance == 4.0 && blur_x == 6.0));
+    assert!(!b.filters[2].enabled);
+    assert!(matches!(b.filters[2].filter, Filter::Blur { blur_x, blur_y, quality: 3 } if blur_x == 8.0 && blur_y == 4.0));
+    assert_eq!(report.kept.get("filters"), Some(&3));
+}
+
+#[test]
+fn a_filtered_dynamic_text_field_keeps_its_filters() {
+    let none = Fonts::from_faces(Vec::<Vec<u8>>::new());
+    let h = Head { field: 0x001B, ..Head::default() };
+    let bytes = record_with_filters(&h, &[(units("FPS:30"), Style::default())], &[glow_filter(true, [255, 255, 255, 255], 5.0, 1, 100)]);
+    let t = text::decode(&bytes, 0).unwrap();
+    assert_eq!(t.end, bytes.len());
+    let (mut faces, mut report) = (Faces::new(), Report::default());
+    let el = t.to_element(ElementId(10), &none, &mut faces, &mut report).unwrap();
+    let ElementKind::Text(b) = &el.kind else { panic!("a text element") };
+    assert_eq!(b.filters.len(), 1);
+    assert!(matches!(b.filters[0].filter, Filter::Glow { blur_x, strength, .. } if blur_x == 5.0 && strength == 1.0));
+    assert_eq!(report.kept.get("filters"), Some(&1));
+}
+
+#[test]
+fn truncated_or_hostile_text_filter_payloads_never_panic() {
+    let filtered = record_with_filters(&Head::default(), &[(units("SKIP"), Style::default())], &[glow_filter(true, [0, 0, 0, 255], 5.0, 1, 1000)]);
+    assert!(text::decode(&filtered, 0).is_ok());
+    for cut in 0..filtered.len() {
+        assert_eq!(text::decode(&filtered[..cut], 0).unwrap_err(), TextError::Truncated, "cut at {cut}");
+    }
+    // `has_filters` outside 0..=1 is refused.
+    let base = record(&Head::default(), &[(units("SKIP"), Style::default())]);
+    let mut bad_flag = base.clone();
+    let flag_at = bad_flag.len() - 3;
+    bad_flag[flag_at] = 2;
+    assert_eq!(text::decode(&bad_flag, 0).unwrap_err(), TextError::Filter);
+    // Count past MAX_FILTERS is refused as TooLarge.
+    let mut huge = base[..flag_at].to_vec();
+    huge.push(1);
+    huge.extend(u32::MAX.to_le_bytes());
+    huge.extend([0; 64]);
+    assert_eq!(text::decode(&huge, 0).unwrap_err(), TextError::TooLarge);
+    // Unknown filter kind (0x04) and unexpected version byte are refused as Filter.
+    let mut unknown_kind = base[..flag_at].to_vec();
+    unknown_kind.push(1);
+    unknown_kind.extend(1u32.to_le_bytes());
+    unknown_kind.extend([0x04, 0x03, 0x04, 0x01, 0, 0]);
+    assert_eq!(text::decode(&unknown_kind, 0).unwrap_err(), TextError::Filter);
+    let mut bad_ver = filtered.clone();
+    bad_ver[flag_at + 1 + 4 + 1] = 0x09; // Glow version byte != 0x03
+    assert_eq!(text::decode(&bad_ver, 0).unwrap_err(), TextError::Filter);
+}
+
+#[test]
+fn archive_decodes_filtered_texts_and_skips_unknown_filter_kinds() {
+    let wrap = |texts: &[Vec<u8>]| -> Vec<u8> {
+        let mut s = vec![0x01];
+        let decl = |s: &mut Vec<u8>, name: &str| {
+            s.extend([0xFF, 0xFF, 0x01, 0x00]);
+            s.extend((name.len() as u16).to_le_bytes());
+            s.extend(name.as_bytes());
+        };
+        let no_pt = |s: &mut Vec<u8>, kind: u8| {
+            s.extend([0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, kind]);
+        };
+        decl(&mut s, "CPicPage");
+        s.extend([0x04, 0x00]);
+        decl(&mut s, "CPicLayer");
+        s.extend([0x04, 0x00]);
+        decl(&mut s, "CPicFrame");
+        s.extend([0x04, 0x00]);
+        for (i, t) in texts.iter().enumerate() {
+            if i == 0 {
+                decl(&mut s, "CPicText");
+            } else {
+                // Class 7: Page(1,2), Layer(3,4), Frame(5,6), Text class = 7.
+                s.extend((0x8000u16 | 7).to_le_bytes());
+            }
+            s.extend(t);
+        }
+        // End of CPicFrame children + empty shape + frame tail.
+        no_pt(&mut s, archive::KIND_SHAPE);
+        s.extend([0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        s.push(0x05);
+        s.extend([0; 13]);
+        s.extend([0x18, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x03]);
+        s.extend([0; 4]);
+        s.extend(archive::NO_OUT_POINT.to_le_bytes());
+        s.extend([0, 0]);
+        s.extend(cstring(""));
+        s.extend([0; 16]);
+        s.extend(cstring(""));
+        s.extend([0; 12]);
+        s.extend([0, 0]); // morph null
+        s.extend([0; 4]);
+        s.extend([0, 0]); // hints null
+        s.extend(cstring(""));
+        s.extend([0; 20]);
+        // End of CPicLayer children + layer tail.
+        no_pt(&mut s, archive::KIND_LAYER);
+        s.extend(cstring("Layer 1"));
+        s.extend([1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        // End of CPicPage children + page tail.
+        no_pt(&mut s, archive::KIND_PAGE);
+        s.extend([0; 12]);
+        s
+    };
+
+    let t1 = record_with_filters(&Head::default(), &[(units("POLO"), Style::default())], &[glow_filter(true, [255, 255, 255, 255], 10.0, 1, 1000)]);
+    let t2 = record_with_filters(&Head::default(), &[(units("OUR HERO"), Style::default())], &[glow_filter(true, [255, 255, 255, 255], 5.0, 1, 1000)]);
+    let graph = archive::parse(&wrap(&[t1, t2])).unwrap();
+    assert_eq!(graph.resyncs, 0);
+    let decoded: Vec<_> = graph.nodes.iter().filter_map(|n| match n {
+        Node::Text(t) => Some((t.runs[0].text.as_str(), t.filters.len())),
+        _ => None,
+    }).collect();
+    assert_eq!(decoded, [("POLO", 1), ("OUR HERO", 1)]);
+
+    // A CPicText with an unknown filter kind is skipped cleanly without corrupting its sibling.
+    let mut bad = record(&Head::default(), &[(units("BAD"), Style::default())]);
+    let flag_at = bad.len() - 3;
+    bad.truncate(flag_at);
+    bad.push(1);
+    bad.extend(1u32.to_le_bytes());
+    bad.extend([0x04, 0x03, 0x04, 0x01, 0, 0]);
+    let good = record(&Head::default(), &[(units("GOOD"), Style::default())]);
+    let graph = archive::parse(&wrap(&[bad, good])).unwrap();
+    assert!(graph.nodes.iter().any(|n| matches!(n, Node::Skipped(c) if c == "CPicText")));
+    assert!(graph.nodes.iter().any(|n| matches!(n, Node::Text(t) if t.runs[0].text == "GOOD")));
 }
