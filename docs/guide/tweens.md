@@ -34,6 +34,9 @@ A classic tween runs from one keyframe to the next.
 Play it with **Enter**. If you change the object on a frame in the middle of a classic tween,
 AniCraft adds a keyframe there for you.
 
+The two keyframes can hold different symbols, such as a walk that ends standing still: the first
+one moves all the way, and the second takes over on its keyframe.
+
 To take a tween away, choose **Insert › Remove Tween**. With frames selected across several
 layers, AniCraft removes tweens from every selected layer that has one in the selection and
 leaves the others unchanged. The frames keep the first keyframe's artwork.

@@ -223,3 +223,35 @@ fn layer_opacity_is_saved_only_when_set_and_older_files_are_opaque() {
     assert!(json.contains("\"opacity\":0.25"), "{json}");
     assert_eq!(serde_json::from_str::<Layer>(&json).unwrap(), l);
 }
+
+/// The next keyframe shows another symbol: a walk that ends standing still. The first symbol
+/// goes all the way there, and the other takes over on its keyframe.
+#[test]
+fn a_tween_into_another_symbol_moves_the_first_one_all_the_way() {
+    let other = |mut e: Element| {
+        e.id = ElementId(11);
+        if let ElementKind::Symbol { symbol, .. } = &mut e.kind {
+            *symbol = SymbolId(2);
+        }
+        e
+    };
+    let d = arm_doc(inst(Affine::translate(100.0, 40.0), None), other(inst(Affine::translate(0.0, 60.0), None)));
+    for f in 0..10 {
+        let e = at(&d, f);
+        assert!(near(e.transform.translation(), Vec2::new(100.0 - 10.0 * f as f32, 40.0 + 2.0 * f as f32)), "frame {f}: {:?}", e.transform.translation());
+        assert!(matches!(e.kind, ElementKind::Symbol { symbol: SymbolId(1), .. }) && e.id == ElementId(10), "frame {f} shows the first symbol");
+    }
+    assert!(matches!(at(&d, 10).kind, ElementKind::Symbol { symbol: SymbolId(2), .. }));
+    // Each symbol's point is in its own space: the first one's travels to where the other's is.
+    let (p, q) = (Vec2::new(40.0, 10.0), Vec2::new(-5.0, 3.0));
+    let (a, b) = (Affine::translate(100.0, 40.0), Affine::translate(0.0, 60.0));
+    let d = arm_doc(inst(a, Some(p)), other(inst(b, Some(q))));
+    let e = at(&d, 5);
+    assert_eq!(e.pivot(), Some(p));
+    assert!(near(e.transform.apply(p), (a.apply(p) + b.apply(q)) * 0.5));
+    // Only the other symbol has a point: the first is placed by its registration point, and
+    // isn't given a point of its own.
+    let e = at(&arm_doc(inst(a, None), other(inst(b, Some(q)))), 5);
+    assert_eq!(e.pivot(), None);
+    assert!(near(e.transform.translation(), (a.translation() + b.apply(q)) * 0.5));
+}
