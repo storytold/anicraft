@@ -383,6 +383,14 @@ fn plugins_may_read_but_not_change_or_run_publishing() {
 }
 
 #[test]
+fn a_lottie_output_without_an_extension_stays_json_now_that_tgs_is_one_too() {
+    let mut s = Session::new(sample::demo());
+    run(&mut s, "publish.settings_set", json!({"format": "lottie", "enabled": true, "output": "{name}"}));
+    let steps = plan(&s.doc, Some(Path::new("wave.anicraft")), Some(&[PublishFormat::Lottie])).unwrap();
+    assert!(steps[0].params["path"].as_str().unwrap().ends_with("wave.json"));
+}
+
+#[test]
 fn video_encoder_settings_are_kept_reset_and_reach_the_export() {
     let mut s = Session::new(sample::demo());
     run(&mut s, "publish.settings_set", json!({"format": "video", "enabled": true, "output": "{name}.mp4", "crf": 23, "keyframe_interval": 48, "h264_profile": "high"}));

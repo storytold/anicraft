@@ -92,6 +92,7 @@ pub mod plugin_export;
 pub mod player;
 mod psd;
 pub mod publish;
+pub mod sticker;
 pub mod vfs;
 pub mod video;
 mod cmds_video;
@@ -1624,6 +1625,8 @@ mod video_tests;
 #[cfg(test)]
 #[cfg(not(target_arch = "wasm32"))]
 mod mp4_tests;
+#[cfg(test)]
+mod sticker_tests;
 #[cfg(test)]
 mod sequence_tests;
 #[cfg(test)]

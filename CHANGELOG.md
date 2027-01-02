@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* **Animated stickers (.tgs) from the Lottie export** (#756, reported by henok-ts): a Lottie
+  export or Publish output whose name ends in `.tgs` is written as an animated sticker, the
+  Lottie marked and gzipped. Every sticker rule it breaks (512 × 512, 60 fps, at most 3 seconds
+  and 64 KB, and the content a sticker can't hold) is reported at once and nothing is written;
+  the rules nothing can check are named after the export.
 * **Import Image Sequence** (#999, backlog P-037). Choosing a numbered picture in **File ›
   Import › Import to Stage…** or **File › Import › Import Image Sequence…** searches its folder
   on a background thread and asks whether to **Import entire sequence**, **Import from this
