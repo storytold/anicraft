@@ -160,6 +160,23 @@ fn an_open_button_shows_its_hit_area_over_its_other_states() {
 }
 
 #[test]
+fn a_new_hit_area_colour_starts_another_run_and_the_playhead_does_not() {
+    // A theme changed while the button plays: a picture still being drawn in the old colour
+    // must not be finished and shown.
+    let (red, blue) = (anicraft_doc::Rgba::new(1.0, 0.0, 0.0, 1.0), anicraft_doc::Rgba::new(0.0, 0.0, 1.0, 1.0));
+    let mut s = open_button(Some((red, 0.5)));
+    let old = s.stage_picture();
+    s.hit_area = Some((blue, 0.5));
+    let new = s.stage_picture();
+    assert_ne!(new.run, old.run);
+    assert_ne!(new.state, old.state);
+    // The Hit frame, which shows no hit area over itself, is still the same playback.
+    s.set_frame(3);
+    assert_eq!(s.hit_overlay(), None);
+    assert_eq!(s.stage_picture().run, new.run);
+}
+
+#[test]
 fn a_playhead_past_the_scene_end_shows_that_scene_not_the_next_one() {
     let mut s = Session::default();
     // Scene 2 holds a blue square; Scene 1 stays empty with a single frame.
@@ -193,6 +210,15 @@ fn the_stage_shows_the_open_symbol_in_place_over_the_dimmed_stage() {
     assert!(blue[2] > 0.95 && blue[0] > 0.5 && blue[0] < 0.8, "{blue:?}");
     // The document itself is untouched by the picture.
     assert_eq!(s.doc.library.len(), 1);
+    // Another frame of the symbol is another picture of the same run; an edit starts a new run.
+    let next = s.stage_picture_at(1);
+    assert_ne!(next.state, pic.state);
+    assert_eq!(next.run, pic.run);
+    s.set_frame(1);
+    assert_eq!(s.stage_picture().state, next.state, "the picture asked for ahead is the one shown there");
+    s.set_frame(0);
+    run(&mut s, "draw.rect", json!({"x": 5, "y": 5, "w": 5, "h": 5}));
+    assert_ne!(s.stage_picture().run, pic.run);
     // Back on the stage, the picture is the document.
     run(&mut s, "symbol.exit", json!({}));
     assert_eq!(s.stage_picture().state, s.state);

@@ -77,6 +77,13 @@ pub struct FrameJob {
 }
 
 impl FrameJob {
+    /// The same job in the picture set of `run` ([`crate::editing::StagePicture::run`]), so every
+    /// frame of an open symbol is in one set, as the frames of the stage are.
+    pub fn in_run(mut self, run: StateId) -> Self {
+        self.set = set_key(run, &self.view);
+        self
+    }
+
     /// The same job with the faint move-drag ghost `ghost` composited under the live artwork on
     /// each element's layer, keyed apart from no-ghost pictures so release evicts ghost tiles.
     pub fn with_ghost(mut self, ghost: Option<Arc<MoveGhost>>) -> FrameJob {
