@@ -263,10 +263,10 @@ pub enum Drag {
     SnapMove { start: egui::Pos2, applied: egui::Vec2 },
     /// Selection tool: bending segment `cmd` of raw shape `id` at `t` (ADR 0041); the pointer
     /// was at `last` last frame.
-    Bend { id: anicraft_engine::doc::ElementId, cmd: usize, t: f32, last: egui::Pos2 },
-    /// Selection tool: moving a shared corner or end (ADR 0041), now at `at`; `off` is from the
-    /// pointer to the point. The points that move are `App::raw_points`.
-    RawPoint { at: egui::Pos2, off: egui::Vec2 },
+    Bend { id: anicraft_engine::doc::ElementId, cmd: usize, t: f32, start: egui::Pos2, last: egui::Pos2 },
+    /// Moving a shared point (ADR 0041), now at `at`. A Selection drag keeps
+    /// the implied quadratic controls fixed. `off` is from the pointer to the point.
+    RawPoint { at: egui::Pos2, off: egui::Vec2, fixed_controls: bool },
     Marquee { start: egui::Pos2, cur: egui::Pos2 },
     /// Lasso tool (issue #515): freehand loop selection; stage-space points are in `App::lasso`.
     Lasso,
@@ -558,7 +558,7 @@ pub struct App {
     pub lasso: Vec<anicraft_engine::geom::Vec2>,
     /// Where the pending polygon started; a selection or fill never crosses edit targets.
     pub(crate) lasso_target: Option<crate::lasso::PolygonTarget>,
-    /// A Selection-tool point drag's points (`raw.move_point`'s `points`), and the raw shapes a
+    /// The points returned by `raw.pull_point` or `raw.move_point`, and the raw shapes a
     /// bend or point drag changed (merged again when it ends; ADR 0041).
     pub raw_points: serde_json::Value,
     pub raw_touched: Vec<u64>,
@@ -2732,13 +2732,13 @@ impl App {
                     // The top edge bent upwards, the bottom-left corner pulled out, and the
                     // rectangle's top-right corner being dragged onto the line (the snap ring).
                     self.run("path.bend_segment", json!({"x": 260, "y": 120, "dx": 0, "dy": -60}));
-                    self.run("raw.move_point", json!({"x": 180, "y": 320, "to_x": 130, "to_y": 350}));
-                    self.s.begin_gesture(tr_noop!("Move Point"));
-                    let r = self.run("raw.move_point", json!({"x": 480, "y": 120, "to_x": 520, "to_y": 214, "snap": 10, "merge": false}));
+                    self.run("raw.pull_point", json!({"x": 180, "y": 320, "to_x": 130, "to_y": 350}));
+                    self.s.begin_gesture(tr_noop!("Pull Point"));
+                    let r = self.run("raw.pull_point", json!({"x": 480, "y": 120, "to_x": 520, "to_y": 214, "snap": 10, "merge": false}));
                     let f = |k: &str| r.as_ref().and_then(|v| v.get(k)).and_then(Value::as_f64).unwrap_or(0.0) as f32;
                     self.raw_points = r.as_ref().and_then(|v| v.get("points")).cloned().unwrap_or(Value::Null);
                     self.snap_ring = r.as_ref().and_then(|v| v.get("snapped")).filter(|v| v.is_object()).map(|_| anicraft_engine::geom::Vec2::new(f("x"), f("y")));
-                    self.drag = Drag::RawPoint { at: egui::pos2(f("x"), f("y")), off: egui::Vec2::ZERO };
+                    self.drag = Drag::RawPoint { at: egui::pos2(f("x"), f("y")), off: egui::Vec2::ZERO, fixed_controls: true };
                 }
                 self.tool = Tool::Select;
             }
@@ -5063,7 +5063,8 @@ impl App {
                 } else if on_timeline && matches!(k, Key::ArrowUp | Key::ArrowDown) && i.consume_key(Modifiers::SHIFT, k) {
                     // Shift+Up/Down: one more layer selected, or one fewer (#512).
                     layer_extend += if k == Key::ArrowUp { -1 } else { 1 };
-                } else if i.key_pressed(k) && !i.modifiers.command {
+                } else if i.key_pressed(k) && !i.modifiers.command && !matches!(self.drag, Drag::Bend { .. }) {
+                    // The next bend preview would restore the snapshot and discard a nudge.
                     nudge += d;
                 }
             }

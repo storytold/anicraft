@@ -105,12 +105,17 @@ With the **Selection** tool (**V**) on merged drawing:
   changing anything, the drawing is whole again. To take only the objects that are wholly
   inside the marquee, turn off **The marquee takes objects it touches** in
   [Preferences](preferences-shortcuts-accessibility.md#stage).
-* **Drag an unselected line** or the edge of a fill to **bend** it into a curve through the
-  pointer. Its ends stay put, and a straight edge bends into one even arc wherever you grab it.
+* **Drag an unselected line** or the edge of a fill to **bend** it. Grab the middle for a
+  stronger bend or near an end for a gentler one. A straight edge forms an even arc.
+  Smooth points move with the curve. Drag a smooth point directly to move its neighbours
+  with it. The effect stops at a corner. A smooth point with unequal handles can shift
+  as soon as you drag. Moving the pointer back keeps that shift. Press **Esc** during
+  the drag or use **Undo** afterwards to restore the original curve.
 * **Ctrl-drag** (**⌘-drag** on a Mac) a line or the edge of a fill to add a **corner point**
   where you pressed and pull it into a peak: on a straight edge, both sides stay straight.
 * **Drag an unselected corner or end** to move it. Every shape that shares the point moves
-  with it, so the drawing stays joined.
+  with it, so the drawing stays joined. On a curve, the handle at the point turns and
+  changes length as you drag. Use Subselection to move the handle along with the point.
 * **Drag a fill** to move just that fill, without its outline. Drag anything already selected
   to move the whole selection. While you hold the button down, a faint picture stays where the
   artwork began (a copy-drag leaves the original in place and shows none) and the selection box

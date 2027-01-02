@@ -802,6 +802,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         crate::bone_tool::drag_to(app, &mut d, c);
         app.drag = d;
     }
+    // Undo or redo can end the gesture while the button is still down.
+    // Without its snapshot, neither preview nor merge belongs to this drag.
+    if matches!(app.drag, Drag::Bend { .. }) && !app.s.in_gesture() {
+        app.raw_touched.clear();
+        app.drag = Drag::None;
+    }
     if resp.dragged() {
         let mut cur = resp.interact_pointer_pos().map(to_stage);
         // A shape's other end snaps too, unless Shift constrains it (ADR 0045).
@@ -845,14 +851,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
             }
-            (Drag::Bend { id, cmd, t, last }, Some(c)) => {
-                let d = c - *last;
-                if d.length_sq() > 0.0 {
-                    let p = json!({"id": id.0, "cmd": *cmd, "t": *t, "x": last.x, "y": last.y, "dx": d.x, "dy": d.y, "merge": false});
+            (Drag::Bend { id, cmd, t, start, last }, Some(c)) => {
+                if c != *last {
                     *last = c;
-                    if let Some(v) = app.run("path.bend_segment", p) {
-                        touched(app, &v["changed"]);
-                    }
+                    let (id, cmd, t, start) = (*id, *cmd, *t, *start);
+                    preview_bend(app, id, cmd, t, start, c);
                 }
             }
             (Drag::RawPoint { .. }, Some(c)) => move_raw_point(app, c, zoom),
@@ -988,6 +991,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     }
 
+    if matches!(app.drag, Drag::Bend { .. } | Drag::MotionPath { grab: crate::motion_path::Grab::Segment(..), .. })
+        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+    {
+        app.s.restart_gesture_preview();
+        app.raw_touched.clear();
+        app.motion_drag = None;
+        app.s.end_gesture();
+        app.drag = Drag::None;
+    }
     if app.drag == Drag::Lasso && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
         app.lasso.clear();
         app.drag = Drag::None;
@@ -1964,7 +1976,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         && !multi
         && !app.modal_open()
         && let Some(p) = pointer.filter(|p| canvas.contains(*p))
-        && let Some((_, grab)) = app.s.raw_grab(to_v(to_stage(p)), pick_slop(zoom), GRAB_POINT / zoom)
+        && let Some((_, grab)) = app.s.selection_grab(to_v(to_stage(p)), pick_slop(zoom), GRAB_POINT / zoom)
     {
         // With Ctrl (⌘) an edge takes a new corner point there: the corner mark (#200).
         let grab = match grab {
@@ -2109,7 +2121,7 @@ pub(crate) fn constrain_45(d: egui::Vec2) -> egui::Vec2 {
 /// A shared point's drag, this frame: the point (and everything on it) goes under the pointer,
 /// snapping within 10 screen pixels.
 fn move_raw_point(app: &mut App, c: Pos2, zoom: f32) {
-    let Drag::RawPoint { at, off } = app.drag else { return };
+    let Drag::RawPoint { at, off, fixed_controls } = app.drag else { return };
     let to = c + off;
     if to == at {
         return;
@@ -2118,10 +2130,11 @@ fn move_raw_point(app: &mut App, c: Pos2, zoom: f32) {
     // found every shape's copy of the points, `points` carries them.
     let with: Vec<[f32; 2]> = app.raw_with.iter().map(|q| [q.x, q.y]).collect();
     let p = json!({"x": at.x, "y": at.y, "to_x": to.x, "to_y": to.y, "snap": SNAP_PX / zoom, "points": app.raw_points, "with": with, "merge": false});
-    let Some(v) = app.run("raw.move_point", p) else { return };
+    let command = if fixed_controls { "raw.pull_point" } else { "raw.move_point" };
+    let Some(v) = app.run(command, p) else { return };
     let f = |k: &str| v.get(k).and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
     crate::pathtools::raw_follow(app, Vec2::new(f("x") - at.x, f("y") - at.y), false);
-    app.drag = Drag::RawPoint { at: pos2(f("x"), f("y")), off };
+    app.drag = Drag::RawPoint { at: pos2(f("x"), f("y")), off, fixed_controls };
     app.snap_ring = ring_at(&v);
     if let Some(points) = v.get("points").filter(|p| p.as_array().is_some_and(|a| !a.is_empty())) {
         let ids: Vec<serde_json::Value> = points.as_array().into_iter().flatten().filter_map(|pt| pt.get(0).cloned()).collect();
@@ -2157,11 +2170,16 @@ fn select_press(app: &mut App, sp: Pos2, shift: bool, corner: bool, copy: bool, 
         app.raw_points = serde_json::Value::Null;
         app.raw_with.clear();
         app.raw_touched.clear();
-        Drag::RawPoint { at: pos2(at.x, at.y), off: pos2(at.x, at.y) - sp }
+        Drag::RawPoint { at: pos2(at.x, at.y), off: pos2(at.x, at.y) - sp, fixed_controls: true }
     };
-    match app.s.raw_grab(to_v(sp), pick_slop(zoom), GRAB_POINT / zoom) {
+    let grab = if corner {
+        app.s.raw_grab(to_v(sp), pick_slop(zoom), GRAB_POINT / zoom)
+    } else {
+        app.s.selection_grab(to_v(sp), pick_slop(zoom), GRAB_POINT / zoom)
+    };
+    match grab {
         Some((_, Grab::Point { at })) => {
-            app.s.begin_gesture(tr_noop!("Move Point"));
+            app.s.begin_gesture(tr_noop!("Pull Point"));
             (point_drag(app, at), false)
         }
         Some((layer, Grab::Segment { id, cmd, t, at })) => {
@@ -2188,7 +2206,7 @@ fn select_press(app: &mut App, sp: Pos2, shift: bool, corner: bool, copy: bool, 
             }
             app.s.begin_gesture(tr_noop!("Bend"));
             app.raw_touched.clear();
-            (Drag::Bend { id, cmd, t, last: sp }, false)
+            (Drag::Bend { id, cmd, t, start: sp, last: sp }, false)
         }
         Some((layer, Grab::Fill { id } | Grab::Object { id })) => {
             if !app.s.selection.contains(layer, id) {
@@ -2270,6 +2288,17 @@ fn end_raw_drag(app: &mut App) {
     }
     app.raw_points = serde_json::Value::Null;
     app.s.end_gesture();
+}
+
+fn preview_bend(app: &mut App, id: anicraft_engine::doc::ElementId, cmd: usize, t: f32, start: Pos2, cursor: Pos2) {
+    // Re-centering and the set of smooth neighbours are determined at mouse-down.
+    app.s.restart_gesture_preview();
+    app.raw_touched.clear();
+    let d = cursor - start;
+    let p = json!({"id": id.0, "cmd": cmd, "t": t, "x": start.x, "y": start.y, "dx": d.x, "dy": d.y, "merge": false});
+    if let Some(v) = app.run("path.bend_segment", p) {
+        touched(app, &v["changed"]);
+    }
 }
 
 /// Where a command's result says the drag snapped.
@@ -5744,6 +5773,81 @@ mod draw_tests {
             .abs()
     }
 
+    #[test]
+    fn bend_after_partial_marquee_uses_cut_pieces_but_undo_restores_the_whole() {
+        let mut app = app();
+        app.tool = Tool::Select;
+        app.s.style.object_drawing = false;
+        app.run("draw.rect", json!({"x":0,"y":0,"w":100,"h":80,"fill":"#ff0000","stroke":"#000000"}));
+        app.run("edit.deselect", json!({}));
+        let whole = app.s.doc.clone();
+        app.run("raw.select_rect", json!({"x0":50,"y0":-20,"x1":120,"y1":100}));
+        let cut = app.s.doc.clone();
+        assert_ne!(cut, whole);
+        let Drag::Bend { id, cmd, t, start, .. } = select_press(&mut app, pos2(25.0, 0.0), false, false, false, 1.0).0 else {
+            panic!("expected a bend outside the marquee");
+        };
+        for dy in [-10.0, -20.0] {
+            preview_bend(&mut app, id, cmd, t, start, start + vec2(0.0, dy));
+            assert!(app.raw_touched.contains(&id.0));
+            assert_ne!(app.s.doc, cut);
+        }
+        preview_bend(&mut app, id, cmd, t, start, start);
+        assert_eq!(app.s.doc, cut);
+        preview_bend(&mut app, id, cmd, t, start, start + vec2(0.0, -20.0));
+        end_raw_drag(&mut app);
+        assert_ne!(app.s.doc, whole);
+        app.s.undo().expect("one undo for the bend and cut");
+        assert_eq!(app.s.doc, whole);
+    }
+
+    #[test]
+    fn bend_return_keeps_the_recentered_join_until_undo() {
+        let mut app = app();
+        app.tool = Tool::Select;
+        app.s.style.object_drawing = false;
+        app.run("draw.path", json!({"d":"M0 90 C10 30 40 0 100 0 C120 0 160 20 200 80","stroke":"#000000","fill":null}));
+        app.run("edit.deselect", json!({}));
+        let before = app.s.doc.clone();
+        let Drag::Bend { id, cmd, t, start, .. } = select_press(&mut app, pos2(142.5, 17.5), false, false, false, 1.0).0 else {
+            panic!("expected a bend");
+        };
+        preview_bend(&mut app, id, cmd, t, start, start + vec2(0.0, 10.0));
+        preview_bend(&mut app, id, cmd, t, start, start);
+        end_raw_drag(&mut app);
+        assert!(app.s.visible_elements().iter().any(|e| {
+            let anicraft_engine::doc::ElementKind::Shape(sh) = &e.kind else { return false };
+            sh.path.anchors().iter().any(|(_, p)| e.transform.apply(*p).distance(Vec2::new(70.0, 0.0)) < 0.01)
+        }));
+        app.s.undo().expect("undo the recentering");
+        assert_eq!(app.s.doc, before);
+    }
+
+    #[test]
+    fn bend_preview_uses_total_travel_and_returns_to_the_original_drawing() {
+        let mut app = app();
+        app.tool = Tool::Select;
+        app.s.style.object_drawing = false;
+        app.run("draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 80, "fill": "#ff0000", "stroke": "#000000"}));
+        app.run("edit.deselect", json!({}));
+        let before = app.s.doc.clone();
+        let history = app.s.history_len();
+        let Drag::Bend { id, cmd, t, start, .. } = select_press(&mut app, pos2(25.0, 0.0), false, false, false, 1.0).0 else {
+            panic!("expected a bend");
+        };
+        let end = start + vec2(0.0, -30.0);
+        preview_bend(&mut app, id, cmd, t, start, end);
+        let bent = app.s.doc.clone();
+        assert!(bent != before);
+        preview_bend(&mut app, id, cmd, t, start, start + vec2(20.0, 5.0));
+        preview_bend(&mut app, id, cmd, t, start, end);
+        assert!(app.s.doc == bent);
+        preview_bend(&mut app, id, cmd, t, start, start);
+        end_raw_drag(&mut app);
+        assert!(app.s.doc == before);
+        assert_eq!(app.s.history_len(), history);
+    }
+
     /// Presses the top edge of a raw 100 × 80 rectangle in its middle, drags it 30 up and lets
     /// go, as the stage does.
     fn drag_top_edge(ctrl: bool) -> App {
@@ -5756,16 +5860,73 @@ mod draw_tests {
         let to = pos2(50.0, -30.0);
         match app.drag {
             Drag::RawPoint { .. } => move_raw_point(&mut app, to, 1.0),
-            Drag::Bend { id, cmd, t, last } => {
-                let d = to - last;
-                let v = app.run("path.bend_segment", json!({"id": id.0, "cmd": cmd, "t": t, "x": last.x, "y": last.y, "dx": d.x, "dy": d.y, "merge": false})).expect("bent");
-                touched(&mut app, &v["changed"]);
-            }
+            Drag::Bend { id, cmd, t, start, .. } => preview_bend(&mut app, id, cmd, t, start, to),
             d => panic!("a press on the edge starts {d:?}"),
         }
         end_raw_drag(&mut app);
         app.drag = Drag::None;
         app
+    }
+
+    #[test]
+    fn dragging_a_bent_edge_end_keeps_the_control_with_selection_and_the_handle_with_subselection() {
+        let handle = |app: &App, anchor: Vec2| {
+            let ids: Vec<_> = app.s.visible_elements().iter().map(|e| e.id).collect();
+            app.s.raw_points(&ids).handles.into_iter().find(|h| h.anchor.distance(anchor) < 0.01).unwrap().at
+        };
+        for tool in [Tool::Select, Tool::Subselect] {
+            let mut app = drag_top_edge(false);
+            app.tool = tool;
+            let h = handle(&app, Vec2::ZERO);
+            let xf = crate::pathtools::Xf { origin: Pos2::ZERO, zoom: 1.0 };
+            app.drag = if tool == Tool::Select {
+                select_press(&mut app, Pos2::ZERO, false, false, false, 1.0).0
+            } else {
+                crate::pathtools::subselect_drag_start(&mut app, Pos2::ZERO, false, false, xf)
+            };
+            move_raw_point(&mut app, pos2(-15.0, 0.0), 1.0);
+            move_raw_point(&mut app, pos2(-30.0, 0.0), 1.0);
+            end_raw_drag(&mut app);
+            let d = Vec2::new(-30.0, 0.0);
+            let delta = handle(&app, d) - h;
+            let scale = if tool == Tool::Select { 3.0 } else { 1.0 };
+            assert!((delta * scale).distance(d) < 0.01, "{tool:?}: {delta:?}");
+        }
+    }
+
+    #[test]
+    fn ctrl_drag_on_a_curve_matches_adding_a_corner_then_dragging_it() {
+        use anicraft_engine::geom::raw::{same_edge, subpaths};
+        let drag = |ctrl: bool| {
+            let mut app = app();
+            app.tool = Tool::Select;
+            app.s.style.object_drawing = false;
+            app.run("draw.path", json!({"d":"M0 0 C30 -40 60 -40 90 0","stroke":"#000000","fill":null}));
+            app.run("edit.deselect", json!({}));
+            let at = pos2(45.0, -30.0);
+            if !ctrl {
+                let p = app.s.execute("raw.add_point", &json!({"x": at.x, "y": at.y})).unwrap();
+                app.s.execute("raw.convert_points", &json!({"points": [[p["x"], p["y"]]], "smooth": false})).unwrap();
+            }
+            app.drag = select_press(&mut app, at, false, ctrl, false, 1.0).0;
+            move_raw_point(&mut app, at + vec2(15.0, -30.0), 1.0);
+            end_raw_drag(&mut app);
+            // A merge can store the two sides in separate strokes.
+            let mut edges = Vec::new();
+            for e in app.s.visible_elements() {
+                let anicraft_engine::doc::ElementKind::Shape(sh) = &e.kind else { panic!("expected a stroke") };
+                for sub in subpaths(&sh.path.transformed(&e.transform)) {
+                    edges.extend(sub.segs);
+                }
+            }
+            edges
+        };
+        let (combined, separate) = (drag(true), drag(false));
+        assert!(combined.len() >= 2, "{combined:?}");
+        assert_eq!(combined.len(), separate.len());
+        for a in combined {
+            assert!(separate.iter().any(|b| same_edge(&a, b, 0.01) || same_edge(&a, &b.reversed(), 0.01)), "{a:?} vs {separate:?}");
+        }
     }
 
     /// #200: Ctrl-drag on an edge makes a corner point with straight sides (Animate); a plain
@@ -6575,6 +6736,66 @@ mod pointer_tests {
         let origin = app.stage_cache.canvas.center() + app.view.pan - size * app.view.zoom * 0.5;
         let zoom = app.view.zoom;
         (app, ctx, move |x, y| origin + vec2(x, y) * zoom)
+    }
+
+    #[test]
+    fn a_bend_blocks_nudges_until_the_pointer_is_released() {
+        let (mut app, ctx, at) = scene();
+        app.run("draw.rect", json!({"x": 400, "y": 300, "w": 60, "h": 40, "object": true}));
+        app.run("element.pick", json!({"x": 430, "y": 320}));
+        let p = at(200.0, 100.0);
+        run_frame(&ctx, &mut app, 1.0, vec![Event::PointerMoved(p), button(p, true)]);
+        run_frame(&ctx, &mut app, 1.1, vec![Event::PointerMoved(at(200.0, 80.0))]);
+        run_frame(&ctx, &mut app, 1.2, vec![Event::PointerMoved(at(200.0, 60.0))]);
+        assert!(matches!(app.drag, Drag::Bend { .. }) && !app.s.selection.is_empty());
+        let arrow = |pressed| Event::Key { key: Key::ArrowRight, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+        let preview = app.s.doc.clone();
+        run_frame(&ctx, &mut app, 1.3, vec![arrow(true)]);
+        assert!(app.s.doc == preview, "a nudge here would be lost on the next preview");
+        let q = at(200.0, 40.0);
+        run_frame(&ctx, &mut app, 1.4, vec![arrow(false), Event::PointerMoved(q)]);
+        run_frame(&ctx, &mut app, 1.5, vec![button(q, false)]);
+        let released = app.s.doc.clone();
+        run_frame(&ctx, &mut app, 1.6, vec![arrow(true)]);
+        assert!(app.s.doc != released, "nudging works again after release");
+    }
+
+    #[test]
+    fn undo_during_a_bend_stops_further_pointer_updates() {
+        let (mut app, ctx, at) = scene();
+        let before = app.s.doc.clone();
+        let p = at(200.0, 100.0);
+        run_frame(&ctx, &mut app, 1.0, vec![Event::PointerMoved(p), button(p, true)]);
+        run_frame(&ctx, &mut app, 1.1, vec![Event::PointerMoved(at(200.0, 80.0))]);
+        run_frame(&ctx, &mut app, 1.2, vec![Event::PointerMoved(at(200.0, 60.0))]);
+        let bent = app.s.doc.clone();
+        assert_ne!(bent, before);
+        run_frame(&ctx, &mut app, 1.3, vec![Event::Key { key: Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]);
+        assert!(app.s.doc == before, "undo restores the drawing");
+        let q = at(200.0, 40.0);
+        run_frame(&ctx, &mut app, 1.4, vec![Event::PointerMoved(q)]);
+        run_frame(&ctx, &mut app, 1.5, vec![button(q, false)]);
+        assert!(app.s.doc == before, "moving and releasing must not restart the bend");
+        app.s.redo().unwrap();
+        assert!(app.s.doc == bent, "the original bend can still be redone");
+    }
+
+    #[test]
+    fn escape_cancels_an_active_bend_without_an_undo_step() {
+        let (mut app, ctx, at) = scene();
+        let before = app.s.doc.clone();
+        let history = app.s.history_len();
+        let p = at(200.0, 100.0);
+        run_frame(&ctx, &mut app, 1.0, vec![Event::PointerMoved(p), button(p, true)]);
+        run_frame(&ctx, &mut app, 1.1, vec![Event::PointerMoved(at(200.0, 80.0))]);
+        run_frame(&ctx, &mut app, 1.2, vec![Event::PointerMoved(at(200.0, 60.0))]);
+        assert!(matches!(app.drag, Drag::Bend { .. }));
+        assert_ne!(app.s.doc, before);
+        run_frame(&ctx, &mut app, 1.3, vec![Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+        run_frame(&ctx, &mut app, 1.4, vec![button(at(200.0, 60.0), false)]);
+        assert_eq!(app.s.doc, before);
+        assert_eq!(app.s.history_len(), history);
+        assert!(!app.s.in_gesture());
     }
 
     #[test]

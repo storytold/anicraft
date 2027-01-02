@@ -15,9 +15,8 @@ pub const C2: u8 = 2;
 /// Points closer than this (stage units) are the same anchor.
 const LINK_EPS: f32 = 1e-3;
 
-/// How close to an end (in the segment's parameter) a bend still carries the grabbed point
-/// exactly: nearer than this, both handles would have to move more than 4.5 times the drag.
-pub const BEND_END: f32 = 0.08;
+/// Limit the handle displacement when fitting a point near a fixed endpoint.
+const FIT_END: f32 = 0.08;
 
 impl Path {
     /// The point at `(cmd, slot)`.
@@ -85,9 +84,14 @@ impl Path {
 
     /// Splits segment `cmd` at `t` (de Casteljau), adding an anchor without changing the shape.
     pub fn split_segment(&mut self, cmd: usize, t: f32) -> bool {
-        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { return false };
         let Some(s) = self.segment_start(cmd) else { return false };
-        let Some(&c) = self.cmds.get(cmd) else { return false };
+        self.split_segment_from(cmd, s, t).is_some()
+    }
+
+    /// Split from a known start and return the new anchor.
+    pub(crate) fn split_segment_from(&mut self, cmd: usize, s: Vec2, t: f32) -> Option<Vec2> {
+        let t = if t.is_finite() { t.clamp(0.0, 1.0) } else { return None };
+        let c = *self.cmds.get(cmd)?;
         let (first, second) = match c {
             PathCmd::LineTo(p) => (PathCmd::LineTo(s.lerp(p, t)), PathCmd::LineTo(p)),
             PathCmd::QuadTo(c1, p) => {
@@ -101,13 +105,11 @@ impl Path {
                 let m = d.lerp(e, t);
                 (PathCmd::CubicTo(a, d, m), PathCmd::CubicTo(e, c3, p))
             }
-            _ => return false,
+            _ => return None,
         };
-        if let Some(slot) = self.cmds.get_mut(cmd) {
-            *slot = first;
-        }
+        *self.cmds.get_mut(cmd)? = first;
         self.cmds.insert(cmd + 1, second);
-        true
+        self.point(cmd, ANCHOR)
     }
 
     fn is_segment(&self, cmd: usize) -> bool {
@@ -369,31 +371,39 @@ impl Path {
     /// Moves anchor `cmd` by `d` with everything attached to it (its other copy on a closed
     /// subpath and both handles), so the curve keeps its shape around the anchor.
     pub fn move_anchor(&mut self, cmd: usize, d: Vec2) -> bool {
+        self.move_anchor_group(cmd, d, d)
+    }
+
+    /// Selection moves a corner or end while keeping each implied quadratic control Q fixed.
+    /// A cubic handle H = (A + 2Q) / 3 follows its anchor A by one third of the drag.
+    /// Native quadratic controls are already outside the anchor group.
+    pub fn pull_point(&mut self, cmd: usize, d: Vec2) -> bool {
+        self.move_anchor_group(cmd, d, d * (1.0 / 3.0))
+    }
+
+    fn move_anchor_group(&mut self, cmd: usize, d: Vec2, handle_delta: Vec2) -> bool {
         if !d.is_finite() {
             return false;
         }
         let mut moved = false;
         for (c, slot) in self.anchor_group(cmd) {
             if let Some(p) = self.point(c, slot) {
-                moved |= self.set_point(c, slot, p + d);
+                moved |= self.set_point(c, slot, p + if slot == ANCHOR { d } else { handle_delta });
             }
         }
         moved
     }
 
-    /// Bends segment `cmd` so its point at `t` moves by `d` while its ends stay put: dragging a
-    /// curve, as the Selection tool does. The segment becomes a cubic and both control points
-    /// move by the same amount, `d / (3t(1−t))`, which carries that point exactly. So a straight
-    /// edge bends into one even arc between its ends wherever it is grabbed, as in Animate
-    /// (#186); giving each handle its own least move bulged the edge beside the grab instead.
-    /// Near an end no handle move could carry the point without flinging the middle away, so
-    /// there the bend is as for a grab [`BEND_END`] along and the point follows part of the way.
-    pub fn bend_segment(&mut self, cmd: usize, t: f32, d: Vec2) -> bool {
+    /// Move the point at `t` by the motion solver's position error `d`, keeping both ends fixed.
+    /// The two cubic handles have combined weight `3t(1−t)`. Near an endpoint we clamp `t`
+    /// to bound the correction, so a step may only cover part of the error.
+    /// For interactive curve drags use [`Self::bend_selection`].
+    pub fn fit_segment_to_point(&mut self, cmd: usize, t: f32, d: Vec2) -> bool {
         if !t.is_finite() || !d.is_finite() || self.segment_start(cmd).is_none() {
             return false;
         }
         self.to_cubic(cmd);
-        let t = t.clamp(BEND_END, 1.0 - BEND_END);
+        let t = t.clamp(FIT_END, 1.0 - FIT_END);
         let o = d * (1.0 / (3.0 * t * (1.0 - t)));
         let (Some(c1), Some(c2)) = (self.point(cmd, C1), self.point(cmd, C2)) else { return false };
         self.set_point(cmd, C1, c1 + o) && self.set_point(cmd, C2, c2 + o)
@@ -571,21 +581,32 @@ mod tests {
     }
 
     #[test]
-    fn bending_carries_the_grabbed_point_and_keeps_the_ends() {
+    fn fitting_a_cubic_reaches_the_target_and_keeps_the_ends() {
+        let mut line = Path::new();
+        line.move_to(Vec2::ZERO).cubic_to(Vec2::new(30.0, 0.0), Vec2::new(60.0, 0.0), Vec2::new(90.0, 0.0));
+        let mut mid = line.clone();
+        assert!(mid.fit_segment_to_point(1, 0.5, Vec2::new(0.0, 30.0)));
+        assert_eq!(mid.anchors(), line.anchors());
+        assert!(mid.segment_point(1, 0.5).unwrap().distance(Vec2::new(45.0, 30.0)) < 1e-3);
+        assert!(line.fit_segment_to_point(1, 0.2, Vec2::new(5.0, -12.0)));
+        assert!(line.segment_point(1, 0.2).unwrap().distance(Vec2::new(23.0, -12.0)) < 1e-3);
+    }
+
+    #[test]
+    fn fitting_keeps_the_ends_and_limits_corrections_near_them() {
         for t in [0.2f32, 0.5, 0.7] {
             let mut p = cubic_path();
             let before = p.segment_point(1, t).unwrap();
             let d = Vec2::new(3.0, -7.0);
-            assert!(p.bend_segment(1, t, d));
+            assert!(p.fit_segment_to_point(1, t, d));
             assert!(p.segment_point(1, t).unwrap().distance(before + d) < 1e-3, "t {t}");
             assert_eq!(p.point(0, ANCHOR), Some(Vec2::new(0.0, 0.0)));
             assert_eq!(p.point(1, ANCHOR), Some(Vec2::new(40.0, 0.0)));
         }
-        // Grabbed off-centre, a straight edge still bends into an even arc: its two handles
-        // move alike, so the bulge is in the middle, not beside the grab (#186).
+        // Equal handle displacements keep the arc symmetric even for an off-centre target.
         let mut p = Path::new();
         p.move_to(Vec2::new(0.0, 0.0)).line_to(Vec2::new(90.0, 0.0));
-        assert!(p.bend_segment(1, 0.2, Vec2::new(0.0, 12.0)));
+        assert!(p.fit_segment_to_point(1, 0.2, Vec2::new(0.0, 12.0)));
         let (c1, c2) = (p.point(1, C1).unwrap(), p.point(1, C2).unwrap());
         assert!((c1.y - c2.y).abs() < 1e-3 && c1.y > 12.0, "both handles moved alike: {c1:?} {c2:?}");
         let (a, b) = (p.segment_point(1, 0.25).unwrap(), p.segment_point(1, 0.75).unwrap());
@@ -593,15 +614,37 @@ mod tests {
         // Right at an end the handles stay within reach.
         let mut p = Path::new();
         p.move_to(Vec2::new(0.0, 0.0)).line_to(Vec2::new(90.0, 0.0));
-        assert!(p.bend_segment(1, 0.001, Vec2::new(0.0, 10.0)));
+        assert!(p.fit_segment_to_point(1, 0.001, Vec2::new(0.0, 10.0)));
         assert!(p.point(1, C1).unwrap().y < 46.0);
         // A line bends into a curve.
         let mut p = cubic_path();
-        assert!(p.bend_segment(2, 0.5, Vec2::new(10.0, 0.0)));
+        assert!(p.fit_segment_to_point(2, 0.5, Vec2::new(10.0, 0.0)));
         assert!(matches!(p.cmds[2], PathCmd::CubicTo(..)));
         assert!(p.segment_point(2, 0.5).unwrap().distance(Vec2::new(50.0, -10.0)) < 1e-3);
-        assert!(!p.bend_segment(0, 0.5, Vec2::new(1.0, 0.0)), "a move is no segment");
-        assert!(!p.bend_segment(1, f32::NAN, Vec2::new(1.0, 0.0)));
+        assert!(!p.fit_segment_to_point(0, 0.5, Vec2::new(1.0, 0.0)), "a move is no segment");
+        assert!(!p.fit_segment_to_point(1, f32::NAN, Vec2::new(1.0, 0.0)));
+    }
+
+    #[test]
+    fn moving_a_corner_commutes_with_elevating_both_quadratics() {
+        let mut native = Path::from_svg("M0 0 Q30 -60 90 0 Q150 30 0 0 Z").unwrap();
+        let controls = [1, 2].map(|cmd| native.point(cmd, C1).unwrap());
+        let mut cubic = native.clone();
+        cubic.to_cubic(1);
+        cubic.to_cubic(2);
+        let d = Vec2::new(-30.0, 15.0);
+        assert!(cubic.pull_point(2, d));
+        assert!(native.pull_point(0, d));
+        assert_eq!([1, 2].map(|cmd| native.point(cmd, C1).unwrap()), controls);
+        native.to_cubic(1);
+        native.to_cubic(2);
+        for cmd in [1, 2] {
+            let actual = crate::raw::segment_cubic(&cubic, cmd).unwrap();
+            let expected = crate::raw::segment_cubic(&native, cmd).unwrap();
+            for (a, b) in actual.into_iter().zip(expected) {
+                assert!(a.distance(b) < 1e-4, "segment {cmd}: {a:?} vs {b:?}");
+            }
+        }
     }
 
     #[test]

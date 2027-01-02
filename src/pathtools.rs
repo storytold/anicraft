@@ -1000,7 +1000,7 @@ fn raw_drag_start(app: &mut App, press: Pos2, shift: bool, alt: bool, xf: Xf) ->
         app.raw_points = serde_json::Value::Null;
         app.raw_touched.clear();
         app.s.begin_gesture(tr_noop!("Move Points"));
-        return Some(Drag::RawPoint { at: pos2(q.x, q.y), off: pos2(q.x, q.y) - pos2(sp.x, sp.y) });
+        return Some(Drag::RawPoint { at: pos2(q.x, q.y), off: pos2(q.x, q.y) - pos2(sp.x, sp.y), fixed_controls: false });
     }
     // A raw line or fill: everything connected to it moves (Animate's Subselection drag).
     let on_shown = app.s.hit_test(sp, crate::stage::pick_slop(xf.zoom)).is_some_and(|(l, id)| l == app.s.layer && app.s.selection.contains(l, id) && app.s.visible_elements().iter().any(|e| e.id == id && is_raw(e)));

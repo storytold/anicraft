@@ -42,6 +42,8 @@ const MAX_SHOWN_HANDLES: usize = 64;
 pub enum Grab {
     /// An anchor (the path command that owns it).
     Anchor(usize),
+    /// An anchor taken as a corner or end when a Selection drag starts.
+    PullPoint(usize),
     /// Handle `slot` (`C1`/`C2`) of command `cmd`.
     Handle(usize, u8),
     /// Segment `cmd` at curve parameter `t`.
@@ -170,11 +172,15 @@ pub fn hit(app: &App, shown: &Shown, p: Pos2, xf: Xf, segments: bool) -> Option<
 
 /// Starts dragging `grab`: one undo step until the drag ends. An anchor not yet selected becomes
 /// the selection.
-pub fn drag_start(app: &mut App, shown: Shown, grab: Grab, at: Vec2) -> Drag {
-    if let Grab::Anchor(a) = grab
-        && !app.motion_anchors.contains(&a)
-    {
-        app.motion_anchors = vec![a];
+pub fn drag_start(app: &mut App, shown: Shown, mut grab: Grab, at: Vec2) -> Drag {
+    if let Grab::Anchor(a) = grab {
+        if !app.motion_anchors.contains(&a) {
+            app.motion_anchors = vec![a];
+        }
+        // Selection can also grab a smooth keyframe pin. Keep its tangent intact.
+        if app.tool == Tool::Select && !smooth_anchor(&shown.path, a) {
+            grab = Grab::PullPoint(a);
+        }
     }
     app.motion_drag = Some(shown.path);
     // Undo labels stay English in the history and are translated where they show.
@@ -182,16 +188,40 @@ pub fn drag_start(app: &mut App, shown: Shown, grab: Grab, at: Vec2) -> Drag {
     Drag::MotionPath { grab, start: pos2(at.x, at.y) }
 }
 
+fn smooth_anchor(path: &Path, cmd: usize) -> bool {
+    use anicraft_engine::geom::raw::{segment_cubic, smooth_at};
+    let (Some(i), Some(o)) = path.anchor_segments(cmd) else { return false };
+    let (Some(left), Some(right)) = (segment_cubic(path, i), segment_cubic(path, o)) else { return false };
+    smooth_at(left[3], left[2], right[1])
+}
+
 /// The path `start` with `grab` dragged by `d`. A smooth anchor's handles stay in line unless
 /// `alt` breaks them.
 pub fn dragged(start: &Path, grab: Grab, d: Vec2, alt: bool) -> Path {
     let mut p = start.clone();
     match grab {
+        Grab::PullPoint(cmd) => {
+            use anicraft_engine::geom::raw::{Seg, segment_cubic};
+            p.pull_point(cmd, d);
+            // Motion paths store lines as cubics with evenly spaced controls.
+            // Only restore that encoding on sides that had it at press time.
+            let (incoming, outgoing) = start.anchor_segments(cmd);
+            for i in [incoming, outgoing].into_iter().flatten() {
+                let Some(c) = segment_cubic(start, i) else { continue };
+                if c[0] != c[3] && c == Seg::line(c[0], c[3]).c
+                    && let Some([a, _, _, b]) = segment_cubic(&p, i)
+                {
+                    let [_, h, k, _] = Seg::line(a, b).c;
+                    p.set_point(i, C1, h);
+                    p.set_point(i, C2, k);
+                }
+            }
+        }
         Grab::Anchor(cmd) => {
             p.move_anchor(cmd, d);
         }
         Grab::Segment(cmd, t) => {
-            p.bend_segment(cmd, t, d);
+            p.bend_selection(cmd, t, d);
         }
         Grab::Handle(cmd, slot) => {
             let Some(h) = start.point(cmd, slot) else { return p };
@@ -580,6 +610,36 @@ mod tests {
     }
 
     #[test]
+    fn motion_bend_softens_near_an_end_and_keeps_the_adjacent_arc_smooth() {
+        let mut line = Path::new();
+        line.move_to(Vec2::ZERO).line_to(Vec2::new(400.0, 0.0));
+        let q = dragged(&line, Grab::Segment(1, 0.25), Vec2::new(0.0, 100.0), false);
+        assert!((q.segment_point(1, 0.5).unwrap().y - 75.0).abs() < 1e-3);
+        let p = s_curve();
+        let moved = dragged(&p, Grab::Segment(1, 0.75), Vec2::new(0.0, 40.0), false);
+        let a = moved.point(1, ANCHOR).unwrap();
+        assert!(a.distance(Vec2::new(100.0, 90.0)) < 1e-3);
+        assert!(anicraft_engine::geom::raw::smooth_at(a, moved.point(1, C2).unwrap(), moved.point(2, C1).unwrap()));
+        assert_eq!(dragged(&p, Grab::Segment(1, 0.75), Vec2::ZERO, false), p);
+    }
+
+    #[test]
+    fn pulling_a_motion_point_keeps_only_the_line_side_linear() {
+        // The second segment is also flat, but its controls are not those of a line.
+        let source = Path::from_svg("M0 0 L90 0 C90 15 90 75 90 90").unwrap();
+        let path = anicraft_engine::doc::motion_path(&source).unwrap();
+        let d = Vec2::new(30.0, 60.0);
+        let moved = dragged(&path, Grab::PullPoint(1), d, false);
+        let a = moved.point(0, ANCHOR).unwrap();
+        let b = moved.point(1, ANCHOR).unwrap();
+        for t in [0.25, 0.75] {
+            assert!(moved.segment_point(1, t).unwrap().distance(a.lerp(b, t)) < 1e-3);
+        }
+        let delta = moved.point(2, C1).unwrap() - path.point(2, C1).unwrap();
+        assert!((delta * 3.0).distance(d) < 1e-3);
+    }
+
+    #[test]
     fn anchors_and_segments_drag_as_expected() {
         let p = s_curve();
         let q = dragged(&p, Grab::Anchor(2), Vec2::new(10.0, 10.0), false);
@@ -587,8 +647,10 @@ mod tests {
         assert_eq!(q.point(2, C2), Some(Vec2::new(180.0, 10.0)), "its handle came along");
         let before = p.segment_point(1, 0.5).unwrap();
         let q = dragged(&p, Grab::Segment(1, 0.5), Vec2::new(0.0, 20.0), false);
-        assert!(q.segment_point(1, 0.5).unwrap().distance(before + Vec2::new(0.0, 20.0)) < 1e-3);
-        assert_eq!(q.point(1, ANCHOR), p.point(1, ANCHOR));
+        assert!(q.segment_point(1, 0.5).unwrap().distance(before + Vec2::new(0.0, 25.0)) < 1e-3);
+        assert_eq!(q.point(1, ANCHOR), Some(Vec2::new(100.0, 70.0)));
+        assert_eq!(q.point(0, ANCHOR), p.point(0, ANCHOR));
+        assert_eq!(q.point(2, ANCHOR), p.point(2, ANCHOR));
         // Selection takes the ends and pinned anchors; Subselection every anchor, and the Pen
         // sees them all.
         assert_eq!(grabbable_anchors(&p, &[], Tool::Select).iter().map(|a| a.0).collect::<Vec<_>>(), vec![0, 2]);
@@ -842,6 +904,34 @@ mod tests {
                 println!("MOTION_COMPAT {}", json!({"fixture": name, "before": before, "after": after}));
             }
             std::fs::remove_dir(dir).unwrap();
+        }
+
+        #[test]
+        fn selection_rotates_an_end_handle_but_keeps_a_smooth_pin_tangent() {
+            for cmd in [2, 1] {
+                let mut app = app();
+                if cmd == 1 {
+                    pin_anchor(&mut app, cmd);
+                }
+                app.tool = Tool::Select;
+                let s = shown(&app).unwrap();
+                let at = anchor(&s, cmd);
+                let handle = s.path.point(cmd, C2).unwrap();
+                let grab = hit(&app, &s, screen(at), XF, false).expect("Selection can grab the pinned anchor");
+                let Drag::MotionPath { grab, start } = drag_start(&mut app, s, grab, at) else { panic!("motion drag") };
+                drag_to(&mut app, grab, start, start + vec2(30.0, 15.0), false);
+                drag_end(&mut app);
+                let moved = shown(&app).unwrap();
+                let end = anchor(&moved, cmd);
+                assert!(end.distance(at) > 1e-2);
+                let incoming = moved.path.point(cmd, C2).unwrap();
+                if cmd == 2 {
+                    assert!(((incoming - handle) * 3.0).distance(end - at) < 1e-2);
+                } else {
+                    let outgoing = moved.path.point(cmd + 1, C1).unwrap();
+                    assert!((incoming - end).normalized().dot((outgoing - end).normalized()) < -0.9999);
+                }
+            }
         }
 
         #[test]
