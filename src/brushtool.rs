@@ -654,19 +654,50 @@ fn fill_convex(cov: &mut [f32], w: usize, h: usize, poly: &[Pos2], origin: Pos2,
     }
 }
 
-/// The tip's outline at stage point `at`.
+/// Tips at least this wide on screen (points) have room for a centre cross.
+const CROSS_FROM: f32 = 16.0;
+const CROSS_ARM: f32 = 4.0;
+
+/// The brush cursor at stage point `at`: the tip's outline, with a cross at its centre when
+/// the tip is large enough on screen that the cross doesn't hide it. Both have a contrasting
+/// edge, since no system cursor shows the pointer over artwork.
 pub fn draw_tip(painter: &egui::Painter, xf: Xf, o: &BrushOptions, at: Vec2) {
     let m = o.tip_to_stage(at, 1.0);
     let mut outline: Vec<Pos2> = o.unit_outline().iter().map(|u| xf.to_screen(m.apply(*u))).collect();
     if let Some(first) = outline.first().copied() {
         outline.push(first);
     }
-    painter.add(egui::Shape::line(outline, Stroke::new(1.0, T.selection)));
+    let extent = egui::Rect::from_points(&outline).size().max_elem();
+    let c = xf.to_screen(at);
+    for stroke in [Stroke::new(3.0, T.panel), Stroke::new(1.0, T.selection)] {
+        painter.add(egui::Shape::line(outline.clone(), stroke));
+        if extent >= CROSS_FROM {
+            for arm in [egui::vec2(CROSS_ARM, 0.0), egui::vec2(0.0, CROSS_ARM)] {
+                painter.line_segment([c - arm, c + arm], stroke);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1126: a small tip is not covered by the cursor's cross; zooming in makes room for it.
+    #[test]
+    fn the_centre_cross_shows_only_on_a_tip_large_enough_on_screen() {
+        let ctx = egui::Context::default();
+        let crosses = |size: f32, zoom: f32| {
+            let o = BrushOptions { size, ..BrushOptions::default() };
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| draw_tip(ui.painter(), Xf { origin: Pos2::ZERO, zoom }, &o, Vec2::new(50.0, 50.0)));
+            out.textures_delta.clear();
+            out.shapes.iter().any(|s| matches!(s.shape, egui::Shape::LineSegment { .. }))
+        };
+        assert!(crosses(60.0, 1.0));
+        assert!(!crosses(2.0, 1.0));
+        assert!(crosses(2.0, 20.0));
+        assert!(!crosses(60.0, 0.1));
+    }
 
     /// The pen-down ink of a see-through brush: one image at the alpha the stroke will keep,
     /// in one texture that every frame reuses; opaque ink makes no image at all.

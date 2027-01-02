@@ -640,7 +640,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     None => CursorIcon::Default,
                 }
             }
-            Tool::Lasso | Tool::Rect | Tool::Oval | Tool::RectPrimitive | Tool::OvalPrimitive | Tool::Star | Tool::Line | Tool::Pen | Tool::Pencil | Tool::Brush | Tool::PaintBrush | Tool::Eraser | Tool::PaintBucket | Tool::InkBottle | Tool::Eyedropper | Tool::Bone | Tool::Bind | Tool::Warp => CursorIcon::Crosshair,
+            // The tip drawn at the pointer is the cursor (`brushtool::draw_tip`): a system
+            // crosshair would hide a small one. The Faucet has no tip.
+            Tool::Brush | Tool::PaintBrush => CursorIcon::None,
+            Tool::Eraser if !app.eraser.faucet => CursorIcon::None,
+            Tool::Lasso | Tool::Rect | Tool::Oval | Tool::RectPrimitive | Tool::OvalPrimitive | Tool::Star | Tool::Line | Tool::Pen | Tool::Pencil | Tool::Eraser | Tool::PaintBucket | Tool::InkBottle | Tool::Eyedropper | Tool::Bone | Tool::Bind | Tool::Warp => CursorIcon::Crosshair,
             Tool::Text => CursorIcon::Text,
             Tool::Zoom => {
                 if alt {
@@ -6956,6 +6960,32 @@ mod pointer_tests {
         assert_eq!(arrowheads, 2, "the curved arrow is drawn at the pointer");
         let (icon, arrowheads) = hover(&mut app, corner - vec2(40.0, 30.0), 1.3);
         assert_eq!((icon, arrowheads), (CursorIcon::Move, 0), "inside the box: move");
+    }
+
+    /// #1126: the drawn tip replaces the system cursor for the Brush and Eraser; the Faucet,
+    /// which has no tip, keeps the crosshair.
+    #[test]
+    fn brush_tools_hide_the_system_cursor_where_they_draw_their_tip() {
+        let (mut app, ctx, at) = scene();
+        let p = at(200.0, 150.0);
+        let mut t = 1.0;
+        let mut icon = |app: &mut App| {
+            let mut icon = CursorIcon::Default;
+            for _ in 0..2 {
+                t += 0.1;
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), time: Some(t), events: vec![Event::PointerMoved(p)], ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+                out.textures_delta.clear();
+                icon = out.platform_output.cursor_icon;
+            }
+            icon
+        };
+        for tool in [Tool::Brush, Tool::PaintBrush, Tool::Eraser] {
+            app.tool = tool;
+            assert_eq!(icon(&mut app), CursorIcon::None, "{tool:?}");
+        }
+        app.eraser.faucet = true;
+        assert_eq!(icon(&mut app), CursorIcon::Crosshair);
     }
 
     /// #117: a symbol instance that is skewed still answers Free Transform on the stage. Its
