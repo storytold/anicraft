@@ -83,7 +83,7 @@ the changelog.
 
 | Id | Goal | Parity area | Size | Needs | Lane |
 |---|---|---|---|---|---|
-| P-031 | Scripts: arrays, objects, `switch`, string methods, event bubbling and fields, sound from scripts ([#3](https://github.com/storytold/anicraft/issues/3)); a debugger later; ActionScript 1.0 and 2.0 last ([#293](https://github.com/storytold/anicraft/issues/293)) | Interactivity | L | | player |
+| P-031 | Scripts: arrays, objects, `switch`, string methods, event bubbling and fields, sound from scripts ([#3](https://github.com/storytold/anicraft/issues/3)); a debugger later; ActionScript 1.0 and 2.0 last ([#293](https://github.com/storytold/anicraft/issues/293), proposed in [ADR 0148](adr/0148-running-actionscript-1-and-2.md)) | Interactivity | L | | player |
 | P-032 | Strokes: gradient and bitmap strokes, ragged, stipple and hatched styles, scale modes, a hairline style, stroke hinting, an Edit Stroke Style dialog ([#647](https://github.com/storytold/anicraft/issues/647)); whether a dash's default gap should be the reference app's ([#646](https://github.com/storytold/anicraft/issues/646)) | Drawing model, colour | M | | render |
 | P-033 | Typography: justified text, superscript and subscript, indents and margins, vertical text, spell checking; a direction setting for a paragraph with alignment to its start, and right-to-left text a script sets in the HTML page (left from P-008, [ADR 0130](adr/0130-mixed-directions-and-fallback-faces.md)) | Text | M (splits) | | text |
 | P-034 | A right-to-left interface, and Hebrew ([#45](https://github.com/storytold/anicraft/issues/45), outside PR [#627](https://github.com/storytold/anicraft/issues/627)) | Preferences | M, ADR | a way to see it without a catalog (a right-to-left pseudo-locale) | shell |
