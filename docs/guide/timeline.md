@@ -313,7 +313,7 @@ Each drag is one undo step.
 
 After you click in the timeline, plain **Ctrl+X**, **Ctrl+C** and **Ctrl+V** work on frames
 too. Pasting inserts the frames, as in Animate. Frames copied from several layers paste onto
-the layers below the one you paste into, and AniCraft creates any layers that are missing.
+the layers below the one you paste into, never onto folders; any missing layers are created.
 Symbols travel with the frames, even into another document.
 
 ### Reverse Frames

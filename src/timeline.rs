@@ -451,10 +451,12 @@ pub fn has_frame_ops(app: &App, tweens: bool) -> bool {
 /// Frame commands that act on the frame selection.
 pub const RANGE_COMMANDS: [&str; 10] = ["timeline.insert_frame", "timeline.remove_frame", "timeline.insert_keyframe", "timeline.insert_blank_keyframe", "timeline.clear_keyframe", "timeline.copy_frames", "timeline.cut_frames", "timeline.create_tween", "timeline.create_shape_tween", "timeline.remove_tween"];
 
-/// Params for Paste Frames: the selection's top layer and first frame.
+/// Params for Paste Frames: the selection's top layer (a folder only when it holds nothing else)
+/// and first frame.
 pub fn paste_params(app: &App) -> Option<serde_json::Value> {
     let sel = app.frame_sel?;
-    let top = *sel.layers(&app.s.timeline().layers).first()?;
+    let ids = sel.layers(&app.s.timeline().layers);
+    let top = ids.iter().find(|id| app.s.timeline().layer(**id).is_some_and(|l| l.kind != LayerKind::Folder)).or(ids.first())?;
     Some(json!({"layer": top.0, "frame": sel.frames().0}))
 }
 
@@ -3460,6 +3462,23 @@ mod tests {
             }
             assert!(!parent.intersects(eye), "Parenting view ({parent:?}) intersects Hide/Show all layers ({eye:?}) at width {width}");
         }
+    }
+
+    /// #1088: a frame selection that starts on a folder row pastes from its first layer.
+    #[test]
+    fn paste_starts_at_the_first_selected_layer_not_a_folder_above_it() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.run("layer.new", json!({}));
+        let layer = app.s.layer;
+        app.run("layer.new_folder", json!({}));
+        let folder = app.s.layer;
+        app.frame_sel = Some(FrameSel { anchor: (folder, 0), head: (layer, 0) });
+        app.invoke("timeline.copy_frames");
+        let frames = |app: &App, id| app.s.timeline().layer(id).map_or(0, Layer::end_frame);
+        let before = frames(&app, layer);
+        app.invoke("timeline.paste_frames");
+        assert_eq!((frames(&app, layer), frames(&app, folder)), (before + 1, 0));
     }
 
     #[test]

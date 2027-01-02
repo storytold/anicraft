@@ -88,6 +88,29 @@ fn f5_does_not_add_frames_to_the_active_folder() {
     assert_eq!(spans(&s, artwork), [(0, 2)]);
 }
 
+/// Copy Frames leaves folder rows out, so frames copied across one go back to their own layers.
+#[test]
+fn pasted_frames_never_land_on_a_folder() {
+    let mut s = Session::default();
+    let below = layer_with(&mut s, &[(0, 2)]);
+    let folder = LayerId(run(&mut s, "layer.new_folder", json!({}))["layer"].as_u64().unwrap());
+    let above = layer_with(&mut s, &[(0, 3)]);
+    let order: Vec<LayerId> = s.timeline().layers.iter().map(|l| l.id).filter(|id| [above, folder, below].contains(id)).collect();
+    assert_eq!(order, [above, folder, below]);
+
+    run(&mut s, "timeline.copy_frames", json!({"layers": [above.0, folder.0, below.0], "frame": 0, "count": 1}));
+    let v = run(&mut s, "timeline.paste_frames", json!({"layer": above.0, "frame": 0}));
+    assert_eq!(v["layers"], json!([above.0, below.0]));
+    assert_eq!((spans(&s, above), spans(&s, below)), (vec![(0, 1), (1, 3)], vec![(0, 1), (1, 2)]));
+    assert!(spans(&s, folder).is_empty());
+
+    // Pasted onto the folder itself there is no layer to take them.
+    let before = s.doc.clone();
+    let err = s.execute("timeline.paste_frames", &json!({"layer": folder.0, "frame": 0})).unwrap_err();
+    assert!(matches!(err, EngineError::State(message) if message == "a folder holds layers, not frames; pick a layer inside it"));
+    assert_eq!(s.doc, before);
+}
+
 #[test]
 fn f5_advance_moves_the_playhead_onto_the_new_frame() {
     let mut s = Session::default();

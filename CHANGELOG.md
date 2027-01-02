@@ -137,6 +137,9 @@
   link now writes the file the link points at, instead of replacing the link with a regular file
   and leaving its target unchanged. A save that fails partway also removes its temporary file
   instead of leaving it beside the document.
+* **Paste Frames no longer puts frames on a layer folder** (#1088), where nothing showed them.
+  Frames copied across a folder go back to their own layers, and pasting onto a folder says to
+  pick a layer inside it.
 * **Help and guide corrections.** `anicraft-cli run --help` now says that a bare script array is
   not rolled back when a step fails (earlier exports stay), while a saved command leaves the
   document unchanged; the guide names Slovak and Brazilian Portuguese as the interface languages
