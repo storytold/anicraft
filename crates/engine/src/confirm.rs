@@ -96,14 +96,18 @@ pub(crate) fn destinations(s: &Session, id: &str, p: &Value) -> Result<Vec<PathB
     Ok(match id {
         // A plug-in export trims its path before writing it (`plugin_export::plan`).
         "file.export_plugin" => p.get("path").and_then(Value::as_str).map(|path| PathBuf::from(path.trim())).into_iter().collect(),
-        "file.export_png" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_audio" => text("path").into_iter().collect(),
+        "file.export_png" | "file.export_jpeg" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_audio" => text("path").into_iter().collect(),
         "file.export_sprite_sheet" => match p.get("path").and_then(Value::as_str) {
             Some(path) => crate::cmds_file::sprite_sheet_files(path)?.to_vec(),
             None => Vec::new(),
         },
-        "file.export_png_sequence" | "file.export_svg_sequence" => match (text("dir"), opt_u32(p, "from"), opt_u32(p, "to")) {
+        "file.export_png_sequence" | "file.export_jpeg_sequence" | "file.export_svg_sequence" => match (text("dir"), opt_u32(p, "from"), opt_u32(p, "to")) {
             (Some(dir), Ok(from), Ok(to)) => {
-                let ext = if id == "file.export_svg_sequence" { "svg" } else { "png" };
+                let ext = match id {
+                    "file.export_svg_sequence" => "svg",
+                    "file.export_jpeg_sequence" => "jpg",
+                    _ => "png",
+                };
                 crate::cmds_file::sequence_files(&dir, ext, s.doc.frame_count(), from, to)
             }
             _ => Vec::new(),
@@ -347,7 +351,7 @@ pub fn confirmation(s: &Session, id: &str, p: &Value) -> Option<Confirmation> {
             let same = s.path.as_deref() == Some(path);
             (!same && crate::vfs::exists(path)).then(|| overwrite(path, "Saving"))
         }
-        "file.export_png" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_audio" | "file.export_plugin" => {
+        "file.export_png" | "file.export_jpeg" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_audio" | "file.export_plugin" => {
             // The destination as the command writes it (a plug-in export trims its path).
             let path = destinations(s, id, p).ok()?.into_iter().next()?;
             crate::vfs::exists(&path).then(|| overwrite(&path, "Exporting"))
@@ -374,7 +378,7 @@ pub fn confirmation(s: &Session, id: &str, p: &Value) -> Option<Confirmation> {
             // The sheet and its frame map: either one already there is replaced.
             destinations(s, id, p).ok()?.into_iter().find(|f| crate::vfs::exists(f)).map(|f| overwrite(&f, "Exporting"))
         }
-        "file.export_png_sequence" | "file.export_svg_sequence" => {
+        "file.export_png_sequence" | "file.export_jpeg_sequence" | "file.export_svg_sequence" => {
             // Asks when a frame it would write is already there, by its exact name: the folder
             // is not listed, so frames it would not write (or cannot see) are left alone.
             let dir = Path::new(p.get("dir").and_then(Value::as_str)?);

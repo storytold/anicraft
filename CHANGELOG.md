@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* **JPEG image and JPEG sequence** (#925, backlog P-036). **File › Export › Export Frame as
+  JPEG…** and **Export JPEG Sequence…** (`file.export_jpeg`, `file.export_jpeg_sequence`, and
+  `export --format jpeg` or `jpeg-sequence` in the CLI) write frames as smaller files, with a
+  **Quality** from 1 to 100 (90 by default). JPEG has no transparency, so the stage colour is
+  always behind the artwork. Both are also in Publish Settings.
 * **Import Image Sequence** (#999, backlog P-037). Choosing a numbered picture in **File ›
   Import › Import to Stage…** or **File › Import › Import Image Sequence…** searches its folder
   on a background thread and asks whether to **Import entire sequence**, **Import from this
