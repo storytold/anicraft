@@ -166,7 +166,7 @@ fn a_recovered_keyframe_followed_by_a_reference_keeps_its_fields() {
     // The second keyframe's artwork uses a fill kind not decoded (its fields are found by trial
     // parse), and the layer then lists the first keyframe again by reference.
     let mut bad = rectangle_body();
-    bad[24 + 1 + 4 + 2 + 4] = 0x40; // the fill's kind: a bitmap fill
+    bad[24 + 1 + 4 + 2 + 4] = 0x41; // the fill's kind: a bitmap fill of a sort not seen
     let mut w = Ar::new();
     w.page(|w| {
         w.layer("art", 0, None, |w| {
