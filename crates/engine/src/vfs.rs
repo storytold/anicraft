@@ -243,10 +243,17 @@ pub fn write(path: &Path, data: impl AsRef<[u8]>) -> io::Result<()> {
 /// recovery copy's are (`recovery::write_atomic`). Without that a power cut soon after the
 /// rename can leave the new name on an empty file, with the old document already gone.
 pub fn write_new(path: &Path, data: impl AsRef<[u8]>) -> io::Result<()> {
+    write_new_with_permissions(path, data, None)
+}
+
+/// Like [`write_new`], and when `perms` is `Some`, applies those permissions to the newly
+/// created temporary file before any bytes are written so a restricted target (such as Unix
+/// mode `0600`) is never exposed under a broader default umask while its bytes are on disk.
+pub fn write_new_with_permissions(path: &Path, data: impl AsRef<[u8]>, perms: Option<&std::fs::Permissions>) -> io::Result<()> {
     check(path, Access::Write)?;
     match mem(|m| m.write(path, data.as_ref().to_vec())) {
         Some(r) => r,
-        None => write_new_disk(path, |f| {
+        None => write_new_disk(path, perms, |f| {
             io::Write::write_all(f, data.as_ref())?;
             f.sync_all()
         }),
@@ -263,12 +270,29 @@ pub fn create_new_seekable(path: &Path) -> io::Result<std::fs::File> {
     std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path)
 }
 
-/// Creates `path` exclusively and fills it with `write`; a failure partway removes the partial
-/// file, so a failed save leaves no temporary file behind. A file that was already there is
-/// left alone: the exclusive create fails before anything is written or removed.
-fn write_new_disk(path: &Path, write: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<()> {
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-    match write(&mut file) {
+/// Creates `path` exclusively, applies `perms` (if any) before writing, and fills it with
+/// `write`; a failure partway removes the partial file, so a failed save leaves no temporary
+/// file behind. A file that was already there is left alone: the exclusive create fails before
+/// anything is written or removed.
+fn write_new_disk(path: &Path, perms: Option<&std::fs::Permissions>, write: impl FnOnce(&mut std::fs::File) -> io::Result<()>) -> io::Result<()> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    if let Some(perms) = perms {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        // Bound creation mode to the target's permission bits so the new file is never briefly
+        // more permissive than the target (e.g. 0600 under umask 0022), then apply the exact
+        // target permissions on the open handle below before writing any bytes.
+        opts.mode(perms.mode() & 0o777);
+    }
+    let mut file = opts.open(path)?;
+    let result = (|| {
+        if let Some(perms) = perms {
+            file.set_permissions(perms.clone())?;
+        }
+        write(&mut file)
+    })();
+    match result {
         Ok(()) => Ok(()),
         Err(e) => {
             drop(file);
@@ -292,12 +316,61 @@ pub fn resolve_links(path: &Path) -> io::Result<PathBuf> {
     // path they land on may still be the file itself.
     for _ in 0..40 {
         let Ok(link) = std::fs::read_link(&target) else { return Ok(target) };
-        target = if link.is_absolute() { link } else { target.parent().map_or_else(|| link.clone(), |dir| dir.join(&link)) };
+        let next = if link.is_absolute() {
+            link
+        } else {
+            match target.parent() {
+                Some(dir) if !dir.as_os_str().is_empty() => dir.join(&link),
+                _ => link,
+            }
+        };
+        target = normalize_existing_parent(next);
     }
     if std::fs::read_link(&target).is_err() {
         return Ok(target);
     }
     Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is a loop of symbolic links", path.display())))
+}
+
+/// Resolves the deepest existing parent directory of `path` through the operating system so
+/// relative `..` hops do not accumulate past the platform path-length limit. Never collapses
+/// `..` lexically across symbolic links or missing folders, and keeps a missing final target
+/// (and any missing trailing folder names) intact.
+fn normalize_existing_parent(path: PathBuf) -> PathBuf {
+    let raw = path.as_os_str().as_encoded_bytes();
+    if raw.ends_with(b"/.") || raw.ends_with(b"\\.") || raw.ends_with(b"/") || raw.ends_with(b"\\") {
+        return path;
+    }
+    let Some(file_name) = path.file_name().map(std::ffi::OsStr::to_os_string) else {
+        return path;
+    };
+    let Some(parent) = path.parent() else {
+        return path;
+    };
+    let mut cur = if parent.as_os_str().is_empty() { PathBuf::from(".") } else { parent.to_path_buf() };
+    let mut tail = vec![file_name];
+    loop {
+        match std::fs::canonicalize(&cur) {
+            Ok(mut real) => {
+                for name in tail.into_iter().rev() {
+                    real.push(name);
+                }
+                return real;
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => match cur.components().next_back() {
+                Some(std::path::Component::Normal(name)) => {
+                    tail.push(name.to_os_string());
+                    cur = match cur.parent() {
+                        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+                        Some(_) => PathBuf::from("."),
+                        None => return path,
+                    };
+                }
+                _ => return path,
+            },
+            Err(_) => return path,
+        }
+    }
 }
 
 /// A file written in full beside its destination but not yet put there. [`stage`] makes it and
@@ -755,7 +828,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("anicraft-vfs-{}-{}", std::process::id(), random_suffix()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("t.tmp");
-        let failed = write_new_disk(&f, |file| {
+        let failed = write_new_disk(&f, None, |file| {
             io::Write::write_all(file, b"half")?;
             Err(io::Error::other("the disk filled up"))
         });
@@ -763,8 +836,113 @@ mod tests {
         assert!(!f.exists(), "the partial temporary file was left behind");
         // A file that was already there is not the failed write's to remove.
         std::fs::write(&f, b"kept").unwrap();
-        assert_eq!(write_new_disk(&f, |_| Ok(())).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(write_new_disk(&f, None, |_| Ok(())).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&f).unwrap(), b"kept");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_new_applies_existing_permissions_before_writing_bytes() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("anicraft-vfs-mode-{}-{}", std::process::id(), random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for mode in [0o600, 0o640, 0o660] {
+            let f = dir.join(format!("m-{mode:o}.tmp"));
+            let perms = std::fs::Permissions::from_mode(mode);
+            let mut seen_before_write = None;
+            write_new_disk(&f, Some(&perms), |file| {
+                seen_before_write = Some(file.metadata()?.permissions().mode() & 0o777);
+                io::Write::write_all(file, b"secret")
+            })
+            .unwrap();
+            assert_eq!(seen_before_write, Some(mode), "mode {mode:o} must apply before writing bytes");
+            assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, mode);
+            assert_eq!(std::fs::read(&f).unwrap(), b"secret");
+        }
+        // A failing write with permissions still removes the temp file, and an existing file is untouched.
+        let fail_path = dir.join("fail.tmp");
+        let mode_600 = std::fs::Permissions::from_mode(0o600);
+        assert!(
+            write_new_disk(&fail_path, Some(&mode_600), |file| {
+                assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
+                io::Write::write_all(file, b"part")?;
+                Err(io::Error::other("disk full"))
+            })
+            .is_err()
+        );
+        assert!(!fail_path.exists());
+        let kept = dir.join("kept.tmp");
+        std::fs::write(&kept, b"keep").unwrap();
+        std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(write_new_disk(&kept, Some(&mode_600), |_| Ok(())).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&kept).unwrap(), b"keep");
+        assert_eq!(std::fs::metadata(&kept).unwrap().permissions().mode() & 0o777, 0o644);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_links_handles_long_relative_chains_directory_symlinks_and_missing_targets() {
+        let dir = std::env::temp_dir().join(format!("anicraft-vfs-links-{}-{}", std::process::id(), random_suffix()));
+        let dir_a_name = "a".repeat(200);
+        let dir_b_name = "b".repeat(200);
+        let dir_a = dir.join(&dir_a_name);
+        let dir_b = dir.join(&dir_b_name);
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let target = dir_a.join("walk.anicraft");
+        std::fs::write(&target, b"old").unwrap();
+
+        // 24 relative hops across two 200-char folders (>4800 unnormalized bytes, within macOS MAXSYMLINKS=32).
+        std::os::unix::fs::symlink(format!("../{dir_a_name}/walk.anicraft"), dir_b.join("l24.anicraft")).unwrap();
+        for n in (1..24).rev() {
+            let (from_dir, to_name) = if n % 2 == 1 { (&dir_a, &dir_b_name) } else { (&dir_b, &dir_a_name) };
+            std::os::unix::fs::symlink(format!("../{to_name}/l{}.anicraft", n + 1), from_dir.join(format!("l{n}.anicraft"))).unwrap();
+        }
+        let start = dir_a.join("l1.anicraft");
+        assert_eq!(std::fs::read(&start).unwrap(), b"old", "the OS reads through the chain");
+        let resolved = resolve_links(&start).unwrap();
+        let canon_target = std::fs::canonicalize(&target).unwrap();
+        assert_eq!(resolved, canon_target);
+        assert_eq!(std::fs::read(&resolved).unwrap(), b"old");
+
+        // Missing final target at the end of the same long chain.
+        std::fs::remove_file(&target).unwrap();
+        assert_eq!(resolve_links(&start).unwrap(), canon_target);
+
+        // Directory symlink + `..`: must resolve through the OS, never lexically across the symlink.
+        std::fs::create_dir_all(dir.join("nested").join("deep")).unwrap();
+        std::fs::create_dir_all(dir.join("nested").join("real")).unwrap();
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        let real_target = dir.join("nested").join("real").join("walk.anicraft");
+        let decoy = dir.join("real").join("walk.anicraft");
+        std::fs::write(&real_target, b"nested-real").unwrap();
+        std::fs::write(&decoy, b"wrong-decoy").unwrap();
+        std::os::unix::fs::symlink(dir.join("nested").join("deep"), dir.join("sub_link")).unwrap();
+        let through_dir_link = dir.join("entry.anicraft");
+        std::os::unix::fs::symlink("sub_link/../real/walk.anicraft", &through_dir_link).unwrap();
+        assert_eq!(std::fs::read(&through_dir_link).unwrap(), b"nested-real");
+        assert_eq!(resolve_links(&through_dir_link).unwrap(), std::fs::canonicalize(&real_target).unwrap());
+        let missing_through_dir = dir.join("entry-missing.anicraft");
+        std::os::unix::fs::symlink("sub_link/../real/new.anicraft", &missing_through_dir).unwrap();
+        assert_eq!(
+            resolve_links(&missing_through_dir).unwrap(),
+            std::fs::canonicalize(dir.join("nested").join("real")).unwrap().join("new.anicraft")
+        );
+
+        // Missing parent + `..` must not be lexically collapsed into an unrelated existing folder.
+        let missing_parent_dotdot = dir.join("bad-parent.anicraft");
+        std::os::unix::fs::symlink("missing_dir/../real/walk.anicraft", &missing_parent_dotdot).unwrap();
+        assert_ne!(resolve_links(&missing_parent_dotdot).unwrap(), std::fs::canonicalize(&decoy).unwrap());
+
+        // A relative symlink loop across long folder names still reports a loop (not ENAMETOOLONG).
+        std::os::unix::fs::symlink(format!("../{dir_b_name}/loop_b.anicraft"), dir_a.join("loop_a.anicraft")).unwrap();
+        std::os::unix::fs::symlink(format!("../{dir_a_name}/loop_a.anicraft"), dir_b.join("loop_b.anicraft")).unwrap();
+        let err = resolve_links(&dir_a.join("loop_a.anicraft")).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("loop"), "{err}");
+
         std::fs::remove_dir_all(&dir).ok();
     }
 

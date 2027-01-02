@@ -430,7 +430,7 @@ fn save_expecting_within(doc: &Document, path: &std::path::Path, expected: Optio
     let path = &crate::vfs::resolve_links(path)?;
     // The rename below would replace a read-only file too (the folder's permissions decide that),
     // so the refusal is made here, before anything is written, and again at publish.
-    read_only_refusal(path)?;
+    let existing_perms = read_only_refusal(path)?;
     let fingerprint = Fingerprint::of(json.as_bytes());
     // Write next to the target, then rename: a crash mid-write never corrupts the old file.
     // The temp name is short, unguessable and created exclusively, so a planted file or symlink
@@ -438,7 +438,7 @@ fn save_expecting_within(doc: &Document, path: &std::path::Path, expected: Optio
     // filename limit (a short link to a long-named target saves as it did before).
     let tmp_name = format!(".anicraft-save-{}.tmp", crate::vfs::random_suffix());
     let tmp = path.parent().map_or_else(|| std::path::PathBuf::from(&tmp_name), |dir| dir.join(&tmp_name));
-    crate::vfs::write_new(&tmp, json)?;
+    crate::vfs::write_new_with_permissions(&tmp, json, existing_perms.as_ref())?;
     if let Err(e) = publish(&tmp, path, expected) {
         let _ = crate::vfs::remove_file(&tmp);
         return Err(e);
@@ -679,6 +679,107 @@ mod tests {
         save(&d, &dir.join("real").join("short.anicraft")).unwrap();
         assert!(dir.join("real").join("short.anicraft").symlink_metadata().unwrap().file_type().is_symlink(), "the short link was replaced");
         assert_eq!(load(&long_target).unwrap(), d, "the long-named target holds the saved document");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_long_relative_symlink_chain_preserves_links_permissions_and_dangling_targets() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("anicraft-save-1108-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        let dir_a_name = "a".repeat(200);
+        let dir_b_name = "b".repeat(200);
+        let dir_a = dir.join(&dir_a_name);
+        let dir_b = dir.join(&dir_b_name);
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let target = dir_a.join("walk.anicraft");
+        std::fs::write(&target, "old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+        // 24 relative hops across two 200-char folders (>4800 unnormalized bytes, within macOS MAXSYMLINKS=32).
+        std::os::unix::fs::symlink(format!("../{dir_a_name}/walk.anicraft"), dir_b.join("l24.anicraft")).unwrap();
+        for n in (1..24).rev() {
+            let (from_dir, to_name) = if n % 2 == 1 { (&dir_a, &dir_b_name) } else { (&dir_b, &dir_a_name) };
+            std::os::unix::fs::symlink(format!("../{to_name}/l{}.anicraft", n + 1), from_dir.join(format!("l{n}.anicraft"))).unwrap();
+        }
+        let start = dir_a.join("l1.anicraft");
+        assert_eq!(std::fs::read(&start).unwrap(), b"old");
+
+        // Save through the long relative chain: keeps links, preserves 0o600 mode, leaves no temp files.
+        let d = sample::demo();
+        save(&d, &start).unwrap();
+        assert!(start.symlink_metadata().unwrap().file_type().is_symlink());
+        assert!(dir_b.join("l24.anicraft").symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(load(&target).unwrap(), d);
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        let leftovers = std::fs::read_dir(&dir_a).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("anicraft-save-")).count();
+        assert_eq!(leftovers, 0);
+
+        // Session consumer save through the same long chain, plus external-change refusal.
+        let mut session = crate::Session::default();
+        session.execute("file.open", &json!({"path": start.display().to_string()})).unwrap();
+        session.execute("draw.rect", &json!({"x": 4, "y": 4, "w": 12, "h": 12})).unwrap();
+        session.execute("file.save", &json!({})).unwrap();
+        assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(start.symlink_metadata().unwrap().file_type().is_symlink());
+        std::fs::write(&target, "external change").unwrap();
+        assert!(session.execute("file.save", &json!({})).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "external change");
+
+        // Read-only target through the long chain is still refused and leaves no temp file.
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o400)).unwrap();
+        assert!(save(&d, &start).is_err());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "external change");
+        let leftovers = std::fs::read_dir(&dir_a).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("anicraft-save-")).count();
+        assert_eq!(leftovers, 0);
+
+        // Missing final target at the end of the long chain still saves and creates the target.
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::remove_file(&target).unwrap();
+        save(&d, &start).unwrap();
+        assert!(start.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(load(&start).unwrap(), d);
+
+        // Directory symlink + `..`: updates the OS-resolved target (preserving mode 0o600) and leaves a lexical decoy alone.
+        std::fs::create_dir_all(dir.join("nested").join("deep")).unwrap();
+        std::fs::create_dir_all(dir.join("nested").join("real")).unwrap();
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        let nested_target = dir.join("nested").join("real").join("walk.anicraft");
+        let decoy = dir.join("real").join("walk.anicraft");
+        std::fs::write(&nested_target, "old-nested").unwrap();
+        std::fs::set_permissions(&nested_target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&decoy, "wrong-decoy").unwrap();
+        std::os::unix::fs::symlink(dir.join("nested").join("deep"), dir.join("sub_link")).unwrap();
+        let entry = dir.join("entry.anicraft");
+        std::os::unix::fs::symlink("sub_link/../real/walk.anicraft", &entry).unwrap();
+        save(&d, &entry).unwrap();
+        assert!(entry.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(load(&nested_target).unwrap(), d);
+        assert_eq!(std::fs::metadata(&nested_target).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&decoy).unwrap(), "wrong-decoy");
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_reapplies_special_permission_bits_cleared_by_write() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("anicraft-save-special-bits-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let d = sample::demo();
+        for mode in [0o2770, 0o4770] {
+            let target = dir.join(format!("mode-{mode:o}.anicraft"));
+            std::fs::write(&target, "old").unwrap();
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+            let before = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
+            #[cfg(target_os = "linux")]
+            assert_eq!(before, mode, "expected test filesystem to store mode {mode:#o}");
+            save(&d, &target).unwrap();
+            let after = std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777;
+            assert_eq!(after, before, "save dropped special mode bits for {mode:#o}");
+        }
         std::fs::remove_dir_all(&dir).ok();
     }
 
