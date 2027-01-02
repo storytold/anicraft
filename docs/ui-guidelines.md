@@ -13,9 +13,17 @@ menu bar and edit bar on top, and a status bar at the bottom.
 
 * The most frequent actions are one click away (timeline header buttons, panel buttons) **and**
   one key away (registry shortcuts). Everything is reachable from the command palette (Ctrl+K).
-* Right-click offers the actions that apply to what is under the pointer (stage, frames, layer
-  names), with the same labels and shortcuts as the menus (`menus::cmd_item`).
 * Panels virtualize long content (timeline rows and columns); nothing paints off-screen work.
+
+## 1a. Context menus
+
+* A command's existence in the registry does not automatically warrant a context menu entry.
+  Include actions that are useful in the given context.
+* Hide irrelevant actions. Keep relevant but unavailable actions visible and disabled.
+* Group related actions. Avoid duplicating nearby controls.
+* Reuse main menu labels and shortcuts.
+
+See the [contributor guide](../src/context_menu/mod.rs) for examples.
 
 ## 2. Typography: prose vs data
 
@@ -208,7 +216,7 @@ are not used for UI text, because they would change metrics per OS.
 1. Targets ≥ `TARGET`, focus visible, contrast as in section 3, corners by role (section 4),
    borders only for layout, groups as collapsible `theme::section`s, Lucide icons.
 2. Data in monospace, prose proportional (section 2).
-3. Reachable by menu, palette and, if frequent, a shortcut and a right-click menu.
+3. Reachable by menu and palette. For frequent actions, consider shortcuts and context menus (section 1a).
 4. Screenshot checked (`cargo run -- --screenshot shots/now.png`, `--open <panel>` for dialogs),
    also with `--theme high-contrast` and `--scale 200`.
 5. Named for screen readers (section 7a); `cargo test --bin anicraft a11y` passes.

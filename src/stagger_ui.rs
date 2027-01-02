@@ -1365,6 +1365,32 @@ mod tests {
     }
 
     #[test]
+    fn stage_duplicate_after_stagger_undo_retires_the_recovered_range() {
+        let (mut app, ctx, _) = selected();
+        app.run("draw.rect", json!({"x": 10, "y": 10, "w": 30, "h": 30, "object": true})).unwrap();
+        app.invoke(COMMAND);
+        app.stagger.as_mut().unwrap().settings.interval = 3;
+        commit(&mut app, &ctx);
+        app.invoke("edit.undo");
+        app.run("edit.select_all", json!({})).unwrap();
+        assert!(app.restored_stagger.is_some() && app.frame_sel.is_some());
+        let before = app.s.state;
+        let menu = |app: &mut App, events| {
+            let input = RawInput { events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| crate::context_menu::stage::show(app, ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.unwrap()
+        };
+        let tree = menu(&mut app, vec![]);
+        let (target_node, _) = tree.nodes.into_iter().find(|(_, n)| n.label() == Some("Duplicate")).expect("Stage Duplicate");
+        menu(&mut app, vec![Event::AccessKitActionRequest(ActionRequest {
+            action: Action::Click, target_tree: TreeId::ROOT, target_node, data: None,
+        })]);
+        assert_ne!(app.s.state, before, "Duplicate branched history");
+        assert!(app.frame_sel.is_none(), "the Stage menu must not resurrect the retired range");
+    }
+
+    #[test]
     fn stagger_history_travel_restores_only_at_its_predecessor() {
         let (mut app, ctx, rows) = selected();
         let source = app.frame_sel;

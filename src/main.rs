@@ -46,6 +46,7 @@ mod warp_tool;
 mod bone_tool;
 mod camera_tool;
 mod context_help;
+mod context_menu;
 mod convert_symbol;
 mod data_ui;
 mod layer_depth;

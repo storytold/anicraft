@@ -463,6 +463,68 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
     properties(app, ui);
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum OptionAction {
+    SelectUnused,
+    DeleteUnused,
+    ExpandAll,
+    CollapseAll,
+}
+
+impl OptionAction {
+    fn label(self) -> &'static str {
+        match self {
+            Self::SelectUnused => tr!("Select Unused Items"),
+            Self::DeleteUnused => tr!("Delete Unused Items…"),
+            Self::ExpandAll => tr!("Expand All Folders"),
+            Self::CollapseAll => tr!("Collapse All Folders"),
+        }
+    }
+
+    fn run(self, app: &mut App) {
+        match self {
+            Self::SelectUnused => select_unused(app),
+            Self::DeleteUnused => app.request("library.delete_unused", json!({})),
+            Self::ExpandAll => app.library.expanded = app.s.doc.library_tree.folders.iter().map(|f| f.id).collect(),
+            Self::CollapseAll => app.library.expanded.clear(),
+        }
+    }
+}
+
+fn background_menu(app: &mut App, ui: &mut egui::Ui, has_unused: bool) {
+    use crate::context_menu::{Menu as ContextMenu, action};
+    use OptionAction::*;
+    enum Background {
+        Symbol,
+        Folder,
+        Option(OptionAction, bool),
+    }
+    let folders = !app.s.doc.library_tree.folders.is_empty();
+    let mut menu = ContextMenu::default();
+    menu.group([action(Background::Symbol), action(Background::Folder)]);
+    menu.group([action(Background::Option(SelectUnused, has_unused))]);
+    menu.group([action(Background::Option(ExpandAll, folders)), action(Background::Option(CollapseAll, folders))]);
+    menu.show_with(app, ui, |app, ui, item| match item {
+        Background::Symbol => {
+            if MenuItem::new(tr!("New Symbol…")).show(ui).ran {
+                app.library.sel.clear();
+                crate::new_symbol::open(app);
+            }
+        }
+        Background::Folder => {
+            if MenuItem::new(tr!("New Folder")).show(ui).ran {
+                app.library.sel.clear();
+                new_folder(app);
+            }
+        }
+        Background::Option(option, enabled) => {
+            if MenuItem::new(option.label()).enabled(enabled).show(ui).ran {
+                option.run(app);
+            }
+        }
+    });
+}
+
 /// Search, sort, and the panel's menu.
 fn toolbar(app: &mut App, ui: &mut egui::Ui, has_unused: bool) {
     let search = ui.add(crate::interface::Input::new(&mut app.library.filter).hint_text(tr!("Search")).desired_width(ui.available_width()));
@@ -485,34 +547,22 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui, has_unused: bool) {
         if crate::timeline::icon_button(ui, tip, None, icon).clicked() {
             app.library.descending = !app.library.descending;
         }
-        #[derive(Clone, PartialEq)]
-        enum OptionAction {
-            SelectUnused,
-            DeleteUnused,
-            ExpandAll,
-            CollapseAll,
-        }
-
         // A Craft menu: arrow keys, Home and End rove its rows, Escape returns to More.
         let options = tr!("Library options");
         let more = ui.action(tr!("More")).named(options).on_hover_text(options);
         let entries = [
-            Entry::new(OptionAction::SelectUnused, tr!("Select Unused Items")).enabled(has_unused),
-            Entry::new(OptionAction::DeleteUnused, tr!("Delete Unused Items…")).enabled(has_unused),
+            Entry::new(OptionAction::SelectUnused, OptionAction::SelectUnused.label()).enabled(has_unused),
+            Entry::new(OptionAction::DeleteUnused, OptionAction::DeleteUnused.label()).enabled(has_unused),
             Entry::separator(),
-            Entry::new(OptionAction::ExpandAll, tr!("Expand All Folders")),
-            Entry::new(OptionAction::CollapseAll, tr!("Collapse All Folders")),
+            Entry::new(OptionAction::ExpandAll, OptionAction::ExpandAll.label()),
+            Entry::new(OptionAction::CollapseAll, OptionAction::CollapseAll.label()),
         ];
         let pick = crate::interface::menu_scope(ui, |ui| {
             crate::interface::hang(Menu::new(options).opened_by(&more, Trigger::Press), ui, &more).pick(ui, &entries)
         });
         crate::interface::hung(ui, &more, &pick.response);
-        match pick.picked {
-            Some(OptionAction::SelectUnused) => select_unused(app),
-            Some(OptionAction::DeleteUnused) => app.request("library.delete_unused", json!({})),
-            Some(OptionAction::ExpandAll) => app.library.expanded = app.s.doc.library_tree.folders.iter().map(|f| f.id).collect(),
-            Some(OptionAction::CollapseAll) => app.library.expanded.clear(),
-            None => {}
+        if let Some(option) = pick.picked {
+            option.run(app);
         }
     });
 }
@@ -690,14 +740,7 @@ fn list_ui(app: &mut App, ui: &mut egui::Ui, list: &[Row], unused: &HashSet<Libr
         if open {
             crate::interface::menu_scope(ui, |ui| {
                 Menu::context(tr!("Library"), &opener).id(menu_id).open(Bind::bound(&mut open)).show(ui, |ui, _| {
-                    if MenuItem::new(tr!("New Symbol…")).show(ui).ran {
-                        app.library.sel.clear();
-                        crate::new_symbol::open(app);
-                    }
-                    if MenuItem::new(tr!("New Folder")).show(ui).ran {
-                        app.library.sel.clear();
-                        new_folder(app);
-                    }
+                    background_menu(app, ui, !unused.is_empty());
                 })
             });
             crate::interface::set_context_menu_open(ui, menu_id, open);
@@ -770,47 +813,77 @@ fn row_menu(app: &mut App, ui: &mut egui::Ui, e: LibraryEntry) {
             app.library_sel = Some(i);
         }
     }
-    let many = app.library.sel.len() > 1;
-    if let LibraryEntry::Item(LibraryItem::Symbol(id)) = e
-        && !many
-    {
-        if MenuItem::new(tr!("Edit Symbol")).show(ui).ran {
-            app.run("symbol.edit", json!({"symbol": id.0}));
+    use crate::context_menu::{Menu as ContextMenu, action};
+    use RowAction::*;
+    let single = app.library.sel.len() == 1;
+    let (symbol, data) = match e {
+        LibraryEntry::Item(LibraryItem::Symbol(id)) if single => (Some(id), None),
+        LibraryEntry::Item(LibraryItem::Data(id)) if single => (None, Some(id)),
+        _ => (None, None),
+    };
+    // A data table is bound, never placed.
+    let items: Vec<_> = selected_items(app).into_iter().filter(|i| !matches!(i, LibraryItem::Data(_))).collect();
+    let mut menu = ContextMenu::default();
+    menu.group([single.then_some(Rename), Some(Delete), symbol.map(Duplicate), Some(Move)].into_iter().flatten().map(action));
+    menu.group([symbol.map(Edit), data.map(Table), (!items.is_empty()).then_some(Place)].into_iter().flatten().map(action));
+    menu.group([action(NewSymbol), action(NewFolder)]);
+    menu.show_with(app, ui, |app, ui, item| {
+        let label = match item {
+            Rename => tr!("Rename"),
+            Delete => tr!("Delete"),
+            Duplicate(_) => tr!("Duplicate Symbol"),
+            Move => return move_menu(app, ui),
+            Edit(_) => tr!("Edit Symbol"),
+            Table(_) => tr!("View Table"),
+            Place if items.iter().all(|i| matches!(i, LibraryItem::Sound(_))) => tr!("Place on Timeline"),
+            Place => tr!("Place on Stage"),
+            NewSymbol => tr!("New Symbol…"),
+            NewFolder => tr!("New Folder"),
+        };
+        let response = MenuItem::new(label).show(ui);
+        if item == Place {
+            response.response.on_hover_text(tr!("At the centre of the view, on the active layer (Enter; or drag onto the stage)"));
         }
-        if MenuItem::new(tr!("Duplicate Symbol")).show(ui).ran
-            && let Some(v) = app.run("library.duplicate", json!({"symbol": id.0}))
-            && let Some(n) = v["symbol"].as_u64()
-        {
-            let copy = LibraryEntry::Item(LibraryItem::Symbol(anicraft_engine::doc::SymbolId(n)));
-            app.library.select_only(copy);
-            start_rename(app, copy);
+        if response.ran {
+            match item {
+                Rename => start_rename(app, e),
+                Delete => delete_selection(app),
+                Duplicate(id) => {
+                    if let Some(v) = app.run("library.duplicate", json!({"symbol": id.0}))
+                        && let Some(n) = v["symbol"].as_u64()
+                    {
+                        let copy = LibraryEntry::Item(LibraryItem::Symbol(anicraft_engine::doc::SymbolId(n)));
+                        app.library.select_only(copy);
+                        start_rename(app, copy);
+                    }
+                }
+                Edit(id) => {
+                    app.run("symbol.edit", json!({"symbol": id.0}));
+                }
+                Table(id) => app.data_view = Some(id),
+                Place => place_items(app, &items, None),
+                NewSymbol => new_symbol(app),
+                NewFolder => new_folder(app),
+                Move => {}
+            }
         }
-    }
-    if let LibraryEntry::Item(LibraryItem::Data(id)) = e
-        && !many
-        && MenuItem::new(tr!("View Table")).show(ui).ran
-    {
-        app.data_view = Some(id);
-    }
-    // (A data table isn't artwork: it is bound, not placed.)
-    let items: Vec<LibraryItem> = selected_items(app).into_iter().filter(|i| !matches!(i, LibraryItem::Data(_))).collect();
-    if !items.is_empty() {
-        let label = if items.iter().all(|i| matches!(i, LibraryItem::Sound(_))) { tr!("Place on Timeline") } else { tr!("Place on Stage") };
-        let place = MenuItem::new(label).show(ui);
-        place.response.on_hover_text(tr!("At the centre of the view, on the active layer (Enter; or drag onto the stage)"));
-        if place.ran {
-            place_items(app, &items, None);
-        }
-    }
-    if !many && MenuItem::new(tr!("Rename")).show(ui).ran {
-        start_rename(app, e);
-    }
-    if MenuItem::new(tr!("New Symbol…")).show(ui).ran {
-        new_symbol(app);
-    }
-    if MenuItem::new(tr!("New Folder")).show(ui).ran {
-        new_folder(app);
-    }
+    });
+}
+
+#[derive(PartialEq)]
+enum RowAction {
+    Rename,
+    Delete,
+    Duplicate(anicraft_engine::doc::SymbolId),
+    Move,
+    Edit(anicraft_engine::doc::SymbolId),
+    Table(anicraft_engine::doc::DataId),
+    Place,
+    NewSymbol,
+    NewFolder,
+}
+
+fn move_menu(app: &mut App, ui: &mut egui::Ui) {
     Menu::submenu_row(ui, tr!("Move to"), |ui, _| {
         let mut destination = None;
         if MenuItem::new(tr!("Library (top level)")).show(ui).ran {
@@ -830,10 +903,6 @@ fn row_menu(app: &mut App, ui: &mut egui::Ui, e: LibraryEntry) {
             move_into(app, &what, to);
         }
     });
-    ui.rule();
-    if MenuItem::new(tr!("Delete")).show(ui).ran {
-        delete_selection(app);
-    }
 }
 
 /// New Symbol, New Folder and Delete, and placing the current item.
@@ -1426,6 +1495,45 @@ mod tests {
         pass(&mut app, Vec::new());
         assert!(craft::ui::runtime::overlay::top(&ctx).is_some(), "visible row opened its menu");
         assert_eq!(app.library.sel.len(), 1, "visible row was selected");
+    }
+
+    #[test]
+    fn library_background_offers_unused_selection_and_disables_folder_actions_without_folders() {
+        let open = |with_folder: bool| {
+            let (ctx, mut app) = app();
+            ctx.enable_accesskit();
+            app.run("library.new_symbol", json!({"name": "Spare", "kind": "graphic"})).unwrap();
+            if with_folder {
+                app.run("library.new_folder", json!({"name": "Props"})).unwrap();
+            }
+            let pass = |app: &mut App, events| {
+                crate::interface::before_input(&ctx, 1.0);
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 700.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| panel(app, ui));
+                out.textures_delta.clear();
+                out.platform_output.accesskit_update.unwrap().nodes
+            };
+            for _ in 0..3 {
+                pass(&mut app, Vec::new());
+            }
+            let list = app.library.list_rect.unwrap();
+            let pos = pos2(list.center().x, list.bottom() - TARGET * 0.5);
+            let secondary = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            pass(&mut app, vec![egui::Event::PointerMoved(pos), secondary(true)]);
+            pass(&mut app, vec![secondary(false)]);
+            pass(&mut app, Vec::new());
+            pass(&mut app, Vec::new())
+        };
+        // The same unused asset is present in both libraries. Only folder operations change.
+        for with_folder in [false, true] {
+            let nodes = open(with_folder);
+            let disabled = |name: &str| {
+                nodes.iter().find(|(_, n)| n.label() == Some(name)).map(|(_, n)| n.is_disabled()).unwrap_or_else(|| panic!("missing {name}"))
+            };
+            assert!(!disabled("Select Unused Items"));
+            assert_eq!(disabled("Expand All Folders"), !with_folder);
+            assert_eq!(disabled("Collapse All Folders"), !with_folder);
+        }
     }
 
     /// A right-button drag started on one Library row and released over another must not open the

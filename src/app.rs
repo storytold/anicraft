@@ -4327,6 +4327,22 @@ impl App {
         }
     }
 
+    pub(crate) fn toggle_align_to_stage(&mut self) {
+        self.align_to_stage = !self.align_to_stage;
+        self.status_ok(if self.align_to_stage { tr!("Align: to stage") } else { tr!("Align: to the selection") });
+    }
+
+    pub(crate) fn select_all_frames(&mut self) {
+        let layers = &self.s.timeline().layers;
+        if let (Some(a), Some(b)) = (layers.first(), layers.last()) {
+            let last = self.s.frame_count().saturating_sub(1);
+            self.set_frame_selection(Some(timeline::FrameSel { anchor: (a.id, 0), head: (b.id, last) }));
+            self.timeline_focus = true;
+            self.run("timeline.goto", json!({"frame": 0}));
+            timeline::select_frame_art(self);
+        }
+    }
+
     /// Invokes a command from a menu, shortcut, palette or context menu, asking for a path or
     /// name first when it needs one.
     pub fn invoke(&mut self, id: &'static str) {
@@ -4644,7 +4660,10 @@ impl App {
             self.request(id, p);
             return;
         }
-        self.request(id, json!({}));
+        // The Align panel and menu share a target. Omit the parameter when
+        // off so a single element still aligns to the Stage by default.
+        let params = if self.align_to_stage && id.starts_with("align.") { json!({"to_stage": true}) } else { json!({}) };
+        self.request(id, params);
     }
 
     /// The name Save As offers: the document's own file, or for an unsaved import an
@@ -5073,20 +5092,8 @@ impl App {
                 // View-state keys (Animate's), handled here rather than in the engine.
                 "view.fit" => self.view.fit = true,
                 "view.onion" => crate::onion::toggle_ghosts(self),
-                "view.align_to_stage" => {
-                    self.align_to_stage = !self.align_to_stage;
-                    self.status_ok(if self.align_to_stage { tr!("Align: to stage") } else { tr!("Align: to the selection") });
-                }
-                "view.select_all_frames" => {
-                    let layers = &self.s.timeline().layers;
-                    if let (Some(a), Some(b)) = (layers.first(), layers.last()) {
-                        let last = self.s.frame_count().saturating_sub(1);
-                        self.set_frame_selection(Some(timeline::FrameSel { anchor: (a.id, 0), head: (b.id, last) }));
-                        self.timeline_focus = true;
-                        self.run("timeline.goto", json!({"frame": 0}));
-                        timeline::select_frame_art(self);
-                    }
-                }
+                "view.align_to_stage" => self.toggle_align_to_stage(),
+                "view.select_all_frames" => self.select_all_frames(),
                 "view.hide_panels" => self.toggle_hide_panels(),
                 id if crate::dock::Panel::from_action(id).is_some() => {
                     if let Some(p) = crate::dock::Panel::from_action(id) {

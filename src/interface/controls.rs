@@ -329,6 +329,24 @@ fn menu_row_inset(ui: &Ui) -> f32 {
     craft::ui::runtime::env::Env::of(ui).tokens.space.pad.regular
 }
 
+/// Reserve a theme-sized column for every sibling of a visible toggle.
+/// Measuring a blank heading contributes the mark width to Craft's column
+/// group without painting, registering a command or adding a focus stop.
+pub(crate) fn reserve_context_mark(ui: &Ui) {
+    let _ = MenuItem::heading("").no_icon(true).check(false).measure_in(ui, Proposal::Ideal);
+}
+
+/// Craft popups already group their columns. Give each egui-hosted menu level
+/// its own group so an opener and its children can have different insets.
+pub(crate) fn context_rows(ui: &mut Ui, has_toggle: bool, rows: impl FnOnce(&mut Ui)) {
+    craft::ui::layout::ColumnGroup::scope(ui, "context_rows", |ui, _| {
+        if has_toggle {
+            reserve_context_mark(ui);
+        }
+        rows(ui);
+    });
+}
+
 pub struct Action {
     label: WidgetText,
     selected: Option<bool>,
@@ -427,17 +445,14 @@ impl Widget for Action {
         // the empty mark column so their labels share one left edge with choice rows, while
         // keeping their MenuItem role without a checked or selected state.
         let row_mark = mark.or((in_picker && self.check.is_none()).then_some(false));
-        // A checked row takes Craft's mark column: allocate the row Craft measures, or its label is elided. The key
-        // column is painted past the Craft row's own measure (which has no shortcut), so it is added to it.
-        if menu && let Some(on) = row_mark {
-            let mut row = MenuItem::new(craft::keymap::mnemonic::literal(&label)).no_icon(true).check(on);
-            size.x = size.x.max(row.measure_in(ui, Proposal::Ideal).x + key);
-        }
         let row = menu.then(|| {
             let mut row = MenuItem::new(craft::keymap::mnemonic::literal(&label)).no_icon(true);
             if let Some(on) = row_mark {
                 row = row.check(on);
             }
+            // A context menu can reserve a mark even on a plain row. Measure
+            // the actual row, then allow for the separately painted shortcut.
+            size.x = size.x.max(row.measure_in(ui, Proposal::Ideal).x + key);
             if mono {
                 // Let the menu place the data after its check column. The plain name still
                 // drives mnemonics, the accessibility tree and activation.
@@ -1605,6 +1620,64 @@ mod tests {
             }
         }
         assert!(failures.is_empty(), "menu rows that do not show their whole label: {failures:#?}");
+    }
+
+    #[test]
+    fn reserving_a_check_column_aligns_plain_rows_and_submenus_without_making_them_toggles() {
+        use egui::accesskit::Role;
+        let ctx = egui::Context::default();
+        crate::interface::install(&ctx);
+        crate::theme::apply(&ctx);
+        ctx.enable_accesskit();
+        let mut baseline = None;
+        let mut time = 0.0;
+        for checked in [None, Some(false), Some(true)] {
+            for pass in 0..4 {
+                time += 0.1;
+                crate::interface::before_input(&ctx, 1.0);
+                let mut left = 0.0;
+                let mut out = ctx.run_ui(egui::RawInput { time: Some(time), ..Default::default() }, |ui| {
+                    let anchor = ui.button("Stage");
+                    egui::Popup::menu(&anchor).open(true).show(|ui| {
+                        context_rows(ui, true, |ui| {
+                            left = ui.add(Action::new("Paste").shortcut_text("Ctrl+V")).rect.left();
+                            if let Some(on) = checked {
+                                ui.add(Action::menu_check(on, "Rulers"));
+                            }
+                            ui.submenu("Guides", |_| {});
+                        });
+                    });
+                });
+                out.textures_delta.clear();
+                if pass < 3 {
+                    continue;
+                }
+                let tree = out.platform_output.accesskit_update.unwrap();
+                let node = |label: &str| tree.nodes.iter().find(|(_, n)| n.label() == Some(label)).map(|(_, n)| n).unwrap();
+                for label in ["Paste", "Guides"] {
+                    assert_eq!(node(label).role(), Role::MenuItem);
+                    assert_eq!(node(label).toggled(), None);
+                }
+                if checked.is_some() {
+                    assert_eq!(node("Rulers").role(), Role::MenuItemCheckBox);
+                }
+                let mut found = Vec::new();
+                let mut shapes: Vec<_> = out.shapes.iter().map(|s| &s.shape).collect();
+                while let Some(shape) = shapes.pop() {
+                    match shape {
+                        egui::Shape::Vec(inner) => shapes.extend(inner),
+                        egui::Shape::Text(t) if matches!(t.galley.text(), "Paste" | "Guides" | "Rulers") => {
+                            let inset = t.pos.x + t.galley.rect.min.x - left;
+                            let expected = *baseline.get_or_insert(inset);
+                            assert!((inset - expected).abs() < 0.5, "{} inset {inset}, expected {expected}", t.galley.text());
+                            found.push(t.galley.text());
+                        }
+                        _ => {}
+                    }
+                }
+                assert!(found.contains(&"Paste") && found.contains(&"Guides") && (checked.is_none() || found.contains(&"Rulers")), "{found:?}");
+            }
+        }
     }
 
     /// The mark column keeps checked and unchecked labels aligned.

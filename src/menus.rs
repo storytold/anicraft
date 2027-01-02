@@ -520,6 +520,7 @@ pub(crate) fn enabled(app: &App, id: &str) -> bool {
             None => app.s.timeline().layers.iter().any(|l| l.keyframe_starting_at(app.s.frame).is_some()),
         },
         "timeline.paste_frames" => !app.s.frame_clipboard.is_empty(),
+        "ease.paste" => app.s.ease_clipboard.is_some(),
         "tween.add_hint" => app.s.active_layer().and_then(|l| l.hint_tween_at(app.s.frame)).is_some(),
         "tween.clear_hints" => app.s.active_layer().and_then(|l| l.hint_tween_at(app.s.frame).and_then(|(i, _)| l.keyframes.get(i))).is_some_and(|k| !k.hints.is_empty()),
         // With no frame selection it removes the frame at the playhead on every layer.
@@ -540,7 +541,7 @@ fn selected_shape(app: &App, has: impl Fn(&anicraft_engine::doc::Shape) -> bool)
 }
 
 /// Whether a registry command that switches a setting has it on (`None`: not a setting).
-fn checked(app: &App, id: &str) -> Option<bool> {
+pub(crate) fn checked(app: &App, id: &str) -> Option<bool> {
     match id {
         "draw.snap_to_objects" => Some(app.s.style.snap_objects),
         "draw.object_drawing" => Some(app.s.style.object_drawing),
@@ -617,6 +618,19 @@ fn pressed(ui: &egui::Ui) {
 pub fn cmd_item(app: &mut App, ui: &mut egui::Ui, id: &str) {
     if let Some(spec) = anicraft_engine::find_command(id) {
         let label = match id {
+            "symbol.edit" => {
+                let selected = app.s.selected_elements();
+                let mut targets = selected.iter().filter(|(layer, e)| *layer == app.s.layer && anicraft_engine::editing::opens(e));
+                match targets.next() {
+                    None if !app.s.editing.is_empty() => tr!("Edit Document"),
+                    Some((_, e)) if matches!(e.kind, anicraft_engine::doc::ElementKind::Group { .. }) => tr!("Edit Group"),
+                    _ => return item(app, ui, &spec),
+                }
+            }
+            "timeline.remove_tween" => match crate::context_menu::removal_label(app) {
+                Some(label) => label,
+                None => return item(app, ui, &spec),
+            },
             "timeline.insert_frame" => tr!("Insert Frame"),
             "timeline.insert_keyframe" => tr!("Insert Keyframe"),
             "timeline.insert_blank_keyframe" => tr!("Insert Blank Keyframe"),
@@ -639,7 +653,7 @@ pub fn check_item(ui: &mut egui::Ui, label: &str, checked: bool, enabled: bool) 
 }
 
 /// A view item (not a registry command); `label` is already translated.
-fn ui_item(ui: &mut egui::Ui, label: &str, shortcut: &str, checked: Option<bool>) -> bool {
+pub(crate) fn ui_item(ui: &mut egui::Ui, label: &str, shortcut: &str, checked: Option<bool>) -> bool {
     // A setting's row is a checked menu item named by its plain label; Craft's mark column draws the check.
     let action = match checked {
         Some(on) => crate::interface::Action::menu_check(on, label),

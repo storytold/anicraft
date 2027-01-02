@@ -863,7 +863,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             app.set_frame_selection(None);
         }
     // The onion menu on a right-click, as the markers live here (ADR 0047).
-    ruler_resp.context_menu(|ui| crate::onion::menu(app, ui));
+    ruler_resp.context_menu(|ui| crate::interface::context_rows(ui, true, |ui| crate::onion::menu(app, ui)));
     // What a button's state frame is for, under the pointer.
     if let Some(f) = states.and(ruler_resp.hover_pos()).map(|p| frame_at(p.x)).filter(|f| *f < 4) {
         let tip = match f {
@@ -1161,92 +1161,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.tl_collapsed.insert(layer.id);
             }
         }
-        nr.context_menu(|ui| {
+        crate::context_menu::open(&nr, |ui| {
             ui.set_min_width(200.0);
-            if is_camera {
-                // The camera layer: on or off, locked or not, or gone.
-                for id in ["layer.rename", "layer.toggle_visible", "layer.toggle_lock"] {
-                    menus::cmd_item(app, ui, id);
-                }
-                if ui.action(tr!("Properties…")).clicked() {
-                    crate::layer_props::open(app, Some(layer.id));
-                    ui.close();
-                }
-                ui.rule();
-                if ui.action(tr!("Preview Through Camera")).clicked() {
-                    app.toggle_camera_preview();
-                    ui.close();
-                }
-                if ui.action(tr!("Remove Camera")).clicked() {
-                    app.request("camera.remove", json!({}));
-                    ui.close();
-                }
-                return;
-            }
-            for id in ["layer.rename", "layer.new", "layer.new_folder", "layer.delete", "modify.layers_to_symbol"] {
-                menus::cmd_item(app, ui, id);
-            }
-            ui.rule();
-            for id in ["layer.toggle_visible", "layer.toggle_lock", "layer.toggle_outline"] {
-                menus::cmd_item(app, ui, id);
-            }
-            if layer.has_sounds() && menus::check_item(ui, tr!("Mute"), layer.muted, true) {
-                app.run("layer.toggle_mute", json!({"layer": layer.id.0}));
-            }
-            if !is_folder && menus::check_item(ui, tr!("Onion Skin"), layer.onion, true) {
-                app.run("layer.set_onion", json!({"layer": layer.id.0}));
-            }
-            // Opacity (ADR 0111, #279): one click for the usual values; any other in Properties.
-            ui.submenu(tr!("Opacity"), |ui| {
-                let now = (layer.shown_opacity() * 100.0).round() as u32;
-                for o in [100u32, 75, 50, 25, 0] {
-                    if menus::check_item(ui, &format!("{o} %"), now == o, true) {
-                        app.run("layer.set_opacity", json!({"layer": layer.id.0, "opacity": o}));
-                    }
-                }
-            });
-            ui.submenu(tr!("Layer Height"), |ui| {
-                for h in 1..=anicraft_engine::doc::MAX_LAYER_HEIGHT {
-                    if menus::check_item(ui, &format!("{} %", u32::from(h) * 100), layer.height() == h, true) {
-                        app.run("layer.set_height", json!({"layer": layer.id.0, "height": u32::from(h) * 100}));
-                    }
-                }
-            });
-            if ui.action(tr!("Properties…")).clicked() {
-                crate::layer_props::open(app, Some(layer.id));
-                ui.close();
-            }
-            // Layer parenting (ADR 0113): the layer follows the object on its parent layer.
-            if layer.can_follow() {
-                ui.submenu(tr!("Parent"), |ui| crate::parenting::menu(app, ui, layer.id));
-            }
-            ui.rule();
-            // Layer type, as check items: Mask (masks the layer below) and Masked.
-            if menus::check_item(ui, tr!("Mask"), layer.kind == LayerKind::Mask, !is_folder) {
-                app.request("layer.toggle_mask", json!({"layer": layer.id.0}));
-            }
-            let can_mask = layer.kind == LayerKind::Normal && app.s.timeline().mask_above(i).is_some();
-            if menus::check_item(ui, tr!("Masked"), masked, can_mask || masked) {
-                let ty = if masked { "normal" } else { "masked" };
-                app.run("layer.set_type", json!({"layer": layer.id.0, "type": ty}));
-            }
-            // Guides: a plain guide never exports; a motion guide steers the layers it guides.
-            if menus::check_item(ui, tr!("Guide"), layer.kind == LayerKind::Guide, matches!(layer.kind, LayerKind::Normal | LayerKind::Guide) && !masked && !guided) {
-                let ty = if layer.kind == LayerKind::Guide { "normal" } else { "guide" };
-                app.run("layer.set_type", json!({"layer": layer.id.0, "type": ty}));
-            }
-            let can_guide = layer.kind == LayerKind::Normal && app.s.timeline().guide_above(i).is_some();
-            if menus::check_item(ui, tr!("Guided"), guided, can_guide || guided) {
-                let ty = if guided { "normal" } else { "guided" };
-                app.run("layer.set_type", json!({"layer": layer.id.0, "type": ty}));
-            }
-            if layer.kind == LayerKind::Normal && !masked && !guided {
-                menus::cmd_item(app, ui, "layer.add_motion_guide");
-            }
-            ui.rule();
-            for id in ["layer.move_up", "layer.move_down"] {
-                menus::cmd_item(app, ui, id);
-            }
+            crate::context_menu::timeline::layer(app, ui, layer, i, masked, guided);
         });
 
         // frame cells
@@ -1662,77 +1579,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.playing = false;
             }
         }
-        cr.context_menu(|ui| {
+        crate::context_menu::open(&cr, |ui| {
             ui.set_min_width(220.0);
-            let here = app.s.active_layer().and_then(|l| l.keyframe_at(app.s.frame));
-            let motion = here.is_some_and(|k| k.motion.is_some());
-            let tween = here.and_then(|k| k.tween.as_ref()).map(|t| t.kind);
-            if motion {
-                menus::cmd_item(app, ui, "timeline.create_tween");
-                menus::cmd_item(app, ui, "timeline.remove_tween");
-            } else if let Some(kind) = tween {
-                menus::cmd_item(app, ui, "timeline.create_motion_tween");
-                menus::cmd_item(app, ui, if kind == TweenKind::Shape { "timeline.create_tween" } else { "timeline.create_shape_tween" });
-                menus::cmd_item(app, ui, "timeline.remove_tween");
-            } else {
-                menus::cmd_item(app, ui, "timeline.create_motion_tween");
-                menus::cmd_item(app, ui, "timeline.create_tween");
-                menus::cmd_item(app, ui, "timeline.create_shape_tween");
-                if app.frame_sel.is_some_and(|s| s.has_tweens(&app.s.timeline().layers)) {
-                    menus::cmd_item(app, ui, "timeline.remove_tween");
-                }
-            }
-            ui.rule();
-            for id in ["timeline.insert_frame", "timeline.remove_frame", "timeline.insert_keyframe", "timeline.insert_blank_keyframe", "timeline.clear_keyframe"] {
-                menus::cmd_item(app, ui, id);
-            }
-            ui.rule();
-            for id in ["timeline.cut_frames", "timeline.copy_frames", "timeline.paste_frames"] {
-                menus::cmd_item(app, ui, id);
-            }
-            for id in ["timeline.reverse_frames", "timeline.convert_to_frame_by_frame", crate::stagger_ui::COMMAND] {
-                menus::cmd_item(app, ui, id);
-            }
-            let here = app.s.active_layer().and_then(|l| l.keyframe_at(app.s.frame));
-            // A sound on these frames: cut it at the playhead, or shape it (ADR 0039, 0140).
-            if here.is_some_and(|k| k.sound.is_some()) {
-                ui.rule();
-                menus::cmd_item(app, ui, "sound.split");
-                if ui.action(tr!("Edit Envelope…")).clicked() {
-                    crate::envelope::open(app);
-                    ui.close();
-                }
-            }
-            if motion {
-                ui.rule();
-                if ui.action(tr!("Motion Editor")).clicked() {
-                    app.show_panel(crate::dock::Panel::MotionEditor);
-                    ui.close();
-                }
-                ui.rule();
-                let (split, join) = motion_cuts(app);
-                if ui.add_enabled(split, crate::interface::Action::new(tr!("Split Motion"))).clicked() {
-                    split_motion(app);
-                    ui.close();
-                }
-                if ui.add_enabled(join.is_some(), crate::interface::Action::new(tr!("Join Motion"))).clicked() {
-                    join_motion(app, join);
-                    ui.close();
-                }
-                return;
-            }
-            if tween.is_some() {
-                ui.rule();
-                // Eases (ADR 0081): the window, and an ease carried from one tween to another.
-                if ui.action(tr!("Edit Ease…")).clicked() {
-                    crate::ease_editor::open_here(app);
-                    ui.close();
-                }
-                menus::cmd_item(app, ui, "ease.copy");
-                if app.s.ease_clipboard.is_some() {
-                    menus::cmd_item(app, ui, "ease.paste");
-                }
-            }
+            crate::context_menu::timeline::frames(app, ui);
         });
         painter.line_segment([row.left_bottom(), row.right_bottom()], Stroke::new(1.0, T.separator));
     }
@@ -3479,6 +3328,45 @@ mod tests {
 
         frame(&ctx, &mut app, vec![button(at, true, Modifiers::NONE)], Modifiers::NONE);
         assert_eq!(app.s.frame, target, "pressing the ruler moves the playhead before release");
+    }
+
+    #[test]
+    fn frame_context_actions_opens_the_frame_tab_even_after_editing_an_instance() {
+        use crate::actions_panel::Tab;
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        app.actions.tab = Tab::Instance;
+        let clip = app.run("library.new_symbol", json!({"kind": "movie_clip", "edit": false})).unwrap();
+        app.actions.symbol = Some(anicraft_engine::doc::SymbolId(clip["symbol"].as_u64().unwrap()));
+        let target = 3;
+        app.run("timeline.insert_keyframe", json!({"frame": target})).unwrap();
+        app.s.set_frame(0);
+        let pass = |app: &mut App, events| {
+            crate::interface::before_input(&ctx, 1.0);
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 600.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| show(app, ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.unwrap()
+        };
+        pass(&mut app, vec![]);
+        let (cells, x0, cell_w, scroll) = ctx.data(|d| d.get_temp::<(Rect, f32, f32, f32)>(egui::Id::unique("tl_geometry"))).expect("the timeline drew");
+        let pos = pos2(x0 + (target as f32 + 0.5 - scroll) * cell_w, cells.center().y);
+        let secondary = |pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        pass(&mut app, vec![Event::PointerMoved(pos), secondary(true)]);
+        pass(&mut app, vec![secondary(false)]);
+        pass(&mut app, vec![]);
+        let tree = pass(&mut app, vec![]);
+        let (_, actions) = tree.nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::MenuItem && n.label() == Some("Actions")).expect("frame Actions");
+        let b = actions.bounds().unwrap();
+        let at = pos2((b.x0 + b.x1) as f32, (b.y0 + b.y1) as f32) * 0.5 / ctx.pixels_per_point();
+        pass(&mut app, vec![Event::PointerMoved(at)]);
+        pass(&mut app, vec![button(at, true, Modifiers::NONE)]);
+        pass(&mut app, vec![button(at, false, Modifiers::NONE)]);
+        assert_eq!(app.s.frame, target, "the Frame tab must edit the right-clicked cell");
+        assert!(app.panel_visible(crate::dock::Panel::Actions));
+        assert_eq!(app.actions.tab, Tab::Frame);
+        assert_eq!(app.actions.symbol, None, "Actions must follow the clicked timeline");
     }
 
     #[test]

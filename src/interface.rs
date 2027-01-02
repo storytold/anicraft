@@ -158,6 +158,7 @@ fn library_theme(t: Tokens) -> Option<craft::theme::ThemeDef> {
 }
 
 mod controls;
+pub(crate) use controls::{context_rows, reserve_context_mark};
 pub use controls::{
     Action, EditorUi, Picker, TextTone, caption, disabled_radio_reason, error_notice, hang, hung, radio, radio_group, selectable_caption,
 };
