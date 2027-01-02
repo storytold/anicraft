@@ -1,8 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=AniCraft
+Name[ru]=AniCraft
 GenericName=Animation Studio
+GenericName[ru]=Анимационная студия
 Comment=Draw and animate 2D vector art on a timeline
+Comment[ru]=Рисование и анимация 2D-векторной графики на шкале времени
 Exec=anicraft %f
 TryExec=anicraft
 Icon=ai.storyteller.anicraft
@@ -12,5 +15,6 @@ StartupNotify=false
 # The window's Wayland app_id and X11 class (src/platform.rs), so docks match it to this entry.
 StartupWMClass=ai.storyteller.anicraft
 Categories=Graphics;2DGraphics;VectorGraphics;
+Keywords[ru]=анимация;аниматор;шкала времени;таймлайн;ключевой кадр;твин;вектор;рисование;мультфильм;движение;
 Keywords=animation;animator;timeline;keyframe;tween;vector;drawing;cartoon;motion;
 MimeType=application/x-anicraft;application/x-fla;application/x-xfl;application/zip+dotlottie;
