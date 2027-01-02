@@ -5585,7 +5585,12 @@ fn draw_preview(app: &App, painter: &egui::Painter, start: Pos2, cur: Pos2, shif
     let st = &app.s.style;
     let zoom = xf.zoom;
     let fill = if st.use_fill { crate::theme::to_color32(st.fill).gamma_multiply(0.6) } else { Color32::TRANSPARENT };
-    let stroke = Stroke::new((st.stroke_width * zoom).max(1.0), if st.use_stroke { crate::theme::to_color32(st.stroke) } else { T.selection });
+    let stroke = if !st.use_stroke && matches!(app.tool, Tool::Rect | Tool::Oval) {
+        // Filled previews need no guide outline when the user turns off the stroke.
+        Stroke::NONE
+    } else {
+        Stroke::new((st.stroke_width * zoom).max(1.0), if st.use_stroke { crate::theme::to_color32(st.stroke) } else { T.selection })
+    };
     let screen = |p: Pos2| pos2(xf.origin.x + p.x * zoom, xf.origin.y + p.y * zoom);
     match app.tool {
         Tool::Rect => {
@@ -5670,6 +5675,42 @@ mod draw_tests {
         let cur = pos2(160.0, 130.0);
         for tool in [Tool::Star, Tool::Line] {
             assert_eq!(shape_box(tool, start, cur, false, true), shape_box(tool, start, cur, false, false), "{tool:?} is unchanged by Alt");
+        }
+    }
+
+    #[test]
+    fn rectangle_and_oval_previews_respect_no_stroke_colour() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.s.style.use_fill = true;
+        app.s.style.fill = anicraft_engine::doc::Rgba::hex(0xe42270);
+        app.s.style.stroke = anicraft_engine::doc::Rgba::hex(0x18863d);
+        app.s.style.stroke_width = 22.0;
+        let fill = crate::theme::to_color32(app.s.style.fill).gamma_multiply(0.6);
+        let stroke = crate::theme::to_color32(app.s.style.stroke);
+        let clip = Rect::from_min_size(Pos2::ZERO, vec2(240.0, 180.0));
+        let layer = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("shape preview"));
+
+        for tool in [Tool::Rect, Tool::Oval] {
+            app.tool = tool;
+            for use_stroke in [false, true] {
+                app.s.style.use_stroke = use_stroke;
+                let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(clip), ..Default::default() }, |_| {
+                    let painter = ctx.layer_painter(layer).with_clip_rect(clip);
+                    draw_preview(&app, &painter, pos2(60.0, 50.0), pos2(180.0, 130.0), false, false, crate::pathtools::Xf { origin: Pos2::ZERO, zoom: 1.0 });
+                });
+                output.textures_delta.clear();
+                let colours: Vec<_> = ctx.tessellate(output.shapes, output.pixels_per_point).into_iter().flat_map(|p| match p.primitive {
+                    egui::epaint::Primitive::Mesh(mesh) => mesh.vertices,
+                    egui::epaint::Primitive::Callback(_) => Vec::new(),
+                }).map(|v| v.color).filter(|c| *c != Color32::TRANSPARENT).collect();
+                assert!(colours.contains(&fill), "{tool:?}: the preview still shows the fill");
+                if use_stroke {
+                    assert!(colours.contains(&stroke), "{tool:?}: the enabled stroke is visible");
+                } else {
+                    assert!(colours.iter().all(|c| *c == fill), "{tool:?}: No colour must not paint an outline");
+                }
+            }
         }
     }
 
