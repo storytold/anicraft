@@ -569,6 +569,8 @@ One selected object shows **its own box**: turn a symbol, a group, text or a dra
 and its box turns with it, so you can see how it stands, and its handles stretch it along its
 own sides instead of slanting it. Several objects together, and merged drawing, show one
 upright box round them all.
+With merged drawing, a **double-click** selects a line and every line joined to it, or a fill
+and its outline, as with the Selection tool.
 You can also type exact **Position**, **Size**, **Scale** and **Rotation** values in
 Properties. **Size** is the width (**W**) and height (**H**) of the selection's box in stage
 pixels: a new value stretches the artwork from the box's top-left corner, which stays where it

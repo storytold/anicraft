@@ -261,16 +261,25 @@ pub fn drag_point(app: &mut App, c: Vec2, zoom: f32, alt: bool) {
     }
 }
 
-/// A double-click at screen point `p`: on the transformation point, it goes back to the
-/// centre. Answers whether the click was on it.
+/// A double-click at screen point `p`: on a transformation point that was moved, it goes back
+/// to the centre. Answers whether it did.
 pub fn double_click(app: &mut App, to_screen: impl Fn(Vec2) -> Pos2, p: Pos2) -> bool {
-    let Some(fr) = frame(app).filter(|f| f.movable && to_screen(f.point).distance(p) <= POINT_GRAB) else { return false };
-    if !fr.keeps {
-        app.xf.held = None;
-    } else if fr.moved {
+    let Some(fr) = frame(app).filter(|f| f.movable && f.moved && to_screen(f.point).distance(p) <= POINT_GRAB) else { return false };
+    // Artwork other than a symbol has no point of its own: one dragged back to the centre isn't moved.
+    if !fr.keeps && to_screen(fr.point).distance(to_screen(fr.handle(0, 0))) < 0.5 {
+        return false;
+    }
+    if fr.keeps {
         app.run("modify.reset_transformation_point", json!({}));
+    } else {
+        centre_point(app);
     }
     true
+}
+
+/// Lets go of the held point, so the selection turns about its centre again.
+pub fn centre_point(app: &mut App) {
+    app.xf.held = None;
 }
 
 #[cfg(test)]

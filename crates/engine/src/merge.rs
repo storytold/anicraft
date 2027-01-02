@@ -735,7 +735,7 @@ fn middle(path: &Path, m: &Affine) -> Option<Vec2> {
 fn select_connected(s: &mut Session, p: &Value) -> Result<Value> {
     let pt = Vec2::new(f32_req(p, "x")?, f32_req(p, "y")?);
     let add = opt_bool(p, "add")?.unwrap_or(false);
-    let slop = opt_f32(p, "slop")?.unwrap_or(2.0).clamp(0.0, 100.0);
+    let slop = opt_f32(p, "slop")?.unwrap_or(2.0).clamp(0.0, 1000.0);
     let Some((layer, hit)) = s.hit_test(pt, slop) else {
         if !add {
             s.selection.clear();

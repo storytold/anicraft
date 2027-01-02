@@ -1166,11 +1166,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Some((layer, id)) if app.s.elements_on(layer).iter().any(|e| e.id == id && anicraft_engine::editing::opens(e)) => {
                     app.run("symbol.edit", json!({"id": id.0}));
                 }
-                // Raw artwork (ADR 0031): a stroke and the strokes joined to it, or a fill and
-                // its outline.
-                Some(_) => {
-                    app.run("element.select_connected", json!({"x": sp.x, "y": sp.y, "add": shift, "slop": slop}));
-                }
+                Some(_) => select_connected(app, sp, slop, shift),
                 // Empty space inside a symbol or group goes back up a level, as in Animate.
                 None if !app.s.editing.is_empty() => {
                     app.run("symbol.exit", json!({}));
@@ -1183,14 +1179,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.tool == Tool::Lasso && !preview && !panning && resp.double_clicked() {
         crate::lasso::double_click(app, shift, multi);
     }
-    // Double-clicking the transformation point puts it back at the centre (ADR 0111).
+    // Double-clicking a moved transformation point puts it back at the centre (ADR 0111). Raw
+    // artwork is selected as with the Selection tool (#1060).
     if app.tool == Tool::Transform
         && !preview
         && !multi
         && resp.double_clicked()
         && let Some(p) = resp.interact_pointer_pos()
+        && !crate::xform::double_click(app, to_screen, p)
+        && !panning
+        && hint_at(p).is_none()
     {
-        crate::xform::double_click(app, to_screen, p);
+        let on_handle = xf_frame.and_then(|f| f.zone(to_screen, p)).is_some_and(|z| matches!(z, XfKind::Scale { .. } | XfKind::Skew { .. }));
+        transform_connected(app, to_stage(p), pick_slop(zoom), shift, on_handle);
     }
     if app.tool == Tool::Subselect
         && !preview
@@ -5247,6 +5248,26 @@ mod pattern_tests {
 
 // ----- text ----------------------------------------------------------------------------------------
 
+/// A double-click on raw artwork at stage point `sp` (ADR 0031): selects a stroke with the
+/// strokes joined to it, or a fill with its outline.
+fn select_connected(app: &mut App, sp: Pos2, slop: f32, add: bool) {
+    app.run("element.select_connected", json!({"x": sp.x, "y": sp.y, "add": add, "slop": slop}));
+}
+
+/// A double-click with Free Transform at stage point `sp`: raw artwork is selected with what is
+/// connected to it, and turns about its centre again. An open envelope or distortion keeps its
+/// artwork, and so does the box when the click is on one of its handles.
+fn transform_connected(app: &mut App, sp: Pos2, slop: f32, add: bool, on_handle: bool) {
+    let bending = crate::shape_envelope::shown(app).is_some() || crate::shape_distort::shown(app).is_some();
+    let Some((layer, id)) = app.s.hit_test(to_v(sp), slop).filter(|hit| !bending && raw_ids(app).contains(hit)) else { return };
+    let pieces = app.s.connected_pieces(layer, id);
+    let drops_some = !add && app.s.selection.contains(layer, id) && app.s.selection.iter().any(|(l, e)| l != layer || !pieces.contains(&e));
+    if !(on_handle && drops_some) {
+        select_connected(app, sp, slop, add);
+        crate::xform::centre_point(app);
+    }
+}
+
 /// Starts editing the text element under stage point `sp`, if there is one.
 fn open_text_at(app: &mut App, sp: Pos2, tolerance: f32) -> bool {
     let Some((_, id)) = app.s.hit_test(to_v(sp), tolerance) else { return false };
@@ -7130,24 +7151,27 @@ mod pointer_tests {
     /// A double-click: press, release, `gap` seconds, press, release (each its own frame).
     fn double_click(gap: f64) -> App {
         let (mut app, ctx, at) = scene();
-        let p = at(200.0, 160.0);
-        let mut t = 1.0;
-        run_frame(&ctx, &mut app, t, vec![Event::PointerMoved(p)]);
+        double_click_at(&mut app, &ctx, at(200.0, 160.0), 1.0, gap);
+        app
+    }
+
+    fn double_click_at(app: &mut App, ctx: &egui::Context, p: Pos2, start: f64, gap: f64) {
+        let mut t = start;
+        run_frame(ctx, app, t, vec![Event::PointerMoved(p)]);
         for click in 0..2 {
             t += 0.01;
-            run_frame(&ctx, &mut app, t, vec![button(p, true)]);
+            run_frame(ctx, app, t, vec![button(p, true)]);
             t += 0.04;
-            run_frame(&ctx, &mut app, t, vec![button(p, false)]);
+            run_frame(ctx, app, t, vec![button(p, false)]);
             if click == 0 {
                 t += gap;
-                run_frame(&ctx, &mut app, t, vec![Event::PointerMoved(p)]);
+                run_frame(ctx, app, t, vec![Event::PointerMoved(p)]);
             }
         }
         for _ in 0..3 {
             t += 0.02;
-            run_frame(&ctx, &mut app, t, Vec::new());
+            run_frame(ctx, app, t, Vec::new());
         }
-        app
     }
 
     /// #192: a double-click on a raw fill selects it with its outline, at any speed a desktop
@@ -7163,6 +7187,89 @@ mod pointer_tests {
         }
         // Two separate clicks stay two clicks: the fill alone.
         assert_eq!(double_click(0.7).s.selection.len(), 1);
+    }
+
+    /// #1060: with Free Transform, a double-click on a raw stroke or fill selects what it does
+    /// with the Selection tool, at the middle of the fill too, and centres the transformation
+    /// point. Anything else is only clicked.
+    #[test]
+    fn a_double_click_with_free_transform_selects_raw_artwork_as_the_selection_tool_does() {
+        let point = |app: &App| crate::xform::frame(app).unwrap().point;
+        for (what, x, y, pieces) in [("the fill", 170.0, 130.0, 5), ("the middle of the fill", 200.0, 160.0, 5), ("a side", 200.0, 100.0, 4)] {
+            let (mut app, ctx, at) = scene();
+            app.tool = Tool::Transform;
+            double_click_at(&mut app, &ctx, at(x, y), 1.0, 0.1);
+            assert_eq!(app.s.selection.len(), pieces, "{what}");
+            let centre = app.s.selection_bounds().center();
+            assert!(point(&app).distance(centre) < 0.5, "{what}: the point is in the centre");
+
+            crate::xform::drag_point(&mut app, Vec2::new(centre.x + 30.0, centre.y + 20.0), 1.0, true);
+            double_click_at(&mut app, &ctx, at(x, y), 3.0, 0.1);
+            assert_eq!(app.s.selection.len(), pieces, "{what}, again");
+            assert!(point(&app).distance(centre) < 0.5, "{what}: the moved point went back");
+            assert_eq!(app.s.visible_elements().len(), 5, "nothing moved or merged");
+        }
+
+        let (mut app, ctx, at) = scene();
+        app.run("edit.select_all", json!({}));
+        app.tool = Tool::Transform;
+        double_click_at(&mut app, &ctx, at(200.0, 100.0), 1.0, 0.1);
+        assert_eq!(app.s.selection.len(), 5, "a handle of the box keeps the fill selected");
+        crate::shape_envelope::open(&mut app);
+        double_click_at(&mut app, &ctx, at(170.0, 130.0), 3.0, 0.1);
+        assert!(crate::shape_envelope::shown(&app).is_some(), "an open envelope stays open");
+
+        let (mut app, ctx, at) = scene();
+        app.run("draw.rect", json!({"x": 400, "y": 100, "w": 100, "h": 100, "fill": "#00ff00", "stroke": null}));
+        app.tool = Tool::Transform;
+        crate::xform::drag_point(&mut app, Vec2::new(480.0, 180.0), 1.0, true);
+        double_click_at(&mut app, &ctx, at(420.0, 120.0), 1.0, 0.1);
+        assert!(point(&app).distance(Vec2::new(450.0, 150.0)) < 0.5, "also when the same fill stays selected");
+
+        app.s.style.object_drawing = true;
+        app.run("draw.rect", json!({"x": 400, "y": 250, "w": 100, "h": 100, "fill": "#0000ff"}));
+        double_click_at(&mut app, &ctx, at(420.0, 270.0), 3.0, 0.1);
+        assert!(app.s.selection.len() == 1 && app.s.editing.is_empty(), "a drawing object is only selected");
+    }
+
+    /// #1060: a double-click with Free Transform on one of several selected pieces that aren't
+    /// connected, on a point that was dragged back to the centre, and from far away.
+    #[test]
+    fn a_double_click_with_free_transform_keeps_and_finds_the_artwork() {
+        let (mut app, ctx, at) = scene();
+        app.tool = Tool::Transform;
+        app.run("draw.rect", json!({"x": 400, "y": 100, "w": 100, "h": 120, "fill": "#00ff00", "stroke": "#000000"}));
+        app.run("edit.deselect", json!({}));
+        for x in [200.0, 450.0] {
+            let (layer, side) = app.s.hit_test(Vec2::new(x, 100.0), 1.0).unwrap();
+            app.s.selection.insert(layer, side);
+        }
+        let sides = app.s.selection.clone();
+        double_click_at(&mut app, &ctx, at(170.0, 100.0), 1.0, 0.1);
+        assert_eq!(app.s.selection, sides, "an edge of the box keeps the sides of both rectangles");
+
+        let (mut app, ctx, at) = scene();
+        app.tool = Tool::Transform;
+        let (layer, fill) = app.s.hit_test(Vec2::new(200.0, 160.0), 1.0).unwrap();
+        app.s.selection.insert(layer, fill);
+        let centre = app.s.selection_bounds().center();
+        for offset in [40.0, 0.0] {
+            crate::xform::drag_point(&mut app, Vec2::new(centre.x + offset, centre.y), 1.0, false);
+        }
+        double_click_at(&mut app, &ctx, at(centre.x, centre.y), 1.0, 0.1);
+        assert_eq!(app.s.selection.len(), 5, "the point is in the centre: the fill and its outline");
+
+        for tool in [Tool::Select, Tool::Transform] {
+            let (mut app, ctx, _) = scene();
+            app.tool = tool;
+            let size = vec2(app.s.doc.stage.width as f32, app.s.doc.stage.height as f32);
+            (app.view.zoom, app.view.pan) = (0.025, egui::Vec2::ZERO);
+            run_frame(&ctx, &mut app, 0.5, Vec::new());
+            let origin = (app.stage_cache.canvas.center() - size * 0.5 * app.view.zoom).round();
+            let above = origin + vec2(200.0, -10.0) * app.view.zoom;
+            double_click_at(&mut app, &ctx, above, 1.0, 0.1);
+            assert!(app.s.selection.len() > 1, "{tool:?}: zoomed out, the click takes what it pointed at");
+        }
     }
 
     /// #637: dragging on the stage with Rectangle or Oval while holding Alt centres the drawn
