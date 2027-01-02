@@ -67,7 +67,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Dockable panels: drag a tab to dock, stack, float, resize, fold | **done** | [ADR 0075](adr/0075-dockable-panels-and-workspaces.md), [ADR 0087](adr/0087-dockable-panels-second-slice.md); [workspace](guide/workspace.md). |
 | Docks collapsed to icon strips with flyouts | **done** | [ADR 0075](adr/0075-dockable-panels-and-workspaces.md). |
 | Workspace presets, saved workspaces, reset | **done** | Essentials, Animator, Designer and your own. |
-| Several documents open as tabs | **partial** | [ADR 0112](adr/0112-several-documents-open-at-once.md). Missing: a tab pulled into its own window, reopening the last session (P-050). |
+| Several documents open as tabs | **partial** | [ADR 0112](adr/0112-several-documents-open-at-once.md); optional reopen of the last session at launch (**Preferences › Files**). Missing: a tab pulled into its own window (P-050). |
 | Start screen with presets, recent files and templates | **done** | [ADR 0059](adr/0059-files-from-the-desktop-recent-files-and-start-screen.md), [ADR 0065](adr/0065-templates-svg-into-the-library-and-drops-on-the-timeline.md). |
 | Tools panel | **partial** | The panel docks or floats, related tools share flyouts with remembered choices, and the colour swatches stay visible while tools scroll ([#887](https://github.com/storytold/anicraft/issues/887)). Left under P-024: resize the standalone docked rail so its tools reflow ([#198](https://github.com/storytold/anicraft/issues/198), [#885](https://github.com/storytold/anicraft/issues/885)), and customize the tool set. |
 | Properties panel that follows the selection (document, tool, frame, object) | **done** | Mixed values shown for several objects. |
