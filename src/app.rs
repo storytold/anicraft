@@ -937,6 +937,7 @@ impl App {
         // Open Recent is the session's list, kept in the preferences (ADR 0059).
         session.recent = prefs.recent.clone();
         session.brushes = prefs.brushes.clone();
+        session.last_sound_sync = prefs.last_sound_sync;
         session.filter_presets = prefs.filter_presets.clone();
         session.filter_presets.restore_hidden(&prefs.filter_presets_hidden);
         // Whether rulers, grid and guides show and snap carries over between sessions (ADR 0076).
@@ -1244,6 +1245,7 @@ impl App {
         let history = (navigating || self.restored_stagger.is_some()).then(|| crate::stagger_ui::HistoryNavigation::capture(self));
         let state = self.s.state;
         let value = self.s.execute(id, params)?;
+        self.sync_sound_preference();
         if let Some(history) = history
             && (navigating || self.s.state != state || matches!(id, "scene.select" | "scene.prev" | "scene.next" | "symbol.edit" | "symbol.exit"))
         {
@@ -1579,6 +1581,13 @@ impl App {
         self.tool_flyout.finish_choice(ctx);
         if self.choose_tool(tool) && changed {
             self.status_ok(tr!("{tool} tool selected", tool = crate::i18n::t(tool.label())));
+        }
+    }
+
+    fn sync_sound_preference(&mut self) {
+        if self.prefs.last_sound_sync != self.s.last_sound_sync {
+            self.prefs.last_sound_sync = self.s.last_sound_sync;
+            self.save_prefs();
         }
     }
 
@@ -5951,6 +5960,7 @@ impl App {
         // Open Recent changed (an open, a save, a pin): into the preferences.
         crate::recent::sync(self);
         crate::brush_panel::sync(self);
+        self.sync_sound_preference();
         crate::panels::sync_filter_presets(self);
         crate::rulers::sync(self);
         let pointer_down = ctx.input(|i| i.pointer.any_down());
