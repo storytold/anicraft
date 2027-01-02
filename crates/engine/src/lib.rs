@@ -1166,6 +1166,22 @@ impl Session {
         }
     }
 
+    /// Restart a preview from the geometry under the pointer at mouse-down.
+    /// A marquee's temporary pieces are still needed here, unlike on cancel.
+    pub fn restart_gesture_preview(&mut self) {
+        let (Some(cut), Some(p)) = (&self.gesture_cut, &self.provisional) else {
+            self.revert_gesture();
+            return;
+        };
+        if self.doc != *cut {
+            self.doc = cut.clone();
+            self.state = p.state;
+            self.rec.truncate(self.gesture_rec);
+            self.dl_cache.replace(None);
+            self.revision += 1;
+        }
+    }
+
     /// Puts the document back where the open gesture started, keeping the gesture open. A
     /// live preview re-runs from the same start on every change, and Cancel leaves no step.
     pub fn revert_gesture(&mut self) {

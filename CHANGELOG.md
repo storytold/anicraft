@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* **Bend curves more gently near an end** (#1147). With the Selection tool, a line bends
+  less when grabbed near an end than in the middle. Smooth points move with the curve
+  on drawings and motion paths.
 * **Import Image Sequence** (#999, backlog P-037). Choosing a numbered picture in **File ›
   Import › Import to Stage…** or **File › Import › Import Image Sequence…** searches its folder
   on a background thread and asks whether to **Import entire sequence**, **Import from this

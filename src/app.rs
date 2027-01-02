@@ -263,7 +263,7 @@ pub enum Drag {
     SnapMove { start: egui::Pos2, applied: egui::Vec2 },
     /// Selection tool: bending segment `cmd` of raw shape `id` at `t` (ADR 0041); the pointer
     /// was at `last` last frame.
-    Bend { id: anicraft_engine::doc::ElementId, cmd: usize, t: f32, last: egui::Pos2 },
+    Bend { id: anicraft_engine::doc::ElementId, cmd: usize, t: f32, start: egui::Pos2, last: egui::Pos2 },
     /// Selection tool: moving a shared corner or end (ADR 0041), now at `at`; `off` is from the
     /// pointer to the point. The points that move are `App::raw_points`.
     RawPoint { at: egui::Pos2, off: egui::Vec2 },
@@ -5063,7 +5063,8 @@ impl App {
                 } else if on_timeline && matches!(k, Key::ArrowUp | Key::ArrowDown) && i.consume_key(Modifiers::SHIFT, k) {
                     // Shift+Up/Down: one more layer selected, or one fewer (#512).
                     layer_extend += if k == Key::ArrowUp { -1 } else { 1 };
-                } else if i.key_pressed(k) && !i.modifiers.command {
+                } else if i.key_pressed(k) && !i.modifiers.command && !matches!(self.drag, Drag::Bend { .. }) {
+                    // The next bend preview would restore the snapshot and discard a nudge.
                     nudge += d;
                 }
             }

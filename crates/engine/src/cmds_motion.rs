@@ -215,10 +215,10 @@ fn key_filters(m: &mut MotionTween, e: &MotionEdit, after: &Element) -> Option<V
     Some(now)
 }
 
-/// Most bends [`move_on_path`] makes to land the object where it was put off the path; each
+/// Most fitting steps [`move_on_path`] makes to land the object where it was put off the path; each
 /// takes 15–35% off the miss on typical paths (the path's length changes as it bends, sliding the
 /// object).
-const BEND_STEPS: usize = 48;
+const FIT_STEPS: usize = 48;
 
 /// The object on a motion path was moved by `d` at `offset` (ADR 0049): the anchor pinned to
 /// that frame moves with it (before the first position key, the start); after the last position
@@ -248,14 +248,14 @@ fn move_on_path(m: &mut MotionTween, base: &Props, offset: u32, d: Vec2, last: u
             let f = offset as f32;
             let Some(target) = m.on_path(base).map(|op| op.point(f) + d) else { return };
             let mut trial = m.clone();
-            for _ in 0..BEND_STEPS {
+            for _ in 0..FIT_STEPS {
                 let Some(op) = trial.on_path(base) else { return };
                 let miss = target - op.point(f);
                 if miss.length() < 2e-3 {
                     break;
                 }
                 let (cmd, t) = op.walk().locate(op.distance(f));
-                if !path.bend_segment(cmd, t, miss) {
+                if !path.fit_segment_to_point(cmd, t, miss) {
                     break;
                 }
                 trial.path = Some(path.clone());

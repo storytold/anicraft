@@ -85,6 +85,70 @@ fn has_anchor(s: &Session, p: Vec2) -> usize {
 // ----- bending -----------------------------------------------------------------------------------
 
 #[test]
+fn weighted_line_bend_softens_near_a_corner_and_keeps_the_fill_joined() {
+    let mut s = rect_session();
+    let r = run(&mut s, "path.bend_segment", json!({"x": 25, "y": 0, "dx": 0, "dy": -100}));
+    assert!((r["y"].as_f64().unwrap() + 56.25).abs() < 0.05, "{r}");
+    let copies: Vec<_> = raw(&s).into_iter().filter(|e| {
+        let points = anchors(e);
+        points.contains(&Vec2::ZERO) && points.contains(&Vec2::new(100.0, 0.0))
+    }).collect();
+    assert_eq!(copies.len(), 2, "both the fill and its stroke keep the corners");
+    for e in &copies {
+        let peak = polylines(e).iter().flat_map(|p| &p.points).map(|p| -p.y).fold(0.0, f32::max);
+        assert!((peak - 75.0).abs() < 0.05);
+    }
+    assert!((fill_area(&s) - 13000.0).abs() < 3.0);
+    assert!(joined(&s));
+}
+
+#[test]
+fn weighted_oval_bend_moves_shared_anchors_and_stops_after_one_neighbor() {
+    use crate::cmds_raw::Grab;
+    use anicraft_geom::{raw as geom, walk::cubic_point};
+    for (t, travel) in [(0.5, [0.0, 100.0, 100.0]), (0.25, [25.0, 100.0, 75.0]), (0.0, [50.0, 100.0, 50.0])] {
+        let mut s = Session::new(anicraft_doc::Document::default());
+        run(&mut s, "draw.object_drawing", json!({"on": false}));
+        run(&mut s, "draw.ellipse", json!({"x": 0, "y": 0, "w": 400, "h": 400, "fill": "#ff0000", "stroke": "#000000"}));
+        run(&mut s, "edit.deselect", json!({}));
+        let oval = anicraft_geom::Path::ellipse8(200.0, 200.0, 200.0, 200.0);
+        let edge = geom::segment_cubic(&oval, 1).unwrap();
+        let at = cubic_point(&edge, t);
+        let (_, Grab::Segment { id, cmd, t: grab, .. }) = s.selection_grab(at, 2.0, 3.0).unwrap() else { panic!("expected a bend") };
+        let r = run(&mut s, "path.bend_segment", json!({"id":id.0, "cmd":cmd, "t":grab, "x":at.x, "y":at.y, "dx":-100, "dy":0}));
+        if t == 0.5 {
+            assert!((r["x"].as_f64().unwrap() - f64::from(at.x) + 150.0).abs() < 0.1, "{r}");
+        }
+        for (i, dx) in [8, 1, 2].into_iter().zip(travel) {
+            let expected = geom::segment_cubic(&oval, i).unwrap()[0] - Vec2::new(dx, 0.0);
+            assert!(has_anchor(&s, expected) >= 2, "t={t} expected a shared anchor at {expected:?}, {r}");
+        }
+        for e in raw(&s) {
+            assert_eq!(smooth_everywhere(&e), Ok(()));
+        }
+    }
+}
+
+#[test]
+fn weighted_bend_recenters_unequal_arms_on_first_motion_only() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+    run(&mut s, "draw.path", json!({"d":"M0 90 C10 30 40 0 100 0 C120 0 160 20 200 80", "stroke":"#000000", "fill":null}));
+    run(&mut s, "edit.deselect", json!({}));
+    let original = s.doc.clone();
+    for dy in [0.0, 0.1] {
+        run(&mut s, "path.bend_segment", json!({"x":142.5, "y":17.5, "dx":0, "dy":dy, "merge":false}));
+        if dy == 0.0 {
+            assert!(s.doc == original);
+        }
+    }
+    assert!(has_anchor(&s, Vec2::new(70.0, 0.1)) > 0);
+    for e in raw(&s) {
+        assert_eq!(smooth_everywhere(&e), Ok(()));
+    }
+}
+
+#[test]
 fn dragging_a_segment_bends_it_through_the_dragged_point_and_the_fill_follows() {
     let mut s = rect_session();
     let history = s.history_len();
@@ -168,6 +232,25 @@ fn smooth_everywhere(e: &Element) -> Result<(), Vec2> {
 }
 
 #[test]
+fn bending_a_closed_drawing_object_moves_the_seam_but_leaves_its_twin_alone() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    for _ in 0..2 {
+        run(&mut s, "draw.ellipse", json!({"x":0,"y":0,"w":400,"h":400,"object":true,"fill":"#ff0000","stroke":null}));
+    }
+    let before = s.visible_elements();
+    let id = before[1].id;
+    let r = run(&mut s, "path.bend_segment", json!({"id":id.0,"cmd":1,"t":0.0,"x":400,"y":200,"dx":-40,"dy":0}));
+    let after = s.visible_elements();
+    assert_eq!(r["merged"], false);
+    assert_eq!(r["changed"], json!([id.0]));
+    assert!(after[0] == before[0]);
+    let points = anchors(&after[1]);
+    assert!(points.iter().any(|p| p.distance(Vec2::new(360.0, 200.0)) < 1e-3));
+    assert!(!points.iter().any(|p| p.distance(Vec2::new(400.0, 200.0)) < 1e-3));
+    assert_eq!(smooth_everywhere(&after[1]), Ok(()));
+}
+
+#[test]
 fn bending_an_oval_edge_keeps_its_smooth_ends_smooth() {
     let mut s = Session::new(anicraft_doc::Document::default());
     run(&mut s, "draw.object_drawing", json!({"on": false}));
@@ -182,10 +265,41 @@ fn bending_an_oval_edge_keeps_its_smooth_ends_smooth() {
     let at = Vec2::new(100.0 + 100.0 * cos, 50.0 + 50.0 * sin);
     let r = run(&mut s, "path.bend_segment", json!({"x": at.x, "y": at.y, "dx": -25, "dy": -15}));
     let got = Vec2::new(r["x"].as_f64().unwrap_or(0.0) as f32, r["y"].as_f64().unwrap_or(0.0) as f32);
-    assert!(got.distance(at + Vec2::new(-25.0, -15.0)) < 1e-2, "the grabbed point follows: {r}");
+    assert!(got.distance(at + Vec2::new(-25.0, -15.0) * 1.5) < 1e-2, "the smooth arc moves with both ends: {r}");
     for e in raw(&s) {
         assert_eq!(smooth_everywhere(&e), Ok(()), "the ends of the bent arc stay smooth");
     }
+}
+
+#[test]
+fn bending_a_two_arc_loop_keeps_both_arcs_when_one_matches_the_others_old_shape() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+    run(&mut s, "draw.path", json!({"d": "M-100 0 C-100 -100 100 -100 100 0 C100 100 -100 100 -100 0 Z", "stroke": "#000000", "fill": null}));
+    // With the endpoints temporarily pinned, the bent upper arc coincides
+    // exactly with the lower arc before the latter's handles are updated.
+    let bend = run(&mut s, "path.bend_segment", json!({"x": 0, "y": -75, "dx": 0, "dy": 300, "merge": false}));
+    let y = bend["y"].as_f64().unwrap() as f32;
+    for release in [false, true] {
+        if release {
+            run(&mut s, "raw.merge", json!({"ids": bend["changed"]}));
+        }
+        let points: Vec<_> = raw(&s).iter().flat_map(|e| polylines(e)).flat_map(|pl| pl.points).collect();
+        assert!(points.iter().any(|p| p.distance(Vec2::new(0.0, y)) < 0.01), "the stored arc reaches the reported point");
+        assert!(points.iter().any(|p| p.distance(Vec2::new(0.0, y - 150.0)) < 0.01), "the opposite arc stays distinct");
+    }
+}
+
+#[test]
+fn a_raw_cubic_can_still_bend_after_its_ends_meet() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    run(&mut s, "draw.object_drawing", json!({"on": false}));
+    run(&mut s, "draw.path", json!({"d": "M0 0 C100 100 200 100 300 0", "stroke": "#000000", "fill": null}));
+    run(&mut s, "raw.move_point", json!({"x": 300, "y": 0, "to_x": 0, "to_y": 0, "merge": false}));
+    let id = raw(&s)[0].id.0;
+    run(&mut s, "path.bend_segment", json!({"id": id, "cmd": 1, "t": 0.5, "x": 0, "y": 75, "dx": 0, "dy": 10, "merge": false}));
+    let curves = polylines(&raw(&s)[0]);
+    assert!(curves.iter().flat_map(|pl| &pl.points).any(|p| p.distance(Vec2::new(0.0, 85.0)) < 0.01));
 }
 
 #[test]

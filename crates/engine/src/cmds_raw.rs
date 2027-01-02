@@ -20,6 +20,8 @@ use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+mod bend;
+
 pub fn specs() -> Vec<CommandSpec> {
     let c = |id, label, menu, shortcut, params, mutates, run| CommandSpec { id, label, menu, shortcut, params, mutates, run };
     vec![
@@ -28,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Bend Segment",
             "",
             None,
-            "{x, y, dx, dy, id?, cmd?, t?, slop?, merge?: bool} the segment at (x, y) (of shape `id`, else the one there) bends so that point moves by (dx, dy), its ends staying; a raw shape's copies of the edge bend with it and merge again (unless merge is false)",
+            "{x, y, dx, dy, id?, cmd?, t?, slop?, merge?: bool} bends the segment at (x, y) with drag (dx, dy). Grabbing near an end gives a gentler bend. Smooth joins move with the curve. Shared raw edges follow and merge again unless merge is false.",
             true,
             bend_segment as crate::RunFn,
         ),
@@ -104,7 +106,7 @@ fn stage_anchors(e: &Element) -> Vec<(usize, Vec2)> {
 }
 
 impl Session {
-    /// What a Selection-tool drag from `p` takes: a shared point within `point_slop`, a segment
+    /// The underlying hit before Selection classifies smooth joins as bends: a shared point within `point_slop`, a segment
     /// within `slop`, the inside of a fill, or the object there. Raw shapes that are selected
     /// count as objects (a drag moves the selection). `None` over empty space.
     pub fn raw_grab(&self, p: Vec2, slop: f32, point_slop: f32) -> Option<(LayerId, Grab)> {
@@ -143,7 +145,7 @@ fn hit(s: &mut Session, p: &Value) -> Result<Value> {
     let at = Vec2::new(f32_req(p, "x")?, f32_req(p, "y")?);
     let slop = opt_f32(p, "slop")?.unwrap_or(2.0).clamp(0.0, 100.0);
     let point_slop = opt_f32(p, "point_slop")?.unwrap_or(slop * 1.5).clamp(0.0, 100.0);
-    Ok(match s.raw_grab(at, slop, point_slop) {
+    Ok(match s.selection_grab(at, slop, point_slop) {
         None => json!({"kind": null}),
         Some((layer, g)) => {
             let mut v = json!({"kind": g.key(), "layer": layer.0});
@@ -219,41 +221,32 @@ fn bend_segment(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let old = rawgeom::segment_cubic(&path, cmd).map(|c| rawgeom::transform(&c, &m)).ok_or_else(|| EngineError::Param(format!("no segment {cmd} on this shape")))?;
-    let new = rawgeom::bend(&old, t, d).ok_or_else(|| EngineError::Param("cannot bend that segment".into()))?;
     let raw = mergeable(el).is_some();
-    // Both handles move, so the curves beyond its ends that were smooth there turn with them
-    // (as when a handle is dragged, ADR 0045), and the ends stay smooth.
-    let starts = crate::cmds_rawsub::opposite_handle(&els, el, raw, &old, 1);
-    let ends = crate::cmds_rawsub::opposite_handle(&els, el, raw, &old, 2);
-    let mut changed = edit_edge(s, id, cmd, &old, &new, raw)?;
-    let mut turns = Vec::new();
-    match (starts, ends) {
-        // One curve on both ends (a two-segment loop): turn both its handles at once.
-        (Some(f), Some(g)) if rawgeom::same_edge(&f, &g.reversed(), 1.5 * SNAP) => {
-            let (a, b) = (f.c[0], f.c[3]);
-            turns.push((f.c, [a, rawgeom::turned_opposite(a, new[1], f.c[1]), rawgeom::turned_opposite(b, new[2], f.c[2]), b]));
+    // A stationary press never dispatches a drag. During a gesture a zero
+    // total means the pointer returned after moving, so keep recentering.
+    let (new, changed) = if d == Vec2::ZERO && !s.in_gesture() {
+        (old, Vec::new())
+    } else if raw {
+        bend::apply(s, &els, el, old, t, d)?
+    } else {
+        let inv = m.inverse().ok_or_else(|| EngineError::State("cannot bend a shape with a singular transform".into()))?;
+        if !path.bend_selection(cmd, t, inv.apply_vector(d)) {
+            return Err(EngineError::Param("cannot bend that segment".into()));
         }
-        (f, g) => {
-            for (f, h) in [(f, new[1]), (g, new[2])] {
-                if let Some(f) = f {
-                    let a = f.c[0];
-                    turns.push((f.c, [a, rawgeom::turned_opposite(a, h, f.c[1]), f.c[2], f.c[3]]));
-                }
-            }
+        check_extent(&path)?;
+        let new = rawgeom::segment_cubic(&path, cmd).ok_or_else(|| EngineError::State("missing bent segment".into()))?;
+        let target = s.editable_keyframe()?.elements.iter_mut().find(|e| e.id == id).ok_or_else(|| EngineError::State("missing shape".into()))?;
+        if let ElementKind::Shape(shape) = &mut Arc::make_mut(target).kind {
+            shape.path = Arc::new(path);
         }
-    }
-    for (was, turned) in turns {
-        for e in follow_edge(s, (!raw).then_some(id), &was, &turned)? {
-            if !changed.contains(&e) {
-                changed.push(e);
-            }
-        }
-    }
-    let point = cubic_point(&new, t.clamp(0.02, 0.98));
-    if raw && merge_after {
+        (rawgeom::transform(&new, &m), vec![id])
+    };
+    let point = cubic_point(&new, t);
+    let merged = raw && merge_after && !changed.is_empty();
+    if merged {
         remerge_in_place(s, &changed)?;
     }
-    Ok(json!({"id": id.0, "cmd": cmd, "t": t, "x": point.x, "y": point.y, "changed": changed.iter().map(|e| e.0).collect::<Vec<_>>(), "merged": raw && merge_after}))
+    Ok(json!({"id": id.0, "cmd": cmd, "t": t, "x": point.x, "y": point.y, "changed": changed.iter().map(|e| e.0).collect::<Vec<_>>(), "merged": merged}))
 }
 
 /// Replaces segment `cmd` of shape `id` (stage space: `old`) with `new` (same ends). When `raw`,

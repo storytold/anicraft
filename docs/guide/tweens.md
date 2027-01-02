@@ -285,7 +285,8 @@ moves.
 ### Bending the path
 
 * With the **Selection** tool (**V**), drag the path to bend it, or drag an end to change where
-  the motion starts or finishes.
+  the motion starts or finishes. As on a drawing, grabbing near an end gives a gentler
+  bend and smooth points move with the curve.
 * With the **Subselection** tool (**A**), drag the path's points and their handles. Smooth points
   stay smooth; hold **Alt** to move one handle on its own.
 

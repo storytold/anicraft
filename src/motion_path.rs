@@ -191,7 +191,7 @@ pub fn dragged(start: &Path, grab: Grab, d: Vec2, alt: bool) -> Path {
             p.move_anchor(cmd, d);
         }
         Grab::Segment(cmd, t) => {
-            p.bend_segment(cmd, t, d);
+            p.bend_selection(cmd, t, d);
         }
         Grab::Handle(cmd, slot) => {
             let Some(h) = start.point(cmd, slot) else { return p };
@@ -580,6 +580,20 @@ mod tests {
     }
 
     #[test]
+    fn motion_bend_softens_near_an_end_and_keeps_the_adjacent_arc_smooth() {
+        let mut line = Path::new();
+        line.move_to(Vec2::ZERO).line_to(Vec2::new(400.0, 0.0));
+        let q = dragged(&line, Grab::Segment(1, 0.25), Vec2::new(0.0, 100.0), false);
+        assert!((q.segment_point(1, 0.5).unwrap().y - 75.0).abs() < 1e-3);
+        let p = s_curve();
+        let moved = dragged(&p, Grab::Segment(1, 0.75), Vec2::new(0.0, 40.0), false);
+        let a = moved.point(1, ANCHOR).unwrap();
+        assert!(a.distance(Vec2::new(100.0, 90.0)) < 1e-3);
+        assert!(anicraft_engine::geom::raw::smooth_at(a, moved.point(1, C2).unwrap(), moved.point(2, C1).unwrap()));
+        assert_eq!(dragged(&p, Grab::Segment(1, 0.75), Vec2::ZERO, false), p);
+    }
+
+    #[test]
     fn anchors_and_segments_drag_as_expected() {
         let p = s_curve();
         let q = dragged(&p, Grab::Anchor(2), Vec2::new(10.0, 10.0), false);
@@ -587,8 +601,10 @@ mod tests {
         assert_eq!(q.point(2, C2), Some(Vec2::new(180.0, 10.0)), "its handle came along");
         let before = p.segment_point(1, 0.5).unwrap();
         let q = dragged(&p, Grab::Segment(1, 0.5), Vec2::new(0.0, 20.0), false);
-        assert!(q.segment_point(1, 0.5).unwrap().distance(before + Vec2::new(0.0, 20.0)) < 1e-3);
-        assert_eq!(q.point(1, ANCHOR), p.point(1, ANCHOR));
+        assert!(q.segment_point(1, 0.5).unwrap().distance(before + Vec2::new(0.0, 25.0)) < 1e-3);
+        assert_eq!(q.point(1, ANCHOR), Some(Vec2::new(100.0, 70.0)));
+        assert_eq!(q.point(0, ANCHOR), p.point(0, ANCHOR));
+        assert_eq!(q.point(2, ANCHOR), p.point(2, ANCHOR));
         // Selection takes the ends and pinned anchors; Subselection every anchor, and the Pen
         // sees them all.
         assert_eq!(grabbable_anchors(&p, &[], Tool::Select).iter().map(|a| a.0).collect::<Vec<_>>(), vec![0, 2]);
