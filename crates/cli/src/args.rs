@@ -33,7 +33,7 @@ pub(crate) enum Command {
     /// Print a document's state as JSON
     #[command(after_help = DOCUMENT_NOTE)]
     Info(InfoArgs),
-    /// List the streams and CPic* record tags of a legacy Flash 8-CS4 .fla file as JSON
+    /// List the streams and CPic* record tags of a legacy Flash 4-CS4 .fla file as JSON
     FlaDump(FlaDumpArgs),
     /// Render one frame to a PNG file
     #[command(after_help = format!("{DOCUMENT_NOTE}\n{FRAMES_NOTE}"))]
