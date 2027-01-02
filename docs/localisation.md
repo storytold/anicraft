@@ -24,10 +24,11 @@ computer's (the browser's on the web); a language this build has no catalog for 
 English. A change shows at once. For one run, without saving: `anicraft --lang sk`
 (`--lang auto`, `--lang pseudo`).
 
-Release builds use the craft-i18n revision in `craft-i18n.rev`, which includes Slovak
-(`sk`, Slovenčina) and Brazilian Portuguese (`pt-br`) alongside English. The source Flatpak
-uses the same revision. Local builds without `CRAFT_I18N_DIR` use English. The **pseudo-locale**
-(`--lang pseudo`) is listed in Preferences in debug builds for testing.
+Release builds use the craft-i18n revision in `craft-i18n.rev`, which includes Czech (`cs`),
+Italian (`it`), Slovak (`sk`), Brazilian Portuguese (`pt-br`) and, where the build embeds its
+face, Georgian (`ka`) alongside English. The source Flatpak uses the same revision. Local
+builds without `CRAFT_I18N_DIR` use English. The **pseudo-locale** (`--lang pseudo`) is listed
+in Preferences in debug builds for testing.
 
 ## The pseudo-locale
 
