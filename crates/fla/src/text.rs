@@ -37,8 +37,24 @@
 //!
 //! A run stores at most 512 units: a longer run of one style is split into 512-unit pieces
 //! with byte-identical attribute blocks, which the decode merges back, as XFL shows them.
+//! Files from before Flash 8 (ADR 0147) have no u16 before the kind byte, and older kinds hold
+//! less. Before MX 2004 characters, names and strings are 8-bit:
+//!
+//! ```text
+//! kind 05 (Flash 5)   block 05: … letterSpacing · link (CString) · trailer: none
+//! kind 09 (MX)        block 07: … letterSpacing · link · 3 bytes · target · trailer: CString · 8 bytes
+//! kind 0C (MX 2004)   block 0A: … letterSpacing · link · 4 bytes · target · trailer: … · CString · CString
+//! kind 0D (Flash 8)   block 0C: … letterSpacing · link · 4 bytes · target · 11 bytes (above) · … · 3 bytes
+//! ```
+//!
+//! The link was empty in every Flash 8 record of the corpus, where it read as a zero byte; MX
+//! 2004 files hold real ones. In those versions the field flags read, against
+//! the text fields of the same documents' published SWFs: 0001 the viewer can type, 0002 read
+//! only (either one: a field, not static text), 0040 a border, 0080 not selectable.
+//!
 //! Strings in the header and trailer are MFC `CArchive` strings (read by `Reader::cstring` in `archive`).
 
+use crate::layout::{ansi, Layout, TEXT_FLASH5, TEXT_FLASH8, TEXT_MX, TEXT_MX2004};
 use crate::report::Report;
 use anicraft_doc::{BaselineShift, CharStyle, ColorEffect, Element, ElementId, ElementKind, LineType, ParagraphStyle, Rgba, TextAlign, TextBlock, TextField, TextKind, TextRun};
 use anicraft_geom::{Affine, Path, Vec2};
@@ -54,8 +70,6 @@ const HEAD: usize = 15;
 /// The head every corpus text record starts with: `04`, any flag byte, then fixed bytes up to
 /// the `0d` kind (index 1 is not compared).
 const SIGNATURE: [u8; HEAD] = [0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x0D];
-/// The first byte of every run's attribute block.
-const RUN_KIND: u8 = 0x0C;
 /// The longest run a record stores; longer runs of one style are split into pieces this long.
 pub const CHUNK: usize = 512;
 /// Field flags: a dynamic field (either bit).
@@ -64,6 +78,10 @@ const DYNAMIC: u16 = 0x0003;
 const MULTILINE: u16 = 0x0018;
 /// Field flags: a text without characters, whose one attribute block has no length.
 const NO_CHARACTERS: u16 = 0x4000;
+/// Field flags: the viewer can type in it; it has a border; its text can't be selected.
+const EDITABLE: u16 = 0x0001;
+const BORDER: u16 = 0x0040;
+const NOT_SELECTABLE: u16 = 0x0080;
 /// Every field flag seen in the corpus.
 const KNOWN_FLAGS: u16 = DYNAMIC | MULTILINE | NO_CHARACTERS;
 /// The most runs one record may store.
@@ -116,6 +134,8 @@ pub struct RunStyle {
     pub line_spacing: f32,
     pub indent: f32,
     pub letter_spacing: f32,
+    /// The address the text links to (empty: none).
+    pub url: String,
     /// The link's target window (`_blank`), stored without a link in the corpus.
     pub target: String,
     /// Animate's "standard" font rendering (the stored byte is 0).
@@ -129,6 +149,36 @@ impl RunStyle {
     pub fn color(&self) -> Rgba {
         let [r, g, b, a] = self.rgba;
         Rgba::hex(u32::from_be_bytes([0, r, g, b])).with_alpha(a as f32 / 255.0)
+    }
+}
+
+/// What a text kind's records hold, beyond what every kind does.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Version {
+    Flash5,
+    Mx,
+    Mx2004,
+    Flash8,
+}
+
+impl Version {
+    fn of(kind: u8) -> Option<Version> {
+        Some(match kind {
+            TEXT_FLASH5 => Version::Flash5,
+            TEXT_MX => Version::Mx,
+            TEXT_MX2004 => Version::Mx2004,
+            TEXT_FLASH8 => Version::Flash8,
+            _ => return None,
+        })
+    }
+    /// The first byte of its runs' attribute blocks.
+    fn block(self) -> u8 {
+        match self {
+            Version::Flash5 => 0x05,
+            Version::Mx => 0x07,
+            Version::Mx2004 => 0x0A,
+            Version::Flash8 => 0x0C,
+        }
     }
 }
 
@@ -152,7 +202,13 @@ pub struct TextRecord {
     pub auto_expand: bool,
     /// The field flags as stored.
     pub field_flags: u16,
-    /// Static or dynamic (input text is not in the corpus, so never decoded as such).
+    /// The variable a field shows (before Flash 8; `Report`ed there as not decoded).
+    pub variable: String,
+    pub border: bool,
+    /// The viewer can't select the field's text (before Flash 8).
+    pub not_selectable: bool,
+    /// Static or dynamic, or input before Flash 8 (input text is not in the Flash 8 corpus, so
+    /// never decoded as such there).
     pub kind: TextKind,
     /// A dynamic field's line type (`Single` for static text).
     pub lines: LineType,
@@ -170,6 +226,8 @@ pub struct TextRecord {
 struct Reader<'a> {
     data: &'a [u8],
     at: usize,
+    /// Characters are UTF-16 units (Flash MX 2004 on), not bytes.
+    wide: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -200,6 +258,10 @@ impl<'a> Reader<'a> {
     fn f32(&mut self) -> Result<f32, TextError> {
         Ok(f32::from_le_bytes(self.bytes()?))
     }
+    /// `n` characters as stored, in UTF-16 units.
+    fn chars(&mut self, n: usize) -> Result<Vec<u16>, TextError> {
+        if self.wide { self.units(n) } else { Ok(ansi(self.take(n)?).encode_utf16().collect()) }
+    }
     /// `n` UTF-16LE units.
     fn units(&mut self, n: usize) -> Result<Vec<u16>, TextError> {
         let bytes = self.take(n.checked_mul(2).ok_or(TextError::TooLarge)?)?;
@@ -214,18 +276,19 @@ impl<'a> Reader<'a> {
         }
         Ok(Affine { m })
     }
-    /// A run's string: a bare u8 length, then UTF-16LE units.
+    /// A run's string: a bare u8 length, then its characters. Some MX files count a closing NUL.
     fn bare_string(&mut self) -> Result<String, TextError> {
         let n = self.u8()? as usize;
-        Ok(String::from_utf16_lossy(&self.units(n)?))
+        let units = self.chars(n)?;
+        Ok(String::from_utf16_lossy(units.strip_suffix(&[0]).unwrap_or(&units)))
     }
     /// An MFC `CArchive` string: a u8 length; `FF` escapes to a u16 length, and `FFFF` to a
     /// u32 one. A u16 of `FFFE` marks the string as UTF-16 and its length follows again, so
     /// the corpus's strings read `FF FE FF <u8>` and, from 255 units, `FF FE FF FF <u16>`.
-    /// Unmarked strings are 8-bit (read as Latin-1).
+    /// Unmarked strings are 8-bit (read as Windows-1252).
     fn cstring(&mut self) -> Result<String, TextError> {
         let (wide, len) = self.cstring_head()?;
-        Ok(if wide { String::from_utf16_lossy(&self.units(len)?) } else { self.take(len)?.iter().map(|&b| b as char).collect() })
+        Ok(if wide { String::from_utf16_lossy(&self.units(len)?) } else { ansi(self.take(len)?) })
     }
     /// A `CArchive` string's head: whether it is UTF-16, and its length in characters.
     fn cstring_head(&mut self) -> Result<(bool, usize), TextError> {
@@ -259,7 +322,7 @@ impl<'a> Reader<'a> {
 /// the offset after it. Other records carry such strings too (a component instance's
 /// metadata XML), so the object walker can skip them whole.
 pub fn cstring(data: &[u8], at: usize) -> Result<(String, usize), TextError> {
-    let mut r = Reader { data, at };
+    let mut r = Reader { data, at, wide: true };
     let s = r.cstring()?;
     Ok((s, r.at))
 }
@@ -267,7 +330,7 @@ pub fn cstring(data: &[u8], at: usize) -> Result<(String, usize), TextError> {
 /// Where the `CArchive` string at `at` ends, read from its head alone: nothing is decoded, so
 /// a scan can step over a string, or refuse a long one, without paying for its characters.
 pub fn cstring_end(data: &[u8], at: usize) -> Result<usize, TextError> {
-    let mut r = Reader { data, at };
+    let mut r = Reader { data, at, wide: true };
     let (wide, len) = r.cstring_head()?;
     r.take(if wide { len.checked_mul(2).ok_or(TextError::TooLarge)? } else { len })?;
     Ok(r.at)
@@ -283,11 +346,42 @@ fn px(twips: i16) -> f32 {
     twips as f32 / 20.0
 }
 
+/// The end of an attribute block, after its letter spacing.
+#[derive(Default)]
+struct Link {
+    url: String,
+    target: String,
+    standard_rendering: bool,
+    thickness: f32,
+    /// A byte that is zero in every file seen wasn't.
+    unknown: bool,
+}
+
+/// An attribute block's link, and the font rendering behind it.
+fn link(r: &mut Reader, version: Version) -> Result<Link, TextError> {
+    if version == Version::Flash5 {
+        return Ok(Link { url: r.cstring()?, ..Link::default() });
+    }
+    let url = r.bare_string()?;
+    let fixed = r.take(if version == Version::Mx { 3 } else { 4 })?;
+    // MX and MX 2004 keep a byte here that differs between runs, with nothing seen to follow it.
+    let mut unknown = version == Version::Flash8 && fixed.iter().any(|b| *b != 0);
+    let target = r.bare_string()?;
+    if version != Version::Flash8 {
+        return Ok(Link { url, target, unknown, ..Link::default() });
+    }
+    let [_aa_mode, rendering] = r.bytes::<2>()?; // the first is 02 throughout the corpus
+    let thickness = r.f32()?;
+    r.f32()?; // zero throughout the corpus (the anti-alias sharpness?)
+    unknown |= r.u8()? != 0;
+    Ok(Link { url, target, standard_rendering: rendering == 0, thickness: if thickness.is_finite() { thickness } else { 0.0 }, unknown })
+}
+
 /// One attribute block, and its bytes (pieces of one run have byte-identical blocks).
-fn block<'a>(r: &mut Reader<'a>, approximations: &mut Vec<&'static str>) -> Result<(RunStyle, &'a [u8]), TextError> {
+fn block<'a>(r: &mut Reader<'a>, version: Version, approximations: &mut Vec<&'static str>) -> Result<(RunStyle, &'a [u8]), TextError> {
     let start = r.at;
     let kind = r.u8()?;
-    if kind != RUN_KIND {
+    if kind != version.block() {
         return Err(TextError::RunKind(kind));
     }
     let size = r.u16()? as f32 / 20.0;
@@ -299,16 +393,11 @@ fn block<'a>(r: &mut Reader<'a>, approximations: &mut Vec<&'static str>) -> Resu
     let indent = px(r.i16()?);
     let margins: [u8; 4] = r.bytes()?;
     let letter_spacing = px(r.i16()?);
-    let rest: [u8; 5] = r.bytes()?;
-    let target = r.bare_string()?;
-    let [_aa_mode, rendering] = r.bytes::<2>()?; // the first is 02 throughout the corpus
-    let thickness = r.f32()?;
-    r.f32()?; // zero throughout the corpus (the anti-alias sharpness?)
-    let end_zero = r.u8()?;
+    let link = link(r, version)?;
     if margins != [0; 4] {
         note(approximations, "text margins (not decoded yet)");
     }
-    if zero != 0 || rest != [0; 5] || end_zero != 0 {
+    if zero != 0 || link.unknown {
         note(approximations, "text attributes not decoded yet");
     }
     let shift = match position {
@@ -343,56 +432,107 @@ fn block<'a>(r: &mut Reader<'a>, approximations: &mut Vec<&'static str>) -> Resu
         line_spacing,
         indent,
         letter_spacing,
-        target,
-        standard_rendering: rendering == 0,
-        anti_alias_thickness: if thickness.is_finite() { thickness } else { 0.0 },
+        url: link.url,
+        target: link.target,
+        standard_rendering: link.standard_rendering,
+        anti_alias_thickness: link.thickness,
     };
     Ok((style, r.data.get(start..r.at).unwrap_or_default()))
 }
 
 /// Decodes the text record whose head (the `04` byte behind its class tag) is at `at`.
 pub fn decode(data: &[u8], at: usize) -> Result<TextRecord, TextError> {
-    decode_counted(data, at).0
+    let Some(layout) = data.get(at).copied().and_then(Layout::of) else { return Err(TextError::NotText) };
+    decode_counted(data, at, layout).0
 }
 
 /// [`decode`], and how many bytes it read, whether it decoded or not: what the object walker
 /// charges a trial against its stream's work budget.
-pub(crate) fn decode_counted(data: &[u8], at: usize) -> (Result<TextRecord, TextError>, usize) {
-    let mut r = Reader { data, at };
-    let record = decode_in(&mut r, at);
+pub(crate) fn decode_counted(data: &[u8], at: usize, layout: Layout) -> (Result<TextRecord, TextError>, usize) {
+    let mut r = Reader { data, at, wide: layout.wide() };
+    let record = decode_in(&mut r, at, layout);
     (record, r.at.saturating_sub(at))
 }
 
-fn decode_in(r: &mut Reader, at: usize) -> Result<TextRecord, TextError> {
-    let head: [u8; HEAD] = r.bytes()?;
-    if head[0] != 0x04 || head[2..4] != [0, 0] || head[12..14] != [0, 0] || head[14] != 0x0D {
-        return Err(TextError::NotText);
+/// A record's head up to its kind: its flag byte, and the kind.
+fn head(r: &mut Reader, layout: Layout) -> Result<(u8, Version), TextError> {
+    let [base, flag, 0, 0] = r.bytes::<4>()? else { return Err(TextError::NotText) };
+    r.bytes::<8>()?; // the transformation point
+    let word = if layout.has_word() { r.u16()? } else { 0 };
+    let version = Version::of(r.u8()?).ok_or(TextError::NotText)?;
+    // Each base version has its own text kinds.
+    let fits = match version {
+        Version::Flash5 | Version::Mx => layout.base() == 1,
+        Version::Mx2004 => layout.base() == 2,
+        Version::Flash8 => layout.has_word(),
+    };
+    if base != layout.base() || word != 0 || !fits { Err(TextError::NotText) } else { Ok((flag, version)) }
+}
+
+/// A record's trailer: CStrings around fixed bytes, empty or zero in the corpus.
+fn trailer(r: &mut Reader, version: Version, approximations: &mut Vec<&'static str>) -> Result<(), TextError> {
+    let (mut named, mut set) = (false, false);
+    if version >= Version::Mx {
+        named |= !r.cstring()?.is_empty();
+        set |= r.bytes::<8>()? != [0; 8];
     }
+    if version >= Version::Mx2004 {
+        named |= !r.cstring()?.is_empty();
+        named |= !r.cstring()?.is_empty();
+    }
+    if version >= Version::Flash8 {
+        set |= r.bytes::<3>()? != [0; 3];
+    }
+    if named {
+        note(approximations, "text field strings (not decoded yet)");
+    }
+    if set {
+        note(approximations, "text field settings of an unknown kind (left out)");
+    }
+    Ok(())
+}
+
+/// A field's kind by its flags. Only the older files' flags were matched to a typed-in field.
+fn kind_of(flags: u16, version: Version) -> TextKind {
+    match flags & DYNAMIC {
+        0 => TextKind::Static,
+        EDITABLE if version != Version::Flash8 => TextKind::Input,
+        _ => TextKind::Dynamic,
+    }
+}
+
+fn decode_in(r: &mut Reader, at: usize, layout: Layout) -> Result<TextRecord, TextError> {
+    let (flag, version) = head(r, layout)?;
+    let older = version != Version::Flash8;
     let mut approximations = Vec::new();
     let matrix = r.matrix()?;
     let bounds = [r.i32()?, r.i32()?, r.i32()?, r.i32()?];
     let [auto_expand, _] = r.bytes::<2>()?;
     let field_flags = r.u16()?;
     let [selectable, _, _, _] = r.bytes::<4>()?;
-    if field_flags & !KNOWN_FLAGS != 0 {
+    let known = if older { KNOWN_FLAGS | BORDER | NOT_SELECTABLE } else { KNOWN_FLAGS };
+    if field_flags & !known != 0 {
         note(&mut approximations, "text field settings of an unknown kind (left out)");
     }
-    let kind = if field_flags & DYNAMIC != 0 { TextKind::Dynamic } else { TextKind::Static };
+    let kind = kind_of(field_flags, version);
     let lines = match field_flags & MULTILINE {
         0 => LineType::Single,
+        // Static text wraps by its box, whatever these say: older files leave them set.
+        _ if older && kind == TextKind::Static => LineType::Single,
         MULTILINE => LineType::Multiline,
         _ => {
             note(&mut approximations, "text line types of an unknown kind (drawn multiline)");
             LineType::Multiline
         }
     };
-    if !r.cstring()?.is_empty() {
+    let variable = r.cstring()?;
+    if !variable.is_empty() && !older {
         note(&mut approximations, "text field strings (not decoded yet)");
     }
     // The stored runs, the 512-unit pieces of one run merged back as they come.
     let mut merged: Vec<(Vec<u16>, RunStyle, &[u8])> = Vec::new();
     if field_flags & NO_CHARACTERS != 0 {
-        let (style, raw) = block(r, &mut approximations)?;
+        let (style, raw) = block(r, version, &mut approximations)?;
         if r.u16()? != 0 {
             return Err(TextError::Unclosed);
         }
@@ -409,34 +549,27 @@ fn decode_in(r: &mut Reader, at: usize) -> Result<TextRecord, TextError> {
             if stored > MAX_STORED_RUNS || total > MAX_UNITS {
                 return Err(TextError::TooLarge);
             }
-            let (style, raw) = block(r, &mut approximations)?;
-            let units = r.units(n)?;
+            let (style, raw) = block(r, version, &mut approximations)?;
+            let units = r.chars(n)?;
             match merged.last_mut() {
                 Some(last) if !last.0.is_empty() && last.0.len() % CHUNK == 0 && last.2 == raw => last.0.extend(units),
                 _ => merged.push((units, style, raw)),
             }
         }
     }
-    // The trailer: three CStrings around fixed bytes, empty or zero in the corpus.
-    let named = !r.cstring()?.is_empty();
-    let fixed: [u8; 8] = r.bytes()?;
-    let named = named | !r.cstring()?.is_empty() | !r.cstring()?.is_empty();
-    let tail: [u8; 3] = r.bytes()?;
-    if named {
-        note(&mut approximations, "text field strings (not decoded yet)");
-    }
-    if fixed != [0; 8] || tail != [0; 3] {
-        note(&mut approximations, "text field settings of an unknown kind (left out)");
-    }
+    trailer(r, version, &mut approximations)?;
     let runs = merged.into_iter().map(|(units, style, _)| Run { text: String::from_utf16_lossy(&units), style }).collect();
     Ok(TextRecord {
         head: at,
-        selected: head[1] & 0x02 != 0,
-        locked: head[1] & 0x04 != 0,
+        selected: flag & 0x02 != 0,
+        locked: flag & 0x04 != 0,
         matrix,
         bounds,
         auto_expand: auto_expand != 0,
         field_flags,
+        variable: if older && kind != TextKind::Static { variable } else { String::new() },
+        not_selectable: older && field_flags & NOT_SELECTABLE != 0,
+        border: older && kind != TextKind::Static && field_flags & BORDER != 0,
         kind,
         lines,
         selectable: selectable != 0,
@@ -532,6 +665,13 @@ impl TextRecord {
                 missing.push(face.wanted.clone());
             }
             let finite = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+            let url = anicraft_doc::safe_url(&s.url).unwrap_or_default();
+            if url.is_empty() && !s.url.trim().is_empty() {
+                report.skip("links with an address AniCraft can't use (their text is kept)");
+            }
+            if !url.is_empty() && !s.target.trim().is_empty() {
+                report.skip("the window a link opens in (the link itself is kept)");
+            }
             let c = CharStyle {
                 font: face.family.clone().unwrap_or_default(),
                 size: s.size.clamp(1.0, 2000.0),
@@ -541,7 +681,7 @@ impl TextRecord {
                 letter_spacing: finite(s.letter_spacing, -1000.0, 1000.0),
                 shift: s.shift,
                 underline: false,
-                url: String::new(),
+                url,
             };
             let p = ParagraphStyle { align, indent: finite(s.indent, -1000.0, 1000.0), left_margin: 0.0, right_margin: 0.0, line_spacing: finite(s.line_spacing, -1000.0, 1000.0) };
             // Animate ends lines with a carriage return; any line break starts a new line here.
@@ -625,11 +765,12 @@ impl TextRecord {
     /// text's size, for an auto-size field), its text laid out inside the gutter. Empty
     /// fields are kept.
     fn field(&self, fonts: &Fonts, report: &mut Report, styled: Styled, width: Option<f32>) -> Option<(TextBlock, Vec2)> {
-        *report.runs.entry("dynamic text fields".into()).or_default() += 1;
+        let what = if self.kind == TextKind::Input { "input text fields" } else { "dynamic text fields" };
+        *report.runs.entry(what.into()).or_default() += 1;
         let keep = styled.text.trim_end_matches('\n').chars().count();
         let text: String = styled.text.chars().take(keep).collect();
         // Dynamic fields store 0 in the static "selectable" byte; Animate's default holds.
-        let field = TextField { lines: self.lines, selectable: true, ..TextField::new(self.kind) };
+        let field = TextField { lines: self.lines, selectable: !self.not_selectable, border: self.border, variable: self.variable.clone(), ..TextField::new(self.kind) };
         let mut block = TextBlock { text: text.clone(), ..TextBlock::default() };
         block.set_styles(styled.runs, styled.paragraphs);
         let wrap = width.and_then(|w| field.wrap_width(w));

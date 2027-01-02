@@ -16,11 +16,16 @@
 //!         u8 · u32 1 · then a bitmap's 03 … or a sound's 0a · u8 format · u8 · u32 sample count
 //! ```
 //!
+//! These are Flash 8's numbers; other versions carry their own ([`Edition`]) and shorter
+//! settings (ADR 0147). The u32 after an identity is 1 on a few MX 2004 folders, with nothing
+//! else different.
+//!
 //! A folder's path is its parents' names joined with `/`. The media id is what bitmap
 //! instances and frame sounds refer to; it is not the stream's number. Strings are MFC
 //! `CArchive` strings ([`crate::text::cstring`]). Every read is bounded: what doesn't parse is
 //! left out (and counted by the importer), never guessed at.
 
+use crate::layout::Edition;
 use std::collections::HashMap;
 
 /// A library item's id: (time stamp, counter); `(0, 0)` is the library's root.
@@ -68,32 +73,39 @@ pub struct MediaItem {
 }
 
 /// Bounded little-endian reads.
-struct Reader<'a> {
+pub(crate) struct Reader<'a> {
     d: &'a [u8],
     at: usize,
+    edition: Edition,
 }
 
 impl<'a> Reader<'a> {
+    pub(crate) fn new(d: &'a [u8], at: usize, edition: Edition) -> Reader<'a> {
+        Reader { d, at, edition }
+    }
+    pub(crate) fn at(&self) -> usize {
+        self.at
+    }
     fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let end = self.at.checked_add(n)?;
         let s = self.d.get(self.at..end)?;
         self.at = end;
         Some(s)
     }
-    fn u8(&mut self) -> Option<u8> {
+    pub(crate) fn u8(&mut self) -> Option<u8> {
         self.take(1)?.first().copied()
     }
     fn u16(&mut self) -> Option<u16> {
         Some(u16::from_le_bytes(self.take(2)?.try_into().ok()?))
     }
-    fn u32(&mut self) -> Option<u32> {
+    pub(crate) fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
     }
-    fn expect(&mut self, v: u32) -> Option<()> {
+    pub(crate) fn expect(&mut self, v: u32) -> Option<()> {
         (self.u32()? == v).then_some(())
     }
     /// A name: a string of at most [`MAX_NAME_BYTES`], refused before it is decoded when longer.
-    fn string(&mut self) -> Option<String> {
+    pub(crate) fn string(&mut self) -> Option<String> {
         let end = crate::text::cstring_end(self.d, self.at).ok()?;
         if end.saturating_sub(self.at) > MAX_NAME_BYTES {
             return None;
@@ -104,47 +116,72 @@ impl<'a> Reader<'a> {
     }
     /// Steps over a string by its head alone: a candidate that turns out not to be a record
     /// costs the scan nothing for the strings it claimed to hold.
-    fn skip_string(&mut self) -> Option<()> {
+    pub(crate) fn skip_string(&mut self) -> Option<()> {
         self.at = crate::text::cstring_end(self.d, self.at).ok()?;
         Some(())
     }
-    /// The identity block: u32 6, u32 1, parent id, u32 1, own id.
-    fn identity(&mut self) -> Option<(ItemId, ItemId)> {
-        self.expect(6)?;
+    /// The u32 between an identity block and the settings: 0, or 1.
+    fn flag(&mut self) -> Option<()> {
+        (self.u32()? <= 1).then_some(())
+    }
+    /// The number an item's common settings start with, where the edition has them.
+    fn settings(&mut self) -> Option<()> {
+        match self.edition.settings {
+            Some(v) => self.expect(v),
+            None => Some(()),
+        }
+    }
+    /// The identity block: u32 6 (older versions: 4 or 5), u32 1, parent id, u32 1, own id.
+    pub(crate) fn identity(&mut self) -> Option<(ItemId, ItemId)> {
+        self.expect(self.edition.identity)?;
         self.expect(1)?;
         let parent = (self.u32()?, self.u32()?);
         self.expect(1)?;
         let id = (self.u32()?, self.u32()?);
         Some((parent, id))
     }
-    /// A stream name: a bare u8 length, then UTF-16 units.
-    fn stream_name(&mut self) -> Option<String> {
+    /// A stream name: a bare u8 length, then its characters (some MX files count a closing NUL).
+    pub(crate) fn stream_name(&mut self) -> Option<String> {
         let n = usize::from(self.u8()?);
         if n == 0 || n > MAX_STREAM_NAME {
             return None;
         }
-        let units: Vec<u16> = self.take(n * 2)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-        let s = String::from_utf16(&units).ok()?;
-        s.chars().all(|c| c.is_ascii_graphic() || c == ' ').then_some(s)
+        let s = if self.edition.wide {
+            let units: Vec<u16> = self.take(n * 2)?.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
+            String::from_utf16(&units).ok()?
+        } else {
+            let bytes = self.take(n)?;
+            crate::layout::ansi(bytes.strip_suffix(&[0]).unwrap_or(bytes))
+        };
+        (!s.is_empty() && s.chars().all(|c| c.is_ascii_graphic() || c == ' ')).then_some(s)
     }
 }
 
 /// The library's folders, in the order `Contents` lists them: each `u32 4`, its name, then the
 /// identity block and the fixed `u32 0, u32 7` that starts every item's settings.
 pub fn folders(contents: &[u8]) -> Vec<Folder> {
+    folders_in(contents, Edition::FLASH8)
+}
+
+/// [`folders`] in the layout of `edition`.
+pub(crate) fn folders_in(contents: &[u8], edition: Edition) -> Vec<Folder> {
+    let mut mark = edition.folder.to_le_bytes().to_vec();
+    if edition.wide {
+        mark.extend([0xFF, 0xFE, 0xFF]);
+    }
     let mut out = Vec::new();
     let mut i = 0usize;
     while i + 8 <= contents.len() && out.len() < MAX_ITEMS {
-        if contents.get(i..i + 7) == Some(&[0x04, 0x00, 0x00, 0x00, 0xFF, 0xFE, 0xFF][..]) {
-            let mut r = Reader { d: contents, at: i + 4 };
+        if contents.get(i..).is_some_and(|rest| rest.starts_with(&mark)) {
+            let mut r = Reader::new(contents, i + 4, edition);
             let folder = (|| {
                 // The name is decoded only once the record behind it checks out.
                 let name_at = r.at;
                 r.skip_string()?;
                 let (parent, id) = r.identity()?;
-                r.expect(0)?;
-                r.expect(7)?;
-                let name = Reader { d: contents, at: name_at }.string()?;
+                r.flag()?;
+                r.settings()?;
+                let name = Reader::new(contents, name_at, edition).string()?;
                 let name = name.trim().to_string();
                 (!name.is_empty() && id != ROOT && !name.contains('/')).then_some(Folder { name, parent, id })
             })();
@@ -192,7 +229,7 @@ pub fn folder_paths(folders: &[Folder]) -> HashMap<ItemId, String> {
 /// A library symbol's parent folder: its entry continues, after the label, item id and type
 /// byte at `after` (the type byte's offset + 1), with a string, `u32 1` and the identity block.
 pub fn symbol_parent(contents: &[u8], after: usize) -> Option<ItemId> {
-    let mut r = Reader { d: contents, at: after };
+    let mut r = Reader::new(contents, after, Edition::FLASH8);
     r.skip_string()?;
     r.expect(1)?;
     r.identity().map(|(parent, _)| parent)
@@ -202,13 +239,18 @@ pub fn symbol_parent(contents: &[u8], after: usize) -> Option<ItemId> {
 /// declaration or a class reference) followed by version 6 and the name of a stream the file
 /// has (`has_stream`); and the names of items declared by class whose stream the file lacks.
 pub fn media_items(contents: &[u8], has_stream: impl Fn(&str) -> bool) -> (Vec<MediaItem>, Vec<String>) {
+    media_items_in(contents, Edition::FLASH8, has_stream)
+}
+
+/// [`media_items`] in the layout of `edition`.
+pub(crate) fn media_items_in(contents: &[u8], edition: Edition, has_stream: impl Fn(&str) -> bool) -> (Vec<MediaItem>, Vec<String>) {
     const BITS: &[u8] = b"CMediaBits";
     const SOUND: &[u8] = b"CMediaSound";
     let mut out = Vec::new();
     let mut missing = Vec::new();
     let mut i = 2usize;
     while i < contents.len() && out.len() + missing.len() < MAX_ITEMS {
-        if contents.get(i) != Some(&0x06) {
+        if contents.get(i) != Some(&edition.media) {
             i += 1;
             continue;
         }
@@ -225,7 +267,7 @@ pub fn media_items(contents: &[u8], has_stream: impl Fn(&str) -> bool) -> (Vec<M
             i += 1;
             continue;
         }
-        match media_at(contents, i + 1, declared) {
+        match media_at(contents, i + 1, edition, declared) {
             Some((item, end)) if has_stream(&item.stream) => {
                 out.push(item);
                 i = end.max(i + 1);
@@ -242,9 +284,58 @@ pub fn media_items(contents: &[u8], has_stream: impl Fn(&str) -> bool) -> (Vec<M
     (out, missing)
 }
 
+/// A media record's common settings, then its class's own: which it is, and a sound's format
+/// byte and sample count. A sound's own version byte grew from 5 (Flash 4) to 0A (Flash 8) with
+/// the same fields behind it; its count is checked against its data's length before it is used.
+fn media_tail(r: &mut Reader) -> Option<(MediaKind, Option<(u8, u32)>)> {
+    r.flag()?;
+    r.settings()?;
+    match r.edition.settings {
+        None => {}
+        Some(0) => {
+            r.take(3)?;
+            r.expect(1)?;
+        }
+        Some(settings) => {
+            r.u8()?;
+            for _ in 0..3 {
+                r.skip_string()?;
+            }
+            if settings > 3 {
+                r.u8()?;
+            }
+            r.expect(if settings > 3 { 2 } else { 1 })?;
+            for _ in 0..2 {
+                r.skip_string()?;
+            }
+            r.take(8)?;
+            r.expect(1)?;
+            r.expect(0)?;
+            r.expect(u32::MAX)?;
+            if settings > 3 {
+                r.u8()?;
+            }
+            if settings > 5 {
+                r.skip_string()?;
+                r.u8()?;
+            }
+            r.expect(1)?;
+        }
+    }
+    match r.u8()? {
+        0x03 => Some((MediaKind::Bitmap, None)),
+        0x05..=0x0A => {
+            let format = r.u8()?;
+            r.u8()?;
+            Some((MediaKind::Sound, Some((format, r.u32()?))))
+        }
+        _ => None,
+    }
+}
+
 /// One media record from just after its version byte.
-fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(MediaItem, usize)> {
-    let mut r = Reader { d: contents, at };
+fn media_at(contents: &[u8], at: usize, edition: Edition, declared: Option<MediaKind>) -> Option<(MediaItem, usize)> {
+    let mut r = Reader::new(contents, at, edition);
     let stream = r.stream_name()?;
     // The name is decoded only once the record behind it checks out.
     let name_at = r.at;
@@ -253,40 +344,11 @@ fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(
     r.skip_string()?; // the source file's path
     r.u32()?; // its import time
     let (parent, _) = r.identity()?;
-    let name = Reader { d: contents, at: name_at }.string()?;
+    let name = Reader::new(contents, name_at, edition).string()?;
     let mut item = MediaItem { kind: declared, stream, name: name.chars().take(256).collect(), id, parent, sound: None };
     let identity_end = r.at;
     // The common settings, then the class's own.
-    let tail = (|| {
-        r.expect(0)?;
-        r.expect(7)?;
-        r.u8()?;
-        for _ in 0..3 {
-            r.skip_string()?;
-        }
-        r.u8()?;
-        r.expect(2)?;
-        for _ in 0..2 {
-            r.skip_string()?;
-        }
-        r.take(8)?;
-        r.expect(1)?;
-        r.expect(0)?;
-        r.expect(u32::MAX)?;
-        r.u8()?;
-        r.skip_string()?;
-        r.u8()?;
-        r.expect(1)?;
-        match r.u8()? {
-            0x03 => Some((MediaKind::Bitmap, None)),
-            0x0A => {
-                let format = r.u8()?;
-                r.u8()?;
-                Some((MediaKind::Sound, Some((format, r.u32()?))))
-            }
-            _ => None,
-        }
-    })();
+    let tail = media_tail(&mut r);
     match tail {
         Some((kind, sound)) if declared.is_none_or(|d| d == kind) => {
             item.kind = Some(kind);

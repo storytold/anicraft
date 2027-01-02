@@ -1,6 +1,6 @@
 [package]
 name = "anicraft-fla"
-description = "AniCraft legacy Flash import (L2): the Flash 8–CS4 compound binary .fla record streams, in their MS-CFB container read by craft-cfb"
+description = "AniCraft legacy Flash import (L2): the Flash 4 to CS4 compound binary .fla record streams, in their MS-CFB container read by craft-cfb"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

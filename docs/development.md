@@ -78,6 +78,7 @@ corpus file follows the fixture rules of the Craft clean-room standard (§4, sum
 |---|---|---|---|
 | `crates/xfl/tests/corpus/` | XFL packages written by hand from public descriptions of the format, one per area, with golden renders in the engine's tests (ADR 0035) | ours, committed (MIT OR Apache-2.0) | the repository |
 | `ANICRAFT_FLA_CORPUS=<folder>` | EDAP Tools' public sample rigs and templates, as Flash 8–CS4 binary `.fla` and as Animate `.fla` (ADR 0120) | EDAP Tools, CC BY-NC-SA 3.0: never committed, fetched from their URLs | `crates/fla/tests/corpus.tsv` (URL and sha256 per file) |
+| `ANICRAFT_FLA_OLDER=<folder>` | Your own `.fla` files of any Flash version, to check that every timeline decodes (ADR 0147) | yours: never committed | nothing |
 | [storytold/anicraft-corpus](https://github.com/storytold/anicraft-corpus) `animate/` | Documents Animate saved, built from scratch by our generator script: motion tweens, classic eases, shape tweens (P-023 first), each with an `expect.json` of what the script built | ours (MIT OR Apache-2.0) | its `SHA256SUMS`; AniCraft's pin comes with the first tests |
 
 ```sh
