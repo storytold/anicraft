@@ -145,6 +145,20 @@ impl Decomposed {
         t.mul(&r).mul(&k).mul(&s)
     }
 
+    /// QR writes a horizontal mirror as rotation ±180° and `sy < 0`. This equivalent form
+    /// (both scales negated, rotation turned by a half turn) is what Properties shows and what
+    /// `element.set_transform` writes, so Flip Horizontal is Scale X −100 %, not a half-turn.
+    /// Tweens keep [`Affine::decompose`]: interpolating that QR form is unchanged.
+    pub fn signed_scale(mut self) -> Self {
+        if self.sy < 0.0 && self.rotation.abs() >= std::f32::consts::FRAC_PI_2 {
+            self.sx = -self.sx;
+            self.sy = -self.sy;
+            let pi = std::f32::consts::PI;
+            self.rotation += if self.rotation >= 0.0 { -pi } else { pi };
+        }
+        self
+    }
+
     /// Component-wise interpolation; rotation takes the shortest arc.
     pub fn lerp(&self, o: &Decomposed, t: f32) -> Decomposed {
         let mut dr = o.rotation - self.rotation;
@@ -217,6 +231,32 @@ mod tests {
             let back = m.decompose().compose();
             assert!(close(&m, &back), "{m:?} vs {back:?}");
         }
+    }
+
+    #[test]
+    fn signed_scale_shows_a_horizontal_flip_as_negative_sx() {
+        let m = Affine::scale(-1.0, 1.0);
+        let q = m.decompose();
+        assert!(q.sx > 0.0 && q.sy < 0.0 && q.rotation.abs() > 3.0, "QR still folds the flip: {q:?}");
+        let s = q.signed_scale();
+        assert!((s.sx + 1.0).abs() < 1e-4 && (s.sy - 1.0).abs() < 1e-4 && s.rotation.abs() < 1e-4, "{s:?}");
+        assert!(close(&s.compose(), &m));
+        let v = Affine::scale(1.0, -1.0).decompose().signed_scale();
+        assert!((v.sx - 1.0).abs() < 1e-4 && (v.sy + 1.0).abs() < 1e-4 && v.rotation.abs() < 1e-4, "{v:?}");
+        // A true half-turn (both scales positive) stays a half-turn, so a rotation tween spins.
+        let half = Affine::rotate(std::f32::consts::PI).decompose().signed_scale();
+        assert!(half.sx > 0.0 && half.sy > 0.0 && (half.rotation.abs() - std::f32::consts::PI).abs() < 1e-4, "{half:?}");
+    }
+
+    #[test]
+    fn a_horizontal_flip_still_tweens_through_the_qr_form() {
+        let a = Affine::IDENTITY.decompose();
+        let b = Affine::scale(-1.0, 1.0).decompose();
+        assert!(b.sx > 0.0 && b.sy < 0.0, "tweens keep the QR signs: {b:?}");
+        let mid = a.lerp(&b, 0.5);
+        assert!((mid.sy).abs() < 1e-4 && mid.sx > 0.5 && mid.rotation.abs() > 1.0, "{mid:?}");
+        let spin = Affine::IDENTITY.decompose().lerp(&Affine::rotate(std::f32::consts::PI).decompose(), 0.5);
+        assert!(spin.sx > 0.5 && spin.sy > 0.5 && spin.rotation.abs() > 1.0, "a half-turn tween must not squash: {spin:?}");
     }
 
     #[test]

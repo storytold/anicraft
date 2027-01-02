@@ -113,7 +113,7 @@ pub fn of(doc: &Document, all: &[Arc<Element>]) -> Mixed {
         ElementKind::Symbol { symbol, .. } => doc.symbol(*symbol).map(|s| s.kind),
         _ => None,
     };
-    let decomposed: Vec<_> = all.iter().map(|e| e.transform.decompose()).collect();
+    let decomposed: Vec<_> = all.iter().map(|e| e.transform.decompose().signed_scale()).collect();
     let instances = || all.iter().filter(|e| matches!(e.kind, ElementKind::Symbol { .. }));
     // Blending and filters: movie clips and buttons (Animate offers them on those only).
     let clips = || all.iter().filter(|e| kind_of(e).is_some_and(|k| k != SymbolKind::Graphic));
