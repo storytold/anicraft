@@ -74,6 +74,33 @@ fn rows_fitting(h: &[f32], first: usize, avail: f32) -> usize {
     n
 }
 
+/// The strip at each end of the frames where a drag scrolls them, in points.
+const DRAG_SCROLL_EDGE: f32 = 24.0;
+
+/// How fast a drag from `from` to `x` scrolls the frames of `grid`, in points per second: faster
+/// the further it is into the strip at either end or past it (negative: towards frame 1), 0
+/// between them. From a press inside a strip, only the way dragged towards that end counts, past
+/// a few points, so a drag down the rows there stays in its column.
+fn drag_scroll_speed(from: f32, x: f32, grid: Rect) -> f32 {
+    const PER_POINT: f32 = 20.0;
+    let edge = DRAG_SCROLL_EDGE.min(grid.width() / 4.0);
+    const SLACK: f32 = 8.0;
+    let right = (x - (grid.right() - edge)).min(x - from - SLACK).max(0.0);
+    let left = ((grid.left() + edge) - x).min(from - x - SLACK).max(0.0);
+    (right - left).clamp(-2.0 * edge, 2.0 * edge) * PER_POINT
+}
+
+/// Scrolls the frames while a drag from `from` holds the pointer at `x` near either end of them (#1067,
+/// #1011), up to `last` (the scroll that shows the last frame the drag can reach).
+fn scroll_for_drag(app: &mut App, ctx: &egui::Context, from: f32, x: f32, grid: Rect, last: f32) {
+    let by = drag_scroll_speed(from, x, grid) * ctx.input(|i| i.stable_dt).min(0.1) / app.tl_cell_w;
+    let to = (app.tl_scroll + by).clamp(0.0, last.max(app.tl_scroll));
+    if to != app.tl_scroll {
+        app.tl_scroll = to;
+        ctx.request_repaint();
+    }
+}
+
 /// The scroll limit: the first row from which every row to the end fits.
 fn max_first_row(h: &[f32], avail: f32) -> usize {
     first_showing(h, h.len().saturating_sub(1), avail)
@@ -1824,6 +1851,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     }
 
+    // A drag at the edge of the frames scrolls them, so it can go on past the frames in view. The
+    // playhead stops at the last frame, so its drag scrolls no further than that.
+    let last = if app.tl_drag != TlDrag::None {
+        Some(max_scroll)
+    } else if ruler_resp.dragged() && app.onion_ui.drag.is_none() {
+        Some(frames_total as f32 - (grid.width() - pad) / cell_w)
+    } else {
+        None
+    };
+    if let Some(last) = last
+        && let (Some(from), Some(p)) = ui.input(|i| (i.pointer.press_origin(), i.pointer.interact_pos()))
+        && grid.contains(from)
+    {
+        scroll_for_drag(app, ui.ctx(), from.x, p.x, grid, last);
+    }
+
     // The line between the layers and the frames drags (#384): narrower gives the frames more
     // room, as in Animate; a double-click puts it back. Kept in the preferences.
     {
@@ -3107,6 +3150,101 @@ mod tests {
         frame(&ctx, &mut app, vec![button(at(6), false, Modifiers::NONE)], Modifiers::NONE);
         settle(&ctx, &mut app);
         assert_eq!((app.s.frame, app.frame_sel.map(|s| s.frames())), (6, Some((3, 6))), "and stays when let go");
+    }
+
+    /// The app with 400 frames on its layer, more than the timeline shows at once.
+    fn long_timeline() -> (egui::Context, App) {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Timeline);
+        let layer = app.s.layer;
+        app.run("timeline.insert_frame", json!({"layer": layer.0, "frame": 0, "count": 399}));
+        app.s.set_frame(0);
+        settle(&ctx, &mut app);
+        (ctx, app)
+    }
+    /// The cells of the active layer, the first frame's left edge at scroll 0, a frame's width
+    /// and the scroll, as last drawn.
+    fn cells_of(ctx: &egui::Context) -> (Rect, f32, f32, f32) {
+        ctx.data(|d| d.get_temp(egui::Id::unique("tl_geometry"))).expect("the timeline drew")
+    }
+    /// Presses at `from`, drags to `to` and holds the pointer there for `frames` frames.
+    fn drag_and_hold(ctx: &egui::Context, app: &mut App, from: Pos2, to: Pos2, frames: usize) {
+        frame(ctx, app, vec![Event::PointerMoved(from)], Modifiers::NONE);
+        frame(ctx, app, vec![button(from, true, Modifiers::NONE)], Modifiers::NONE);
+        for i in 1..=4 {
+            frame(ctx, app, vec![Event::PointerMoved(from + (to - from) * (i as f32 / 4.0))], Modifiers::NONE);
+        }
+        for _ in 0..frames {
+            frame(ctx, app, Vec::new(), Modifiers::NONE);
+        }
+    }
+
+    /// #1067: a frame selection dragged to the right edge scrolls the frames and takes them in
+    /// while the pointer rests there, and the same at the left edge.
+    #[test]
+    fn a_frame_selection_held_at_the_edge_scrolls_and_grows() {
+        let (ctx, mut app) = long_timeline();
+        let (cells, x0, cell_w, _) = cells_of(&ctx);
+        let y = cells.center().y;
+        let in_view = ((cells.right() - x0) / cell_w) as u32;
+        let to = pos2(cells.right() - 4.0, y);
+        drag_and_hold(&ctx, &mut app, pos2(x0 + cell_w * 0.5, y), to, 60);
+        let (scroll, (from, end)) = (app.tl_scroll, app.frame_sel.expect("a selection").frames());
+        assert!(scroll > 0.0, "the frames scroll");
+        assert!(from == 0 && end > in_view, "selected past the frames that were in view ({in_view}): {from}..={end}");
+        assert_eq!(app.s.frame, end, "the playhead goes along");
+        frame(&ctx, &mut app, vec![button(to, false, Modifiers::NONE)], Modifiers::NONE);
+        settle(&ctx, &mut app);
+        assert_eq!(app.frame_sel.map(|s| s.frames()), Some((0, end)), "the selection stays when let go");
+        assert_eq!(app.tl_scroll, scroll, "and the frames stop");
+
+        // Back: from a frame in view to the left edge, down to frame 1.
+        let from = pos2(cells.center().x, y);
+        drag_and_hold(&ctx, &mut app, from, pos2(cells.left() + 4.0, y), 240);
+        assert_eq!((app.tl_scroll, app.frame_sel.map(|s| s.frames().0)), (0.0, Some(0)));
+    }
+
+    /// #1011: the playhead dragged to the edge scrolls the frames, no further than the last one.
+    #[test]
+    fn the_playhead_held_at_the_edge_scrolls_to_the_last_frame() {
+        let (ctx, mut app) = long_timeline();
+        let (cells, x0, cell_w, _) = cells_of(&ctx);
+        let y = cells.top() - RULER_H / 2.0;
+        let to = pos2(cells.right() - 4.0, y);
+        drag_and_hold(&ctx, &mut app, pos2(x0 + cell_w * 0.5, y), to, 30);
+        let shown = |app: &App| x0 + (app.s.frame as f32 - app.tl_scroll) * cell_w;
+        assert!(app.tl_scroll > 0.0, "the frames scroll");
+        assert!(shown(&app) < cells.right(), "the playhead stays in view");
+        for _ in 0..1200 {
+            frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+        }
+        assert_eq!(app.s.frame, 399, "the last frame");
+        assert!(shown(&app) + cell_w <= cells.right() + 1.0 && shown(&app) > cells.center().x, "the frames stop with it at the edge");
+    }
+
+    /// A drag away from the edges, or one that hardly leaves its press inside a strip, leaves the
+    /// scroll alone; a dragged keyframe scrolls at the edge too.
+    #[test]
+    fn only_a_drag_at_the_edge_scrolls_the_frames() {
+        let (ctx, mut app) = long_timeline();
+        let (cells, x0, cell_w, _) = cells_of(&ctx);
+        let (y, end) = (cells.center().y, pos2(cells.right() - 4.0, cells.center().y));
+        drag_and_hold(&ctx, &mut app, pos2(x0 + cell_w * 0.5, y), pos2(cells.center().x, y), 60);
+        assert_eq!(app.tl_scroll, 0.0, "in the middle");
+        frame(&ctx, &mut app, vec![button(pos2(cells.center().x, y), false, Modifiers::NONE)], Modifiers::NONE);
+        settle(&ctx, &mut app);
+        for (from, to) in [(end.x, end.x - 8.0), (end.x - 8.0, end.x - 16.0), (end.x - 8.0, end.x - 2.0)] {
+            drag_and_hold(&ctx, &mut app, pos2(from, y), pos2(to, y), 60);
+            assert_eq!(app.tl_scroll, 0.0, "pressed at the edge and dragged from {from} to {to}");
+            frame(&ctx, &mut app, vec![button(pos2(to, y), false, Modifiers::NONE)], Modifiers::NONE);
+            settle(&ctx, &mut app);
+        }
+        // The keyframe on frame 1, selected first so that the drag moves it.
+        click(&ctx, &mut app, pos2(x0 + cell_w * 0.5, y), Modifiers::NONE);
+        drag_and_hold(&ctx, &mut app, pos2(x0 + cell_w * 0.5, y), end, 60);
+        assert!(matches!(app.tl_drag, TlDrag::Move { by, .. } if by as f32 > (cells.right() - x0) / cell_w), "{:?}", app.tl_drag);
+        assert!(app.tl_scroll > 0.0, "a moved keyframe scrolls the frames");
     }
 
     /// #567: a click on an empty cell, past the last frame a layer has, selects that cell and

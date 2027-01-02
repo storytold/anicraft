@@ -153,6 +153,9 @@
   unapplied, and a recovery copy that falls due while the window is covered, minimized or in
   the background is still written, so a crash then no longer loses work autosave should have
   protected. Only painting waits for the window to be shown again.
+* **A drag at the edge of the timeline scrolls it** (#1067, #1011). Selecting frames, moving
+  keyframes or dragging the playhead near the left or right end of the frames scrolls them, faster
+  the further out the pointer is, so one drag can reach frames that were out of view.
 
 
 * **Selecting a frame selects its artwork for Edit Multiple Frames** (#1025, #1077). Clicking a
