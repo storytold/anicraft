@@ -733,6 +733,21 @@ mod tests {
         d
     }
 
+    /// [`scan`] once the only session in `dir` has ended. A child forked while its lock file was
+    /// open keeps the flock until it execs, so in a full parallel run the session can still look
+    /// alive for a moment and scan skips it. Give any straggler a bounded wait.
+    fn scan_after_end(dir: &Path) -> Vec<Entry> {
+        let mut found = scan(dir, None);
+        for _ in 0..3000 {
+            if !found.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            found = scan(dir, None);
+        }
+        found
+    }
+
     #[test]
     fn painter_checkpoint_flushes_the_latest_edits_through_the_recovery_writer() {
         let dir = tmp("painter-checkpoint");
@@ -819,7 +834,7 @@ mod tests {
         assert!(scan(&dir, None).is_empty(), "the original session still owns the copy");
         drop(saver);
 
-        let entries = scan(&dir, None);
+        let entries = scan_after_end(&dir);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].session, id);
         assert_eq!(load(&dir, &id).unwrap().0, session.doc);
@@ -1003,7 +1018,7 @@ mod tests {
         assert!(load(&dir, &id).is_err() && discard(&dir, &id).is_err());
         // The process "crashes": the OS drops the lock but the files stay.
         drop(lock);
-        let found = scan(&dir, None);
+        let found = scan_after_end(&dir);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].session, id);
         assert_eq!(found[0].meta.name, "Untitled");
@@ -1218,17 +1233,7 @@ mod tests {
         doc.stage.width = 640;
         let out = a.finish(Some((doc.clone(), Some(PathBuf::from("/w/a.anicraft")), None)));
         assert!(out.iter().any(|o| matches!(o, Outcome::Written { .. })), "{out:?}");
-        // A child forked while the lock file was open keeps the flock until it execs, so in a
-        // full parallel run this session can still look alive right after finish and scan
-        // skips it. Give any straggler a bounded moment before calling the copy missing.
-        let mut found = scan(&dir, None);
-        for _ in 0..3000 {
-            if found.len() == 1 {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            found = scan(&dir, None);
-        }
+        let found = scan_after_end(&dir);
         assert_eq!(found.len(), 1, "scan never saw the finished session's copy");
         assert_eq!(found[0].meta.name, "a.anicraft");
         assert_eq!(load(&dir, &found[0].session).unwrap().0.stage.width, 640);
