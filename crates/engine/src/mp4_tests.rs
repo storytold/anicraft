@@ -1,4 +1,4 @@
-//! Export Video's MP4 routes (ADR 0149), read back from the files they write.
+//! Export Video's MP4 routes (ADR 0149) and video colour, read back from the files they write.
 
 use super::*;
 use serde_json::json;
@@ -337,10 +337,10 @@ fn publish_keeps_a_saved_webm_name() {
     assert!(v.to_string().contains("old.webm"), "{v}");
 }
 
-/// Where there is an ffmpeg: the built-in encoder's file and ffmpeg's own both decode cleanly,
-/// with the colours of the rendered frame up to the padded edge.
+/// Where there is an ffmpeg: the built-in MP4 encoder and ffmpeg's MP4 and WebM routes all
+/// decode with the colours of the rendered frame. The WebM also declares its BT.709 metadata.
 #[test]
-fn mp4_colours_survive_both_routes() {
+fn video_colours_survive_all_routes() {
     let program = std::env::var("ANICRAFT_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
     if !std::process::Command::new(&program).arg("-version").output().is_ok_and(|o| o.status.success()) {
         eprintln!("no ffmpeg here: colours not compared");
@@ -354,7 +354,7 @@ fn mp4_colours_survive_both_routes() {
         run(&mut s, "draw.rect", json!({"x": x, "y": y, "w": 32, "h": 24, "fill": fill, "stroke": null}));
     }
     let frame = anicraft_render::render_frame(&s.doc, 0, 1.0).unwrap().to_rgba8();
-    for (name, route) in [("own.mp4", None), ("x264.mp4", Some(program.clone()))] {
+    for (name, route) in [("own.mp4", None), ("x264.mp4", Some(program.clone())), ("vp9.webm", Some(program.clone()))] {
         let mut p = json!({"path": dir.path(name)});
         if let Some(route) = &route {
             p["ffmpeg"] = json!(route);
@@ -383,6 +383,27 @@ fn mp4_colours_survive_both_routes() {
                 assert!(got.iter().zip(edge).all(|(a, b)| a.abs_diff(*b) <= 8), "padding at {x},{y}: {got:?} is not {edge:?}");
             }
         }
+    }
+    // The forced BT.709 decode above checks the conversion itself. ffprobe also checks that
+    // a player can discover the matrix, range, primaries and transfer without guessing.
+    let beside = std::path::Path::new(&program).with_file_name(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
+    let probe = if beside.is_file() { beside } else { std::path::PathBuf::from("ffprobe") };
+    if std::process::Command::new(&probe).arg("-version").output().is_ok_and(|o| o.status.success()) {
+        let entries = "stream=color_range,color_space,color_transfer,color_primaries";
+        let out = std::process::Command::new(&probe)
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries", entries, "-of", "json"])
+            .arg(dir.path("vp9.webm"))
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let info: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let stream = &info["streams"][0];
+        assert_eq!(stream["color_range"], "tv");
+        for field in ["color_space", "color_transfer", "color_primaries"] {
+            assert_eq!(stream[field], "bt709", "{stream}");
+        }
+    } else {
+        eprintln!("no ffprobe here: WebM colour metadata not checked");
     }
 }
 

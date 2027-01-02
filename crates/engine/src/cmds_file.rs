@@ -1093,17 +1093,15 @@ pub(crate) fn export_video_with(s: &mut Session, p: &Value, program: &std::ffi::
             let rate = format!("{fps}");
             // The soundtrack (when the movie has sounds) goes to ffmpeg as a WAV beside the frames.
             let track = if want_audio { Some(crate::cmds_sound::temp_track(s, from, to)?) } else { None };
-            // MP4 colour is converted to BT.709, limited range (ADR 0149), in the pixel format
-            // asked for. Sound is Opus in WebM (royalty-free), AAC in MP4.
-            let (filter, audio_codec): (String, &[&str]) = match container {
-                VideoContainer::WebM => ("pad=ceil(iw/2)*2:ceil(ih/2)*2".into(), &["-c:a", "libopus", "-b:a", "160k"]),
-                VideoContainer::Mp4 => (
-                    format!(
-                        "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=out_color_matrix=bt709:out_range=tv,format={},setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
-                        encoding.pixel_format.unwrap_or_default().key()
-                    ),
-                    &["-c:a", "aac", "-b:a", "192k"],
-                ),
+            // Convert both containers to BT.709, limited range (ADR 0149, #1075), in the
+            // requested pixel format. Sound is Opus in WebM (royalty-free), AAC in MP4.
+            let filter = format!(
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=out_color_matrix=bt709:out_range=tv,format={},setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace=bt709",
+                encoding.pixel_format.unwrap_or_default().key()
+            );
+            let audio_codec: &[&str] = match container {
+                VideoContainer::WebM => &["-c:a", "libopus", "-b:a", "160k"],
+                VideoContainer::Mp4 => &["-c:a", "aac", "-b:a", "192k"],
             };
             let codec = crate::video::encoder_args(container, &encoding);
             let mut args: Vec<&std::ffi::OsStr> = Vec::new();

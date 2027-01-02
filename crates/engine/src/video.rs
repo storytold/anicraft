@@ -111,11 +111,11 @@ pub(crate) fn encoder_args(container: VideoContainer, e: &VideoEncoding) -> Vec<
             if let Some(profile) = e.h264_profile {
                 a.extend(["-profile:v".to_string(), profile.key().to_string()]);
             }
-            // BT.709, limited range, tagged (ADR 0149); the filter converts.
-            a.extend(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"].map(String::from));
             a.extend(["-movflags", "+faststart+write_colr"].map(String::from));
         }
     }
+    // Both containers are BT.709, limited range (ADR 0149, #1075); the filter converts.
+    a.extend(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"].map(String::from));
     if let Some(k) = e.keyframe_interval {
         a.extend(["-g".to_string(), k.to_string()]);
     }
