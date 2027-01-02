@@ -4,6 +4,7 @@ use crate::interface::EditorUi as _;
 use crate::app::{App, Tool, ZoomDraft};
 use crate::icons::{self, Icon};
 use crate::theme::{Section, T, TARGET, TOOL_BUTTON, TOOL_ICON, Type, color, section, text, to_color32, with_type};
+use crate::tool_colour::{fill_only, stroke_only};
 use anicraft_engine::doc::{ColorEffect, ColorStyle, ElementKind, LibraryItem, LineType, MAX_PATH_OFFSET, Paint, Rgba, SymbolKind, TextKind, evaluate_layer_elements};
 use crate::a11y::{self, Named};
 use egui::{Color32, Id, Rect, Sense, Stroke, StrokeKind, Role, pos2, vec2};
@@ -769,6 +770,12 @@ fn with_alpha(c: [u8; 3], a: f32) -> Rgba {
     Rgba::new(f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, a)
 }
 
+/// The hex of a colour in the Colour panel, or that new drawing goes without it.
+fn colour_value(ui: &mut egui::Ui, used: bool, c: [u8; 4], none: &str) {
+    let value = if used { crate::colour::to_hex(c, true) } else { none.to_string() };
+    ui.caption(text(Type::Data, value).color(T.text_dim));
+}
+
 /// The Colour panel (ADR 0075): the stroke and fill colours new drawing uses, and, with
 /// something selected, the selection's (one undo step per change), with Swap and Black and
 /// White as in Animate.
@@ -787,7 +794,7 @@ pub(crate) fn colour_panel(app: &mut App, ui: &mut egui::Ui) {
             target = crate::swatches_panel::ColourTarget::Stroke;
         }
         stroke_changed = r.changed();
-        ui.caption(text(Type::Data, crate::colour::to_hex(stroke, true)).color(T.text_dim));
+        colour_value(ui, st.use_stroke, stroke, tr!("No colour"));
     });
     row(ui, tr!("Fill"), |ui| {
         let r = crate::colour::button_alpha(ui, &mut fill).named(tr!("Fill colour"));
@@ -796,8 +803,11 @@ pub(crate) fn colour_panel(app: &mut App, ui: &mut egui::Ui) {
             target = crate::swatches_panel::ColourTarget::Fill;
         }
         fill_changed = r.changed();
-        ui.caption(text(Type::Data, crate::colour::to_hex(fill, true)).color(T.text_dim));
+        colour_value(ui, st.use_fill, fill, tr!("No fill"));
     });
+    // A colour picked here is a colour to draw with; Swap leaves on and off as they are.
+    let (stroke_picked, fill_picked) = (stroke_changed, fill_changed);
+    let mut black_and_white = false;
     let mut undo = tr_noop!("Colour");
     ui.horizontal_wrapped(|ui| {
         if ui.action(tr!("Swap")).on_hover_text(tr!("Swap the stroke and fill colours")).clicked() {
@@ -807,6 +817,7 @@ pub(crate) fn colour_panel(app: &mut App, ui: &mut egui::Ui) {
         if ui.action(tr!("Black and White")).on_hover_text(tr!("A black stroke and a white fill")).clicked() {
             (stroke, fill) = ([0, 0, 0, 255], [255, 255, 255, 255]);
             (stroke_changed, fill_changed, undo) = (true, true, tr_noop!("Black and White"));
+            black_and_white = true;
         }
     });
     app.colour_target = target;
@@ -827,6 +838,8 @@ pub(crate) fn colour_panel(app: &mut App, ui: &mut egui::Ui) {
     if fill_changed {
         st.set_fill_color(to_rgba(fill));
     }
+    st.use_stroke |= stroke_picked || black_and_white;
+    st.use_fill |= fill_picked || black_and_white;
     app.s.style = st;
     if !app.s.selection.is_empty() {
         if stroke_changed {
@@ -3999,29 +4012,21 @@ fn sound_rows(app: &mut App, ui: &mut egui::Ui, current: Option<anicraft_engine:
     }
 }
 
-/// Tools that only ever draw or paint a line, in the stroke colour: Properties shows no fill
-/// for them, nor a stroke on/off (#252).
-pub(crate) fn stroke_only(tool: Tool) -> bool {
-    matches!(tool, Tool::InkBottle | Tool::PaintBrush | Tool::Pencil | Tool::Line)
-}
-
 /// The fill swatch of a tool's options, and the one edit path every Fill row shares (ADR 0074):
 /// a solid colour or None is written into `st` here; a type, stops or bitmap comes back for
-/// `colour_panel::apply_set`, which the caller runs once `st` is in the app's style. `fills`: the
-/// tool always fills (the Paint Bucket and the Brush), so the swatch shows its paint whatever
-/// `use_fill` says and None is not theirs to choose.
-pub(crate) fn fill_swatch(ui: &mut egui::Ui, st: &mut anicraft_engine::ToolStyle, bitmaps: &[(u64, String)], fills: bool) -> Option<crate::colour_panel::FillEdit> {
+/// `colour_panel::apply_set`, which the caller runs once `st` is in the app's style.
+pub(crate) fn fill_swatch(ui: &mut egui::Ui, st: &mut anicraft_engine::ToolStyle, bitmaps: &[(u64, String)]) -> Option<crate::colour_panel::FillEdit> {
     // What new shapes, the Paint Bucket and the Brush pour, in the one colour picker with the
     // fill's type.
     let paint = st.fill_paint();
-    let shown = (st.use_fill || fills).then_some(&paint);
+    let shown = st.use_fill.then_some(&paint);
     let (r, edit) = crate::colour_panel::swatch(ui, shown, bitmaps);
     let r = r.named(tr!("Fill colour")).on_hover_text(tr!("Fill: click for its colour and how clear it is, or a gradient or bitmap fill"));
     // The colour well has no text of its own: its value says what it holds, No fill included.
     let value = fill_value(shown);
     ui.ctx().accesskit_node_builder(r.id, |node| node.set_value(value.as_str()));
     a11y::focus_ring(ui, &r);
-    let set = settle_fill_edit(st, edit, fills);
+    let set = settle_fill_edit(st, edit);
     if let Some(what) = fill_kind_label(st.fill_paint.as_ref()) {
         ui.caption(text(Type::Caption, what))
             .on_hover_text(tr!("Set in the colour picker or picked with the Eyedropper. Choose Solid in the picker to fill with a colour again."));
@@ -4047,7 +4052,6 @@ fn fill_value(paint: Option<&Paint>) -> String {
 fn settle_fill_edit(
     st: &mut anicraft_engine::ToolStyle,
     edit: Option<crate::colour_panel::FillEdit>,
-    fills: bool,
 ) -> Option<crate::colour_panel::FillEdit> {
     match edit {
         Some(crate::colour_panel::FillEdit::Solid(p)) => {
@@ -4060,7 +4064,7 @@ fn settle_fill_edit(
                 let held = st.fill;
                 st.set_fill_color(held);
             }
-            st.use_fill = !n || fills;
+            st.use_fill = !n;
             None
         }
         other => other,
@@ -4086,19 +4090,17 @@ fn tool_props(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     let mut st = app.s.style.clone();
-    // Each tool shows only what it uses: the bucket and the brush always fill; the ink bottle,
-    // the Pencil and the Line tool always stroke and never fill (#252).
+    // Each tool shows only what it uses: the bucket and the brush fill and never stroke; the ink
+    // bottle, the Pencil and the Line tool stroke and never fill (#252).
     // The Paint Brush (ADR 0068) draws in the stroke colour at its own size and profile.
-    let (fills, ink) = (matches!(app.tool, Tool::PaintBucket | Tool::Brush), stroke_only(app.tool));
+    let (fills, ink) = (fill_only(app.tool), stroke_only(app.tool));
     let brush_line = app.tool == Tool::PaintBrush;
     if !ink {
         let bitmaps = crate::colour_panel::bitmaps(app);
         let mut set = None;
         row(ui, tr!("Fill"), |ui| {
-            set = fill_swatch(ui, &mut st, &bitmaps, fills);
-            if !fills {
-                crate::theme::checkbox(ui, &mut st.use_fill, "").named(tr!("Fill")).on_hover_text(tr!("Fill on/off"));
-            }
+            set = fill_swatch(ui, &mut st, &bitmaps);
+            crate::theme::checkbox(ui, &mut st.use_fill, "").named(tr!("Fill")).on_hover_text(tr!("Fill on/off"));
         });
         // A type, stops or bitmap: the swatch through the command (the rest of the options go
         // on from what it set).
@@ -4112,11 +4114,9 @@ fn tool_props(app: &mut App, ui: &mut egui::Ui) {
         row(ui, tr!("Stroke"), |ui| {
             let mut c = rgba(st.stroke);
             if crate::colour::button_alpha(ui, &mut c).named(tr!("Stroke colour")).on_hover_text(tr!("Stroke colour: click to pick the colour and how clear it is")).changed() {
-                st.stroke = Rgba::new(f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, f32::from(c[3]) / 255.0);
+                st.set_stroke_color(Rgba::new(f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, f32::from(c[3]) / 255.0));
             }
-            if !ink {
-                crate::theme::checkbox(ui, &mut st.use_stroke, "").named(tr!("Stroke")).on_hover_text(tr!("Stroke on/off"));
-            }
+            crate::theme::checkbox(ui, &mut st.use_stroke, "").named(tr!("Stroke")).on_hover_text(tr!("Stroke on/off"));
             if !brush_line {
                 ui.add(crate::interface::Number::new(&mut st.stroke_width).suffix(" px").speed(0.1).range(0.0..=100.0).max_decimals(1)).set_name(tr!("Stroke width"));
             }
@@ -5655,10 +5655,10 @@ mod tests {
         let mut st = s.style.clone();
         assert!(matches!(st.fill_paint(), Paint::Linear { .. }));
 
-        assert!(settle_fill_edit(&mut st, Some(crate::colour_panel::FillEdit::None(true)), false).is_none());
+        assert!(settle_fill_edit(&mut st, Some(crate::colour_panel::FillEdit::None(true))).is_none());
         assert!(!st.use_fill && matches!(st.fill_paint, Some(Paint::Linear { .. })), "None keeps the gradient for the checkbox");
 
-        assert!(settle_fill_edit(&mut st, Some(crate::colour_panel::FillEdit::None(false)), false).is_none());
+        assert!(settle_fill_edit(&mut st, Some(crate::colour_panel::FillEdit::None(false))).is_none());
         assert!(st.use_fill, "a solid turns the fill on");
         assert!(matches!(st.fill_paint(), Paint::Solid(_)) && st.fill_paint.is_none(), "a solid replaces the kept gradient");
     }

@@ -119,7 +119,7 @@ pub fn props(app: &mut App, ui: &mut egui::Ui) {
     let mut st = app.s.style.clone();
     let bitmaps = crate::colour_panel::bitmaps(app);
     let mut set = None;
-    crate::panels::row(ui, tr!("Fill"), |ui| set = crate::panels::fill_swatch(ui, &mut st, &bitmaps, false));
+    crate::panels::row(ui, tr!("Fill"), |ui| set = crate::panels::fill_swatch(ui, &mut st, &bitmaps));
     app.s.style = st;
     // A type, stops or bitmap: the same command the Tools panel's Fill runs.
     if let Some(edit) = set {

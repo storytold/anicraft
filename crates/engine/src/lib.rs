@@ -420,6 +420,25 @@ impl ToolStyle {
         self.fill = c;
         self.fill_paint = None;
     }
+    /// Sets the stroke swatch to a colour, which turns the stroke on.
+    pub fn set_stroke_color(&mut self, c: anicraft_doc::Rgba) {
+        self.stroke = c;
+        self.use_stroke = true;
+    }
+    /// The fill swatch's colour, or an error while the swatch is None (#1128).
+    pub(crate) fn fill_in_use(&self) -> Result<anicraft_doc::Rgba> {
+        if self.use_fill {
+            return Ok(self.fill);
+        }
+        Err(EngineError::State("the fill swatch is None, so there is no fill colour to paint with; give a colour, or turn the fill on in the fill swatch".into()))
+    }
+    /// The stroke swatch's colour, or an error while the swatch is None (#1128).
+    pub(crate) fn stroke_in_use(&self) -> Result<anicraft_doc::Rgba> {
+        if self.use_stroke {
+            return Ok(self.stroke);
+        }
+        Err(EngineError::State("the stroke swatch is None, so there is no stroke colour to draw with; give a colour, or turn the stroke on in the stroke swatch".into()))
+    }
     /// The width profile new strokes get.
     pub fn profile(&self) -> Option<anicraft_doc::WidthProfile> {
         self.custom_profile.clone().or_else(|| self.stroke_profile.profile())

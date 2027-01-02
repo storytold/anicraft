@@ -700,6 +700,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         } else {
             let tool = app.tool;
             match tool {
+                _ if crate::tool_colour::refuses(app) => Drag::None,
                 // Edit Multiple Frames (ADR 0047): artwork on every keyframe between the markers;
                 // Free Transform's handles transform it all about one pivot (ADR 0051).
                 // An open envelope's handles (ADR 0080).
@@ -1059,7 +1060,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         && !paused
         && let Some(p) = resp.interact_pointer_pos() {
             let sp = to_stage(p);
-            match app.tool {
+            let tool = app.tool;
+            match tool {
                 // Previewing: pick what the movie shows there (ADR 0082).
                 Tool::Select if through => {
                     app.bone_sel = None;
@@ -1071,6 +1073,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         app.status_ok(tr!("The text follows the shape's outline. {undo} to undo.", undo = app.undo_key()));
                     }
                 }
+                _ if !panning && crate::tool_colour::refuses(app) => {}
                 Tool::Subselect if !panning => {
                     if !crate::motion_path::click(app, p, xf, shift) {
                         crate::pathtools::subselect_click(app, p, shift, xf);

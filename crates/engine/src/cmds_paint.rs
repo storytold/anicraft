@@ -42,7 +42,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Paint Bucket",
             "",
             None,
-            "{x, y, color?, gap? (stage units: how wide an opening still counts as closed), object?: bool} fills the closed area under the point, or recolours the fill there; unless `object` (default: the Object Drawing setting), the fill is raw and merges with the drawing (an area closed by raw lines and fills is filled exactly up to them)",
+            "{x, y, color? (default: the fill swatch's paint; an error while the swatch is None), gap? (stage units: how wide an opening still counts as closed), object?: bool} fills the closed area under the point, or recolours the fill there; unless `object` (default: the Object Drawing setting), the fill is raw and merges with the drawing (an area closed by raw lines and fills is filled exactly up to them)",
             true,
             bucket as crate::RunFn,
         ),
@@ -55,7 +55,7 @@ pub fn specs() -> Vec<CommandSpec> {
             true,
             lasso_fill as crate::RunFn,
         ),
-        c("paint.ink", "Ink Bottle", "", None, "{x, y, color?, width?, profile?, cap?, join?, miter?, style?, dash?, dash_offset?, dot_spacing?} (the tool's line style unless given; see stroke.set_style)", true, ink),
+        c("paint.ink", "Ink Bottle", "", None, "{x, y, color? (default: the stroke swatch's colour; an error while the swatch is None), width?, profile?, cap?, join?, miter?, style?, dash?, dash_offset?, dot_spacing?} (the tool's line style unless given; see stroke.set_style)", true, ink),
         c("paint.pick", "Eyedropper", "", None, "{x, y, other?: bool (into the other swatch only: a fill's colour into the stroke, a line's into the fill), slop?} picks the style under the point on any visible layer into the tool settings: a fill's paint (solid, gradient or bitmap, kept where it is on the stage) into the fill swatch, a line's colour, width and profile into the stroke settings", false, pick_style),
         c("paint.apply_style", "Apply Style", "", None, "{fill?: bool, stroke?: bool} (default both) gives the selected shapes the fill swatch's paint (shapes with a fill) and the stroke settings (shapes with a line, and drawing objects without one)", true, |s, p| s.each_layer(false, |s| apply_style(s, p))),
         c(
@@ -117,6 +117,9 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     // The fill swatch: a gradient or bitmap stays where it is on the stage with Lock Fill, else
     // it is fitted to the shape it fills (ADR 0074).
     let given = opt_color(p, "color")?.map(Paint::Solid);
+    if given.is_none() {
+        s.style.fill_in_use()?;
+    }
     let gap = opt_f32(p, "gap")?.unwrap_or(0.0);
     if !(0.0..=1000.0).contains(&gap) {
         return Err(EngineError::Param("param 'gap' must be between 0 and 1000".into()));
@@ -187,8 +190,8 @@ fn lasso_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let mode_key = opt_str(p, "mode")?.unwrap_or("normal");
     let mode = PaintMode::from_key(mode_key).ok_or_else(|| EngineError::Param(format!("unknown paint mode '{mode_key}' (normal, fills, behind, selection or inside)")))?;
     let color = opt_color(p, "color")?.map(Paint::Solid);
-    if color.is_none() && !s.style.use_fill {
-        return Err(EngineError::State("the fill swatch is None, so there is no fill colour to paint with; give a colour, or turn the fill on in the fill swatch".into()));
+    if color.is_none() {
+        s.style.fill_in_use()?;
     }
     let object = crate::cmds_draw::object_param(s, p)?;
     let mut path = Path::new();
@@ -484,7 +487,10 @@ fn distance(src: &[bool], w: usize, h: usize) -> Vec<f32> {
 
 fn ink(s: &mut Session, p: &Value) -> Result<Value> {
     let at = Vec2::new(f32_req(p, "x")?, f32_req(p, "y")?);
-    let color = opt_color(p, "color")?.unwrap_or(s.style.stroke);
+    let color = match opt_color(p, "color")? {
+        Some(c) => c,
+        None => s.style.stroke_in_use()?,
+    };
     let width = opt_f32(p, "width")?.unwrap_or(s.style.stroke_width.max(1.0));
     if !(0.1..=1000.0).contains(&width) {
         return Err(EngineError::Param("param 'width' must be between 0.1 and 1000".into()));

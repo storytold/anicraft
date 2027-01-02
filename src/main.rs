@@ -127,6 +127,7 @@ mod sequence_import;
 mod theme;
 mod theme_file;
 mod timeline;
+mod tool_colour;
 mod trace_dialog;
 #[cfg(target_arch = "wasm32")]
 mod web;

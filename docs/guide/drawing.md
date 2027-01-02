@@ -209,7 +209,8 @@ The **Pen** (**P**) draws precise Bézier curves. Click to place corner points, 
 out smooth handles (**Alt** moves one handle on its own). A dashed line shows the segment your
 next click would add. Hold **Shift** to keep a new point, or a handle, on steps of 45°. Click
 the first point to close the shape; **Enter**, **Esc** or a double-click finishes an open
-line. **Backspace** takes back the last point.
+line. **Backspace** takes back the last point. A line needs a stroke colour to be finished: with
+**No colour**, **Esc** drops it.
 
 A small mark beside the pointer tells you what a click will do.
 
@@ -334,6 +335,12 @@ Set the colours for new artwork with the two squares at the bottom of the Tools 
 stroke's frame and the fill behind it), or in the drawing tool's options in Properties: the
 **Fill** swatch and its on/off checkbox, and the **Stroke** swatch, its checkbox and its
 width. The Pencil and the Line tool only draw lines, so they show no fill.
+
+With the stroke set to **No colour**, the tools that only draw a line (Line, Pencil, Paint Brush
+and Ink Bottle) draw nothing and the status bar says why; with **No fill**, so do the Brush, the
+Paint Bucket and the Lasso's fill modes. An open Pen path without a stroke colour isn't finished by
+**Enter** until you pick one, or close the path with a fill colour set; **Escape** or another tool
+drops it. Picking a colour turns the stroke or the fill back on.
 
 Click any colour swatch to open the colour picker. Along its top are the colour and its
 **hex**; they show the swatch under the pointer as you move over the palette, so you can read

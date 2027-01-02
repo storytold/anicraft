@@ -133,6 +133,13 @@
 * **A damaged agent settings file says why agents can't connect.** When `agents.json` in the
   settings folder can't be read as the agent settings, agents stay out and the status bar now
   shows "AI agents can't connect" with the reason on hover, instead of showing nothing.
+* **No colour means no colour** (#1128). With the stroke set to **No colour**, Line, Pencil, Paint
+  Brush, Ink Bottle and an open oval primitive no longer draw in the colour it had before: they
+  draw nothing and the status bar says why. The Brush and the Paint Bucket do the same with **No
+  fill**, and an open Pen path waits for a stroke colour. Properties has the on/off checkbox for
+  these tools, and the Colour panel shows **No colour** or **No fill**; picking a colour in either
+  turns it back on. `draw.line`, `draw.path`, `draw.freehand`, `draw.brush`, `paint.ink`,
+  `paint.bucket` and `paint.lasso_fill` refuse while their swatch is off, unless a colour is given.
 * **Saving through a symbolic link keeps the link.** Saving a document whose file is a symbolic
   link now writes the file the link points at, instead of replacing the link with a regular file
   and leaving its target unchanged. A save that fails partway also removes its temporary file

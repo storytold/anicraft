@@ -18,13 +18,13 @@ use std::sync::Arc;
 pub fn specs() -> Vec<CommandSpec> {
     let c = |id, label, menu, shortcut, params, mutates, run| CommandSpec { id, label, menu, shortcut, params, mutates, run };
     vec![
-        c("draw.path", "Pen Path", "", None, "{d: SVG path data (stage space), fill?, stroke?, stroke_width?, object?}", true, draw_path as crate::RunFn),
+        c("draw.path", "Pen Path", "", None, "{d: SVG path data (stage space), fill?, stroke? (default: the swatches; an open path is only its line, so it is an error while the stroke swatch is None), stroke_width?, object?}", true, draw_path as crate::RunFn),
         c(
             "draw.freehand",
             "Pencil Stroke",
             "",
             None,
-            "{points: [[x, y], ..], mode?: \"smooth\"|\"straighten\"|\"ink\", tolerance? (stage units), closed?, stroke?, stroke_width?, object?}",
+            "{points: [[x, y], ..], mode?: \"smooth\"|\"straighten\"|\"ink\", tolerance? (stage units), closed?, stroke? (default: the stroke swatch's colour; an error while the swatch is None), stroke_width?, object?}",
             true,
             draw_freehand,
         ),

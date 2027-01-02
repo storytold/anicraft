@@ -2460,6 +2460,48 @@ fn ink_bottle_on_curved_raw_fill_restyles_and_outlines_smooth_loops() {
     assert!(all.iter().any(|(_, f, st)| f.is_none() && st.as_ref().is_some_and(|st| st.color == anicraft_doc::Rgba::hex(0x00aa00) && st.width == 3.0)));
 }
 
+/// #1128: with a swatch on None, a command that would draw only in its colour refuses and
+/// changes nothing; a colour in the params, or a swatch that is on, still draws.
+#[test]
+fn a_swatch_on_none_draws_only_with_a_given_colour() {
+    let line = json!([[20, 20], [60, 30], [120, 25]]);
+    // (command, params, its colour param, drawn by the stroke swatch)
+    let cases = [
+        ("draw.line", json!({"x0": 10, "y0": 10, "x1": 90, "y1": 40}), "stroke", true),
+        ("draw.path", json!({"d": "M10 10 L90 40 L120 10"}), "stroke", true),
+        ("draw.freehand", json!({"points": line}), "stroke", true),
+        ("draw.brush", json!({"points": line, "as_stroke": true}), "color", true),
+        ("paint.ink", json!({"x": 340, "y": 330}), "color", true),
+        ("draw.brush", json!({"points": line}), "color", false),
+        ("paint.bucket", json!({"x": 340, "y": 330}), "color", false),
+        ("paint.lasso_fill", json!({"points": [[10, 10], [90, 10], [50, 80]]}), "color", false),
+    ];
+    for (id, params, colour, by_stroke) in cases {
+        for (use_fill, use_stroke) in [(true, true), (true, false), (false, true), (false, false)] {
+            let mut s = Session::default();
+            s.execute("draw.rect", &json!({"x": 300, "y": 300, "w": 80, "h": 60, "fill": "#112233", "stroke": null})).unwrap();
+            (s.style.use_fill, s.style.use_stroke) = (use_fill, use_stroke);
+            let before = s.doc.clone();
+            let case = format!("{id} {params}, fill {use_fill}, stroke {use_stroke}");
+            let on = if by_stroke { use_stroke } else { use_fill };
+            assert_eq!(s.execute(id, &params).is_ok(), on, "{case}");
+            assert_eq!(s.doc == before, !on, "{case}: drawn only with its swatch on");
+
+            s.doc = before.clone();
+            let mut given = params.clone();
+            given[colour] = json!("#ff0000");
+            s.execute(id, &given).unwrap_or_else(|e| panic!("{case} with a colour: {e}"));
+            assert!(s.doc != before, "{case}: a given colour draws");
+        }
+    }
+    // A closed path can be its fill alone, and needs one of the two.
+    for (use_fill, use_stroke) in [(true, false), (false, true), (false, false)] {
+        let mut s = Session::default();
+        (s.style.use_fill, s.style.use_stroke) = (use_fill, use_stroke);
+        assert_eq!(s.execute("draw.path", &json!({"d": "M10 10 L90 40 L20 60 Z"})).is_ok(), use_fill || use_stroke);
+    }
+}
+
 #[test]
 fn dragging_keyframes_onto_another_layer() {
     let mut s = Session::default();

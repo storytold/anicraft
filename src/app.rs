@@ -5789,7 +5789,7 @@ impl App {
         timeline::announce(self, &ctx);
         // Switching away from a path tool keeps its work: a Pen path in progress is finished.
         if self.tool != Tool::Pen && self.pen.is_some() {
-            pathtools::commit_pen(self, false);
+            pathtools::leave_pen(self);
         }
         if self.tool != Tool::Subselect {
             self.points.clear();
