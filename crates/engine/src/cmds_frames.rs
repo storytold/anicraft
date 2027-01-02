@@ -115,6 +115,10 @@ fn paste_frames(s: &mut Session, p: &Value) -> Result<Value> {
     if s.frame_clipboard.is_empty() {
         return Err(EngineError::State("no frames have been copied".into()));
     }
+    let artwork = s.frame_clipboard.layers.iter().flat_map(|l| &l.keys).flat_map(|k| &k.elements).map(|e| &**e);
+    if crate::transfer::would_nest(s, artwork, &s.frame_clipboard.carried) {
+        return Err(EngineError::State("a symbol can't be pasted inside itself".into()));
+    }
     let (top, frame) = target(s, p)?;
     let top = top.unwrap_or(s.layer);
     let clip = s.frame_clipboard.clone();

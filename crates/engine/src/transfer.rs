@@ -176,6 +176,52 @@ fn ids_past(max_id: &mut u64, sym: &Symbol) {
     }
 }
 
+/// What `sym`, copied in the document `origin`, is called here if it was brought in before and is
+/// the same there and here as it was then.
+fn known(s: &Session, origin: u64, sym: &Arc<Symbol>) -> Option<SymbolId> {
+    let mut brought = s.brought.iter().filter(|b| b.origin == origin && Arc::ptr_eq(&b.from, sym));
+    brought.find(|b| s.doc.library.iter().any(|x| Arc::ptr_eq(x, &b.here))).map(|b| b.here.id)
+}
+
+/// Whether pasting `artwork`, copied with `c`, would put an open symbol inside itself. Goes by the
+/// symbols [`bring`] will use, and changes nothing.
+pub(crate) fn would_nest<'a>(s: &Session, artwork: impl IntoIterator<Item = &'a Element>, c: &Carried) -> bool {
+    if s.editing.is_empty() {
+        return false;
+    }
+    let carried: HashMap<SymbolId, &Arc<Symbol>> = c.symbols.iter().map(|x| (x.id, x)).collect();
+    let mut todo = Vec::new();
+    let mut symbol = |i| {
+        if let LibraryItem::Symbol(id) = i {
+            todo.push(id);
+        }
+    };
+    artwork.into_iter().for_each(|e| element_refs(e, &mut symbol, 0));
+    let mut seen = HashSet::new();
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let sym = carried.get(&id);
+        let here = match sym {
+            Some(sym) if c.origin != s.origin => known(s, c.origin, sym),
+            // One that didn't come along is pasted with the number it has.
+            _ => s.doc.symbol(id).map(|x| x.id),
+        };
+        match (here, sym) {
+            (Some(id), _) if crate::editing::would_nest(s, id) => return true,
+            // It comes in, or back, as it was copied: what it holds decides.
+            (None, Some(sym)) => anicraft_doc::library::visit_refs(&sym.timeline, |i| {
+                if let LibraryItem::Symbol(x) = i {
+                    todo.push(x);
+                }
+            }),
+            _ => {}
+        }
+    }
+    false
+}
+
 /// Makes sure the document has what `c` carries, and says what each item is called here.
 pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
     if c.origin == s.origin {
@@ -212,8 +258,7 @@ pub(crate) fn bring(s: &mut Session, c: &Carried) -> IdMap {
     let mut fresh: Vec<(&Arc<Symbol>, SymbolId)> = Vec::new();
     for sym in &c.symbols {
         // One brought in before, the same there and here as it was then, is used again.
-        let known = s.brought.iter().find(|b| b.origin == c.origin && Arc::ptr_eq(&b.from, sym)).filter(|b| s.doc.library.iter().any(|x| Arc::ptr_eq(x, &b.here))).map(|b| b.here.id);
-        let id = known.unwrap_or_else(|| {
+        let id = known(s, c.origin, sym).unwrap_or_else(|| {
             let id = SymbolId(s.doc.alloc_id());
             fresh.push((sym, id));
             id
