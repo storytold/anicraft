@@ -21,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
         c("timeline.create_tween", "Create Classic Tween", "Insert", None, "{layer? | layers?: [..], frame?, count?, easing? (as timeline.set_easing takes it)}", true, create_tween),
         c("timeline.create_shape_tween", "Create Shape Tween", "Insert", None, "{layer? | layers?: [..], frame?, count?, easing? (as timeline.set_easing takes it)}", true, create_shape_tween),
         c("timeline.remove_tween", "Remove Tween", "Insert", None, "{layer? | layers?: [..], frame?, count?} (a motion tween leaves its object as it is on the first frame)", true, remove_tween),
-        c("timeline.set_easing", "Set Tween Easing", "", None, "{easing: a preset name (Linear, QuadIn … ElasticInOut) | {classic: -100..100} | {bezier: [x1, y1, x2, y2]} | {custom: {points: [..]} | [[x, y], ..]} | {saved: name} | {plugin: id, ease: id} (an ease plug-in's; the tween keeps its sampled curve), group?: all|position|rotation|scale|color|filters (classic tweens: that property group's own ease), layer?, frame?}", true, set_easing),
+        c("timeline.set_easing", "Set Tween Easing", "", None, "{easing: a preset name (Linear, QuadIn … ElasticInOut) | {classic: -100..100} | {bezier: [x1, y1, x2, y2]} | {custom: {points: [..]} | [[x, y], ..]} | {saved: name} | {plugin: id, ease: id} (an ease plug-in's; the tween keeps its sampled curve), group?: all|position|rotation|scale|color|filters (classic tweens: that property group's own ease), layer?, frame?, layers?, count? (a frame selection: every tween in it)}", true, set_easing),
         c("timeline.set_orient", "Orient to Path", "", None, "{orient: bool, layer?, frame?}", true, set_orient),
         c(
             "timeline.set_keep_area",
@@ -898,9 +898,51 @@ fn remove_tween(s: &mut Session, p: &Value) -> Result<Value> {
 fn set_easing(s: &mut Session, p: &Value) -> Result<Value> {
     let easing = opt_easing_in(s, p, "easing")?.ok_or_else(|| EngineError::Param("param 'easing' is required".into()))?;
     let group = crate::cmds_ease::group(p)?;
+    let label = easing.label();
+    // A frame selection (`layers` and/or `count`): every tween whose span meets it, on every layer.
+    if is_range(p) {
+        let (frame, last) = tween_range(s, p)?;
+        let (mut changed, mut shape, mut motion) = (0, false, false);
+        for id in target_layers(s, p)? {
+            // Picked by reference first: a mutable one copies its keyframe.
+            let mut picked = Vec::new();
+            for (i, k) in s.timeline().layer(id).into_iter().flat_map(|l| l.keyframes.iter().enumerate()) {
+                if k.start > last || k.end() <= frame {
+                    continue;
+                }
+                match &k.tween {
+                    Some(t) if group.is_some() && t.kind == TweenKind::Shape => shape = true,
+                    Some(_) => picked.push(i),
+                    None => motion |= k.motion.is_some(),
+                }
+            }
+            if picked.is_empty() {
+                continue;
+            }
+            let layer = s.layer_mut(Some(id))?;
+            for i in picked {
+                let Some(t) = layer.keyframe_mut(i).and_then(|k| k.tween.as_mut()) else { continue };
+                match group {
+                    Some(g) => t.set_ease(g, Some(easing.clone())),
+                    None => t.easing = easing.clone(),
+                }
+                changed += 1;
+            }
+        }
+        if changed == 0 {
+            let why = if shape {
+                "a shape tween has one ease for everything; property groups ease separately in classic tweens"
+            } else if motion {
+                "a motion tween eases each property on its own; use motion.set_ease"
+            } else {
+                "no tween in the selection; create one first"
+            };
+            return Err(EngineError::State(why.into()));
+        }
+        return Ok(json!({"easing": label, "group": group.map_or("all", |g| g.key()), "tweens": changed}));
+    }
     let k = keyframe_mut(s, p)?;
     let t = k.tween.as_mut().ok_or_else(|| EngineError::State("this span has no tween; create one first".into()))?;
-    let label = easing.label();
     match group {
         Some(_) if t.kind == TweenKind::Shape => return Err(EngineError::State("a shape tween has one ease for everything; property groups ease separately in classic tweens".into())),
         Some(g) => t.set_ease(g, Some(easing)),
