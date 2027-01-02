@@ -242,6 +242,39 @@ pub fn media_items(contents: &[u8], has_stream: impl Fn(&str) -> bool) -> (Vec<M
     (out, missing)
 }
 
+/// A media record's common settings, then its class's own: which it is, and a sound's format
+/// byte and sample count.
+fn media_tail(r: &mut Reader) -> Option<(MediaKind, Option<(u8, u32)>)> {
+    r.expect(0)?;
+    r.expect(7)?;
+    r.u8()?;
+    for _ in 0..3 {
+        r.skip_string()?;
+    }
+    r.u8()?;
+    r.expect(2)?;
+    for _ in 0..2 {
+        r.skip_string()?;
+    }
+    r.take(8)?;
+    r.expect(1)?;
+    r.expect(0)?;
+    r.expect(u32::MAX)?;
+    r.u8()?;
+    r.skip_string()?;
+    r.u8()?;
+    r.expect(1)?;
+    match r.u8()? {
+        0x03 => Some((MediaKind::Bitmap, None)),
+        0x0A => {
+            let format = r.u8()?;
+            r.u8()?;
+            Some((MediaKind::Sound, Some((format, r.u32()?))))
+        }
+        _ => None,
+    }
+}
+
 /// One media record from just after its version byte.
 fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(MediaItem, usize)> {
     let mut r = Reader { d: contents, at };
@@ -257,36 +290,7 @@ fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(
     let mut item = MediaItem { kind: declared, stream, name: name.chars().take(256).collect(), id, parent, sound: None };
     let identity_end = r.at;
     // The common settings, then the class's own.
-    let tail = (|| {
-        r.expect(0)?;
-        r.expect(7)?;
-        r.u8()?;
-        for _ in 0..3 {
-            r.skip_string()?;
-        }
-        r.u8()?;
-        r.expect(2)?;
-        for _ in 0..2 {
-            r.skip_string()?;
-        }
-        r.take(8)?;
-        r.expect(1)?;
-        r.expect(0)?;
-        r.expect(u32::MAX)?;
-        r.u8()?;
-        r.skip_string()?;
-        r.u8()?;
-        r.expect(1)?;
-        match r.u8()? {
-            0x03 => Some((MediaKind::Bitmap, None)),
-            0x0A => {
-                let format = r.u8()?;
-                r.u8()?;
-                Some((MediaKind::Sound, Some((format, r.u32()?))))
-            }
-            _ => None,
-        }
-    })();
+    let tail = media_tail(&mut r);
     match tail {
         Some((kind, sound)) if declared.is_none_or(|d| d == kind) => {
             item.kind = Some(kind);

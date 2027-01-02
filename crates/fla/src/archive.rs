@@ -85,11 +85,30 @@ const MAX_REF_RUN: usize = 64;
 /// The base point of a page, layer or frame: none.
 const NO_POINT: [u8; 8] = [0x00, 0x00, 0x00, 0x80, 0x00, 0x00, 0x00, 0x80];
 
-pub const KIND_PAGE: u8 = 0x07;
-pub const KIND_LAYER: u8 = 0x0B;
-pub const KIND_SHAPE: u8 = 0x03;
-pub const KIND_INSTANCE: u8 = 0x13;
-pub const KIND_BITMAP: u8 = 0x02;
+/// The classes whose objects start with the common head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Record {
+    Page,
+    Layer,
+    Shape,
+    Frame,
+    Instance,
+    Bitmap,
+}
+
+impl Record {
+    /// The kind byte its head ends with (a keyframe's is its raw artwork's).
+    fn kind(self) -> u8 {
+        match self {
+            Record::Page => 0x07,
+            Record::Layer => 0x0B,
+            Record::Shape | Record::Frame => 0x03,
+            Record::Instance => 0x13,
+            Record::Bitmap => 0x02,
+        }
+    }
+}
+
 /// A frame's sound out point when none is set (the sound plays to its end).
 pub const NO_OUT_POINT: u32 = 0x3FFF_FFFF;
 /// The first byte of a button instance's own settings, and of a movie clip's.
@@ -467,9 +486,9 @@ impl<'a> Parser<'a> {
         })
     }
 
-    /// One object (`None` for the null tag). `parent` is the kind byte of the object it is a
+    /// One object (`None` for the null tag). `parent` is the class of the object it is a
     /// child of, when it is one: where an undecoded tail ends.
-    fn obj(&mut self, parent: Option<u8>) -> R<Option<usize>> {
+    fn obj(&mut self, parent: Option<Record>) -> R<Option<usize>> {
         match self.tag()? {
             Tag::Null => Ok(None),
             Tag::Ref(i) => match self.map.get(i) {
@@ -495,11 +514,11 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn body(&mut self, class: usize, parent: Option<u8>) -> R<Node> {
+    fn body(&mut self, class: usize, parent: Option<Record>) -> R<Node> {
         let name = self.classes.get(class).cloned().unwrap_or_default();
         match name.as_str() {
             "CPicPage" => {
-                let base = self.base(KIND_PAGE)?;
+                let base = self.base(Record::Page)?;
                 self.skip(8)?;
                 let n = self.u32()?;
                 let n = self.count(n)?;
@@ -509,7 +528,7 @@ impl<'a> Parser<'a> {
             "CPicLayer" => self.layer(),
             "CPicFrame" => self.frame(),
             "CPicShape" => {
-                let base = self.base(KIND_SHAPE)?;
+                let base = self.base(Record::Shape)?;
                 let record = self.shape_body()?;
                 Ok(Node::Shape(ShapeObj { flag: base.flag, drawing_object: base.word == 1, record: Some(record), members: base.children }))
             }
@@ -554,8 +573,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// The common head of a `CPic*` object; `kind` is the kind byte it must end with.
-    fn base(&mut self, kind: u8) -> R<Base> {
+    /// The common head of a `CPic*` object of class `record`, which must end with its kind byte.
+    fn base(&mut self, record: Record) -> R<Base> {
         if self.u8()? != 0x04 {
             return Err(Bad);
         }
@@ -563,12 +582,12 @@ impl<'a> Parser<'a> {
         let mut children = Vec::new();
         loop {
             let snap = self.snap();
-            match self.obj(Some(kind)) {
+            match self.obj(Some(record)) {
                 Ok(None) => break,
                 Ok(Some(n)) => children.push(n),
                 Err(Bad) => {
                     self.restore(snap);
-                    children.push(self.skip_child(kind)?);
+                    children.push(self.skip_child(record)?);
                 }
             }
             if children.len() > MAX_OBJECTS {
@@ -578,15 +597,15 @@ impl<'a> Parser<'a> {
         let x = self.i32()?;
         let y = self.i32()?;
         let word = self.u16()?;
-        if self.u8()? != kind {
+        if self.u8()? != record.kind() {
             return Err(Bad);
         }
         Ok(Base { flag, children, x, y, word })
     }
 
     /// Skips the child object starting here (one that didn't decode): its tag, then up to
-    /// where its parent (of kind `parent`) continues. Returns its placeholder node.
-    fn skip_child(&mut self, parent: u8) -> R<usize> {
+    /// where its parent (of class `parent`) continues. Returns its placeholder node.
+    fn skip_child(&mut self, parent: Record) -> R<usize> {
         let class = match self.tag()? {
             Tag::New(c) => c,
             _ => return Err(Bad),
@@ -607,7 +626,7 @@ impl<'a> Parser<'a> {
     /// read. An object of a class declared before that doesn't parse can't be skipped: it and
     /// what it holds took numbers this pass can't count, and a later back-reference would find
     /// the wrong object, so the skip fails instead.
-    fn resync(&mut self, parent: Option<u8>) -> R<()> {
+    fn resync(&mut self, parent: Option<Record>) -> R<()> {
         let from = self.at;
         let mut numbered_to = from;
         for i in from..self.d.len() {
@@ -642,22 +661,38 @@ impl<'a> Parser<'a> {
     }
 
     /// Whether the parent's children end at `i`: `00 00`, then a base with no point and the
-    /// parent's kind, then the start of what that kind holds next.
-    fn parent_end_at(&self, i: usize, kind: u8) -> bool {
+    /// parent's kind, then the start of what that kind holds next. A group's point may have been
+    /// moved: its own artwork must then decode, and the list of cubic hints after it must fit. That is
+    /// charged for, and when it costs more than is left the budget is spent, so the scan this is
+    /// asked from stops.
+    fn parent_end_at(&mut self, i: usize, record: Record) -> bool {
         let d = self.d;
         let at = |o: usize| i.checked_add(o).and_then(|j| d.get(j)).copied();
-        if at(0) != Some(0) || at(1) != Some(0) || at(12) != Some(kind) {
+        if at(0) != Some(0) || at(1) != Some(0) || at(12) != Some(record.kind()) {
             return false;
         }
         let point = i.checked_add(2).and_then(|s| d.get(s..s.checked_add(8)?));
-        if point != Some(&NO_POINT[..]) || at(10).is_none_or(|w| w > 1) || at(11) != Some(0) {
+        let moved = point != Some(&NO_POINT[..]);
+        if (moved && record != Record::Shape) || at(10).is_none_or(|w| w > 1) || at(11) != Some(0) {
             return false;
         }
-        match kind {
-            KIND_SHAPE => at(13 + 24) == Some(0x05),
-            KIND_LAYER => at(13) == Some(0xFF) && at(14) == Some(0xFE) && at(15) == Some(0xFF),
+        let holds = match record {
+            Record::Shape | Record::Frame => at(13 + 24) == Some(0x05),
+            Record::Layer => at(13) == Some(0xFF) && at(14) == Some(0xFE) && at(15) == Some(0xFF),
             _ => true,
+        };
+        if !holds || !moved {
+            return holds;
         }
+        let Some(body) = i.checked_add(13 + 24) else { return false };
+        let (decoded, read) = shape::decode_counted(d, body);
+        if self.charge(read).is_err() {
+            self.budget = 0;
+            return false;
+        }
+        let Ok(record) = decoded else { return false };
+        let hints = record.end.checked_add(4).and_then(|to| d.get(record.end..to)?.first_chunk().map(|n| (to, u32::from_le_bytes(*n) as usize)));
+        hints.is_some_and(|(from, n)| n <= shape::MAX_EDGES && n.saturating_mul(32) <= d.len() - from)
     }
 
     /// Whether an object of a known class (or a new class's declaration) starts at `i`.
@@ -769,7 +804,7 @@ impl<'a> Parser<'a> {
     }
 
     fn layer(&mut self) -> R<Node> {
-        let base = self.base(KIND_LAYER)?;
+        let base = self.base(Record::Layer)?;
         let name = self.string()?;
         let [current, hidden, locked] = self.arr::<3>()?;
         self.skip(4)?;
@@ -783,7 +818,7 @@ impl<'a> Parser<'a> {
     }
 
     fn frame(&mut self) -> R<Node> {
-        let base = self.base(KIND_SHAPE)?;
+        let base = self.base(Record::Frame)?;
         let start = self.at;
         let (raw, raw_error) = match self.shape_body_or_why() {
             Ok(r) => (Some(r), None),
@@ -813,7 +848,7 @@ impl<'a> Parser<'a> {
             self.trials += 1;
             let snap = self.snap();
             self.at = i;
-            let ok = self.frame_tail().is_ok() && self.continues_at(self.at, Some(KIND_LAYER));
+            let ok = self.frame_tail().is_ok() && self.continues_at(self.at, Some(Record::Layer));
             self.restore(snap);
             if ok {
                 self.at = i;
@@ -856,27 +891,31 @@ impl<'a> Parser<'a> {
             None => Vec::new(),
         };
         self.string()?;
-        let mut flags = [0u32; 5];
-        for v in flags.iter_mut() {
-            *v = self.u32()?;
-        }
-        let mut eases = Vec::new();
-        if flags[4] != 0 {
-            for _ in 0..6 {
-                let n = self.u32()?;
-                let n = self.count(n)?;
-                let mut curve = Vec::with_capacity(n.min(64));
-                for _ in 0..n {
-                    let mut a = [0f64; 6];
-                    for v in a.iter_mut() {
-                        *v = self.f64()?;
-                    }
-                    curve.push(a);
-                }
-                eases.push(curve);
-            }
-        }
+        let eases = self.eases()?;
         Ok(FrameRec { duration, tween, tween_flags, ease, sound, envelope, loops, sync, in_point, out_point, label, label_kind, eases, raw: None, raw_error: None, hints, script, elements: Vec::new() })
+    }
+
+    /// The five numbers that close a keyframe, and the custom ease curves the last one says follow.
+    fn eases(&mut self) -> R<Vec<Vec<[f64; 6]>>> {
+        self.skip(16)?;
+        if self.u32()? == 0 {
+            return Ok(Vec::new());
+        }
+        let mut eases = Vec::with_capacity(6);
+        for _ in 0..6 {
+            let n = self.u32()?;
+            let n = self.count(n)?;
+            let mut curve = Vec::with_capacity(n.min(64));
+            for _ in 0..n {
+                let mut a = [0f64; 6];
+                for v in a.iter_mut() {
+                    *v = self.f64()?;
+                }
+                curve.push(a);
+            }
+            eases.push(curve);
+        }
+        Ok(eases)
     }
 
     /// The hints in a decoded hint list, in order.
@@ -888,10 +927,10 @@ impl<'a> Parser<'a> {
         }).collect()
     }
 
-    /// Whether the bytes at `i` are where an object's parent (of kind `parent`) continues: its
+    /// Whether the bytes at `i` are where an object's parent (of class `parent`) continues: its
     /// end or a next sibling's head, maybe behind references to objects read before (siblings
     /// too). Without a known parent, anything goes.
-    fn continues_at(&self, i: usize, parent: Option<u8>) -> bool {
+    fn continues_at(&mut self, i: usize, parent: Option<Record>) -> bool {
         let Some(k) = parent else { return true };
         let mut i = i;
         for _ in 0..=MAX_REF_RUN {
@@ -908,7 +947,7 @@ impl<'a> Parser<'a> {
 
     /// A text record (its head here), decoded by [`crate::text`]; one in a layout not seen,
     /// or that doesn't end where its parent continues, is skipped.
-    fn text(&mut self, parent: Option<u8>) -> R<Node> {
+    fn text(&mut self, parent: Option<Record>) -> R<Node> {
         // A text that doesn't decode, or doesn't end where its parent continues, is charged
         // what it read, too.
         let (decoded, read) = crate::text::decode_counted(self.d, self.at);
@@ -925,10 +964,10 @@ impl<'a> Parser<'a> {
 
     /// A bitmap instance: the common head (kind 02, no children), its matrix, its media item
     /// id and a byte (0 on every corpus instance); one in a layout not seen is skipped.
-    fn bitmap(&mut self, parent: Option<u8>) -> R<Node> {
+    fn bitmap(&mut self, parent: Option<Record>) -> R<Node> {
         let snap = self.snap();
         let decoded = (|| -> R<BitmapRec> {
-            let base = self.base(KIND_BITMAP)?;
+            let base = self.base(Record::Bitmap)?;
             if !base.children.is_empty() {
                 return Err(Bad);
             }
@@ -947,8 +986,8 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn instance(&mut self, class: InstanceClass, parent: Option<u8>) -> R<Node> {
-        let base = self.base(KIND_INSTANCE)?;
+    fn instance(&mut self, class: InstanceClass, parent: Option<Record>) -> R<Node> {
+        let base = self.base(Record::Instance)?;
         let matrix = self.matrix()?;
         let first_frame = self.u16()?;
         let loop_mode = self.u16()?;
@@ -967,20 +1006,7 @@ impl<'a> Parser<'a> {
         color.tint = self.arr()?;
         let name = self.string()?;
         let item = self.u16()?;
-        self.skip(3)?;
-        if self.u8()? != 0 {
-            if self.u32()? != 1 {
-                return Err(Bad);
-            }
-            let n = self.u32()?;
-            for _ in 0..self.count(n)? {
-                if self.u8()? != 0x05 {
-                    return Err(Bad);
-                }
-                self.string()?;
-                self.string()?;
-            }
-        }
+        self.persistent_data()?;
         self.skip(1)?;
         let filters = self.u8()?;
         let mut rec = InstanceRec {
@@ -1011,21 +1037,45 @@ impl<'a> Parser<'a> {
             let snap = self.snap();
             let common_name = rec.name.clone();
             if !self.extras(&mut rec, parent) {
-                // Settings in a layout not seen: skipped whole, the name they carried too.
                 self.restore(snap);
-                rec.script.clear();
-                rec.track_as_menu = false;
-                rec.name = common_name;
-                self.resync(parent)?;
-                rec.extras_skipped = true;
+                self.forget_extras(&mut rec, common_name, parent)?;
             }
         }
         Ok(Node::Instance(Box::new(rec)))
     }
 
+    /// Settings in a layout not seen: skipped whole, what they had put on `rec` too.
+    fn forget_extras(&mut self, rec: &mut InstanceRec, name: String, parent: Option<Record>) -> R<()> {
+        rec.script.clear();
+        rec.track_as_menu = false;
+        rec.name = name;
+        self.resync(parent)?;
+        rec.extras_skipped = true;
+        Ok(())
+    }
+
+    /// An instance's persistent data: three bytes, then a flag and named values.
+    fn persistent_data(&mut self) -> R<()> {
+        self.skip(3)?;
+        if self.u8()? != 0 {
+            if self.u32()? != 1 {
+                return Err(Bad);
+            }
+            let n = self.u32()?;
+            for _ in 0..self.count(n)? {
+                if self.u8()? != 0x05 {
+                    return Err(Bad);
+                }
+                self.string()?;
+                self.string()?;
+            }
+        }
+        Ok(())
+    }
+
     /// A button's or movie clip's own settings after the common instance fields: whether they
     /// decoded (a movie clip's component settings after its name are skipped, and say so).
-    fn extras(&mut self, rec: &mut InstanceRec, parent: Option<u8>) -> bool {
+    fn extras(&mut self, rec: &mut InstanceRec, parent: Option<Record>) -> bool {
         let want = if rec.class == InstanceClass::Button { BUTTON_EXTRAS } else { SPRITE_EXTRAS };
         let head = (|| -> R<()> {
             if self.u8()? != want {
@@ -1087,5 +1137,21 @@ impl<'a> Parser<'a> {
         let strokes = self.u16()? as usize;
         self.skip(strokes * 10)?;
         Ok(Node::Morph)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_group_end_that_costs_more_than_the_budget_spends_it() {
+        // `00 00`, a point the artist moved, the group's kind, its matrix, then artwork cut short.
+        let mut d = vec![0, 0, 100, 0, 0, 0, 100, 0, 0, 0, 0, 0, Record::Shape.kind()];
+        d.extend([0; 24]);
+        d.push(0x05);
+        let mut p = Parser { d: &d, at: 0, map: Vec::new(), classes: Vec::new(), nodes: Vec::new(), depth: 0, budget: 3, trials: 0, resyncs: 0 };
+        assert!(!p.parent_end_at(0, Record::Shape));
+        assert_eq!(p.budget, 0, "left as it was, a scan could try the next place unpaid, and the next");
     }
 }

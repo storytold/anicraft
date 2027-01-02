@@ -30,8 +30,9 @@
 //! q=+5+2F  RGBA · 2 bytes not yet understood · bold · italic · 00 · autoKern
 //!          · character position (1 superscript) · alignment (0 left, 1 right, 2 center,
 //!          3 justify) · lineSpacing i16 twips · indent i16 twips · 4 bytes (margins?)
-//!          · letterSpacing i16 twips · 5 bytes
-//! q+27     target (bare u8 length, UTF-16)
+//!          · letterSpacing i16 twips
+//! q+22     link (bare u8 length, UTF-16; empty throughout the corpus) · 4 bytes
+//!          · target (bare u8 length, UTF-16)
 //! r        02 · rendering (0: Animate's "standard") · antiAliasThickness f32 · f32 · 00
 //! ```
 //!
@@ -116,6 +117,8 @@ pub struct RunStyle {
     pub line_spacing: f32,
     pub indent: f32,
     pub letter_spacing: f32,
+    /// The address the text links to (empty: none).
+    pub url: String,
     /// The link's target window (`_blank`), stored without a link in the corpus.
     pub target: String,
     /// Animate's "standard" font rendering (the stored byte is 0).
@@ -283,6 +286,29 @@ fn px(twips: i16) -> f32 {
     twips as f32 / 20.0
 }
 
+/// The end of an attribute block, after its letter spacing.
+struct Link {
+    url: String,
+    target: String,
+    standard_rendering: bool,
+    thickness: f32,
+    /// A byte that is zero in every file seen wasn't.
+    unknown: bool,
+}
+
+/// An attribute block's link, and the font rendering behind it.
+fn link(r: &mut Reader) -> Result<Link, TextError> {
+    let url = r.bare_string()?;
+    let fixed: [u8; 4] = r.bytes()?;
+    let target = r.bare_string()?;
+    let [_aa_mode, rendering] = r.bytes::<2>()?; // the first is 02 throughout the corpus
+    let thickness = r.f32()?;
+    r.f32()?; // zero throughout the corpus (the anti-alias sharpness?)
+    let end_zero = r.u8()?;
+    let unknown = fixed != [0; 4] || end_zero != 0;
+    Ok(Link { url, target, standard_rendering: rendering == 0, thickness: if thickness.is_finite() { thickness } else { 0.0 }, unknown })
+}
+
 /// One attribute block, and its bytes (pieces of one run have byte-identical blocks).
 fn block<'a>(r: &mut Reader<'a>, approximations: &mut Vec<&'static str>) -> Result<(RunStyle, &'a [u8]), TextError> {
     let start = r.at;
@@ -299,16 +325,11 @@ fn block<'a>(r: &mut Reader<'a>, approximations: &mut Vec<&'static str>) -> Resu
     let indent = px(r.i16()?);
     let margins: [u8; 4] = r.bytes()?;
     let letter_spacing = px(r.i16()?);
-    let rest: [u8; 5] = r.bytes()?;
-    let target = r.bare_string()?;
-    let [_aa_mode, rendering] = r.bytes::<2>()?; // the first is 02 throughout the corpus
-    let thickness = r.f32()?;
-    r.f32()?; // zero throughout the corpus (the anti-alias sharpness?)
-    let end_zero = r.u8()?;
+    let link = link(r)?;
     if margins != [0; 4] {
         note(approximations, "text margins (not decoded yet)");
     }
-    if zero != 0 || rest != [0; 5] || end_zero != 0 {
+    if zero != 0 || link.unknown {
         note(approximations, "text attributes not decoded yet");
     }
     let shift = match position {
@@ -343,9 +364,10 @@ fn block<'a>(r: &mut Reader<'a>, approximations: &mut Vec<&'static str>) -> Resu
         line_spacing,
         indent,
         letter_spacing,
-        target,
-        standard_rendering: rendering == 0,
-        anti_alias_thickness: if thickness.is_finite() { thickness } else { 0.0 },
+        url: link.url,
+        target: link.target,
+        standard_rendering: link.standard_rendering,
+        anti_alias_thickness: link.thickness,
     };
     Ok((style, r.data.get(start..r.at).unwrap_or_default()))
 }
@@ -532,6 +554,13 @@ impl TextRecord {
                 missing.push(face.wanted.clone());
             }
             let finite = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+            let url = anicraft_doc::safe_url(&s.url).unwrap_or_default();
+            if url.is_empty() && !s.url.trim().is_empty() {
+                report.skip("links with an address AniCraft can't use (their text is kept)");
+            }
+            if !url.is_empty() && !s.target.trim().is_empty() {
+                report.skip("the window a link opens in (the link itself is kept)");
+            }
             let c = CharStyle {
                 font: face.family.clone().unwrap_or_default(),
                 size: s.size.clamp(1.0, 2000.0),
@@ -541,7 +570,7 @@ impl TextRecord {
                 letter_spacing: finite(s.letter_spacing, -1000.0, 1000.0),
                 shift: s.shift,
                 underline: false,
-                url: String::new(),
+                url,
             };
             let p = ParagraphStyle { align, indent: finite(s.indent, -1000.0, 1000.0), left_margin: 0.0, right_margin: 0.0, line_spacing: finite(s.line_spacing, -1000.0, 1000.0) };
             // Animate ends lines with a carriage return; any line break starts a new line here.
