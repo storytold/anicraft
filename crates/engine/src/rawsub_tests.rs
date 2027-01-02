@@ -611,6 +611,19 @@ fn turning_a_fill_or_stroke_on_again_brings_back_what_it_was() {
     run(&mut s, "element.set_stroke", json!({"on": true}));
     assert_eq!(shape(&s).stroke, was.stroke, "the same colour and weight");
 
+    // With a shape that had none, on another layer too, only the one that had a stroke gets it.
+    run(&mut s, "layer.new", json!({}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 200, "w": 50, "h": 50, "fill": "#ff0000", "stroke": null, "object": true}));
+    run(&mut s, "edit.select_all", json!({}));
+    let strokes = |s: &Session| -> Vec<_> { s.selected_elements().iter().map(|(_, e)| if let ElementKind::Shape(sh) = &e.kind { sh.stroke.clone() } else { None }).collect() };
+    let before = strokes(&s);
+    assert!(before.len() == 2 && before.contains(&None));
+    run(&mut s, "element.set_stroke", json!({"on": false}));
+    run(&mut s, "element.set_stroke", json!({"on": true}));
+    assert_eq!(strokes(&s), before);
+    run(&mut s, "element.set_stroke", json!({"on": true, "color": "#00ff00"}));
+    assert!(!strokes(&s).contains(&None), "a colour goes to every shape");
+
     // Nothing remembered: the tool's fill colour and stroke.
     run(&mut s, "draw.rect", json!({"x": 300, "y": 0, "w": 50, "h": 50, "fill": null, "stroke": "#000000", "object": true}));
     run(&mut s, "element.set_fill", json!({"on": true}));
@@ -618,6 +631,35 @@ fn turning_a_fill_or_stroke_on_again_brings_back_what_it_was() {
     let e = s.visible_elements().into_iter().find(|e| sel.contains(&e.id.0)).unwrap();
     assert_eq!(fill_color(&e), Some(s.style.fill));
     assert!(s.execute("element.set_fill", &json!({})).is_err(), "a colour or on is required");
+}
+
+/// #1046: strokes turned off together all come back, on two layers and past the number of
+/// shapes the session remembers.
+#[test]
+fn every_stroke_turned_off_at_once_comes_back() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    let stroked = json!({"x": 0, "y": 0, "w": 10, "h": 10, "fill": null, "stroke": "#112233", "stroke_width": 7, "object": true});
+    run(&mut s, "draw.rect", stroked.clone());
+    run(&mut s, "layer.new", json!({}));
+    run(&mut s, "draw.rect", stroked);
+    let one = s.selected_elements()[0].1.clone();
+    let copies: Vec<_> = (0..crate::PaintMemory::MAX as u64).map(|i| Arc::new(Element { id: anicraft_doc::ElementId(1_000_000 + i), ..(*one).clone() })).collect();
+    s.editable_keyframe().unwrap().elements.extend(copies);
+    run(&mut s, "edit.select_all", json!({}));
+    let widths = |s: &Session| -> Vec<Option<f32>> { s.selected_elements().iter().map(|(_, e)| if let ElementKind::Shape(sh) = &e.kind { sh.stroke.as_ref().map(|st| st.width) } else { None }).collect() };
+    let before = widths(&s);
+    assert!(before.len() > crate::PaintMemory::MAX && !before.contains(&None));
+    run(&mut s, "element.set_stroke", json!({"on": false}));
+    assert!(widths(&s).iter().all(Option::is_none));
+    // Neither the same command again, a refused one nor a change to another shape forgets them.
+    run(&mut s, "element.set_stroke", json!({"on": false}));
+    assert!(s.execute("element.set_stroke", &json!({"on": false, "width": 1001})).is_err());
+    run(&mut s, "draw.rect", json!({"x": 90, "y": 0, "w": 10, "h": 10, "fill": null, "stroke": "#112233", "object": true}));
+    run(&mut s, "element.set_stroke", json!({"color": "#445566"}));
+    run(&mut s, "edit.delete", json!({}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "element.set_stroke", json!({"on": true}));
+    assert!(widths(&s) == before, "some strokes stayed off or changed");
 }
 
 /// #291: a raw rectangle whose fill was turned off, then its outline double-clicked (the four

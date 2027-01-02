@@ -587,11 +587,18 @@ impl PaintMemory {
         }
         self.fills.insert(id, fill);
     }
-    pub(crate) fn remember_stroke(&mut self, id: ElementId, stroke: anicraft_doc::Stroke) {
-        if self.strokes.len() >= Self::MAX {
-            self.strokes.clear();
+    /// Past the bound, only the strokes of `selected` stay: those just turned off, all of them.
+    pub(crate) fn forget_other_strokes(&mut self, selected: &std::collections::HashSet<ElementId>) {
+        if self.strokes.len() > Self::MAX {
+            self.strokes.retain(|id, _| selected.contains(id));
         }
-        self.strokes.insert(id, stroke);
+    }
+}
+
+impl Session {
+    /// The stroke that turning strokes on again gives back to shape `id`.
+    pub fn remembered_stroke(&self, id: ElementId) -> Option<&anicraft_doc::Stroke> {
+        self.paint_memory.strokes.get(&id)
     }
 }
 

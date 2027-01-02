@@ -215,7 +215,7 @@ fn apply(s: &mut Session, p: &Value) -> Result<Value> {
             s.style.stroke = color;
             s.style.use_stroke = true;
             let changed = if selection && !s.selection.is_empty() {
-                s.each_layer(false, |s| crate::cmds_draw::set_stroke(s, &json!({"color": hex(color)})))?;
+                s.each_layer(false, |s| crate::cmds_draw::set_stroke(s, &json!({"color": hex(color)}), false))?;
                 s.selection.len()
             } else {
                 0

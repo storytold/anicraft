@@ -98,7 +98,7 @@ fn from_bytes(c: [u8; 4]) -> Rgba {
 
 /// Paints `paint` into `r`: a colour, a gradient's ramp, a bitmap's mark, or the empty field
 /// with a slash for no fill.
-fn paint_preview(p: &egui::Painter, r: Rect, paint: Option<&Paint>) {
+pub(crate) fn paint_preview(p: &egui::Painter, r: Rect, paint: Option<&Paint>) {
     match paint {
         None => {
             p.rect_filled(r, 0.0, T.field);

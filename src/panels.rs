@@ -227,7 +227,7 @@ fn tool_swatches(app: &mut App, ui: &mut egui::Ui) {
                 None => false,
             }
         } else {
-            crate::colour::popup_for(ui, &resp, resp.id.with("colour_popup"), &mut c, true, Some(&mut none))
+            crate::colour::popup_for(ui, &resp, resp.id.with("colour_popup"), &mut c, true, Some(&mut none)).is_some()
         };
         if picked {
             // No Colour toggled says which; a colour picked turns the colour back on.
@@ -1860,20 +1860,37 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
             if let Some(Paint::Bitmap { bitmap, .. }) = &sh.fill {
                 bitmap_row(app, ui, *bitmap, m.bitmap);
             }
-            let mut sc = rgba(sh.stroke.as_ref().map_or(app.s.style.stroke, |s| s.color));
-            let mut sw = sh.stroke.as_ref().map_or(app.s.style.stroke_width, |s| s.width);
+            // A raw shape's fill comes before its outline, so the first stroke of the selection.
+            let stroke = all.iter().find_map(|e| match &e.kind {
+                ElementKind::Shape(sh) => sh.stroke.clone(),
+                _ => None,
+            });
+            let held = stroke.as_ref().or_else(|| all.iter().find_map(|e| app.s.remembered_stroke(e.id)));
+            let mut sc = rgba(held.map_or(app.s.style.stroke, |s| s.color));
+            let mut sw = held.map_or(app.s.style.stroke_width, |s| s.width);
             row(ui, tr!("Stroke"), |ui| {
-                let r = crate::colour::button_alpha(ui, &mut sc);
-                if let Some(h) = crate::colour::hovered_swatch(ui.ctx(), &r).filter(|_| sh.stroke.is_some()) {
+                let mut none = stroke.is_none();
+                let (r, pick) = crate::colour::button_or_none(ui, &mut sc, &mut none);
+                if let Some(h) = crate::colour::hovered_swatch(ui.ctx(), &r).filter(|_| stroke.is_some()) {
                     app.preview_paint(PaintPreview::Stroke(with_alpha(h, f32::from(sc[3]) / 255.0)));
                 }
-                if r.named(tr!("Stroke colour")).on_hover_text(tr!("Stroke colour: click to pick the colour and how clear it is")).changed() {
-                    live(app, tr_noop!("Stroke colour"), "element.set_stroke", json!({"color": crate::colour::to_hex(sc, true)}));
+                r.named(tr!("Stroke colour")).on_hover_text(tr!("Stroke colour: click to pick the colour and how clear it is"));
+                match pick {
+                    // Chosen again, each stroke comes back as it was.
+                    Some(crate::colour::Pick::NoColour) => {
+                        app.run("element.set_stroke", json!({"on": !none}));
+                    }
+                    Some(crate::colour::Pick::Colour) => {
+                        let color = crate::colour::to_hex(sc, true);
+                        let edit = if stroke.is_some() { json!({"color": color}) } else { json!({"on": true, "color": color}) };
+                        live(app, tr_noop!("Stroke colour"), "element.set_stroke", edit);
+                    }
+                    None => {}
                 }
                 // On/off like the fill, so the width can stop at a hairline: dragging it all the
                 // way down lands on 0.1 instead of removing the stroke (#393). A width already
                 // below that (an import) shows as it is until it is changed.
-                let mut on = sh.stroke.is_some();
+                let mut on = stroke.is_some();
                 if crate::theme::checkbox(ui, &mut on, "").named(tr!("Stroke")).on_hover_text(tr!("Stroke on/off")).changed() {
                     app.run("element.set_stroke", json!({"on": on}));
                 }
@@ -1885,7 +1902,7 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
                 });
                 mixed(ui, m.stroke);
             });
-            if let Some(st) = &sh.stroke {
+            if let Some(st) = &stroke {
                 // The width profile, as Animate's Width menu: built-ins with a picture of each.
                 let current = st.profile.clone();
                 if let Some(pick) = profile_picker(ui, ProfileRow::Selection, current.as_ref(), m.profile) {
@@ -4111,7 +4128,20 @@ fn tool_props(app: &mut App, ui: &mut egui::Ui) {
     if !fills {
         row(ui, tr!("Stroke"), |ui| {
             let mut c = rgba(st.stroke);
-            if crate::colour::button_alpha(ui, &mut c).named(tr!("Stroke colour")).on_hover_text(tr!("Stroke colour: click to pick the colour and how clear it is")).changed() {
+            // The tools that only draw a line use its colour whatever the swatch says.
+            let mut none = !st.use_stroke;
+            let (swatch, pick) = if ink {
+                let swatch = crate::colour::button_alpha(ui, &mut c);
+                let pick = swatch.changed().then_some(crate::colour::Pick::Colour);
+                (swatch, pick)
+            } else {
+                crate::colour::button_or_none(ui, &mut c, &mut none)
+            };
+            swatch.named(tr!("Stroke colour")).on_hover_text(tr!("Stroke colour: click to pick the colour and how clear it is"));
+            if !ink && pick.is_some() {
+                st.use_stroke = !none;
+            }
+            if pick == Some(crate::colour::Pick::Colour) {
                 st.stroke = Rgba::new(f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, f32::from(c[3]) / 255.0);
             }
             if !ink {
@@ -5661,6 +5691,85 @@ mod tests {
         assert!(settle_fill_edit(&mut st, Some(crate::colour_panel::FillEdit::None(false)), false).is_none());
         assert!(st.use_fill, "a solid turns the fill on");
         assert!(matches!(st.fill_paint(), Paint::Solid(_)) && st.fill_paint.is_none(), "a solid replaces the kept gradient");
+    }
+
+    /// #1046: the Stroke swatch in Properties says No colour when there is none, for a shape tool
+    /// and for a selected shape, and its picker turns the stroke off and on again.
+    #[test]
+    fn the_stroke_swatch_in_properties_shows_and_sets_no_colour() {
+        use egui::accesskit::{Node, Role};
+        use egui::{Event, Modifiers, PointerButton, Pos2};
+        // A drawing tool, a drawing object, and raw artwork, whose fill has no stroke of its own.
+        for (selected, object) in [(false, true), (true, true), (true, false)] {
+            let ctx = egui::Context::default();
+            ctx.enable_accesskit();
+            let mut app = App::with_context(&ctx, Session::default(), Some(std::path::PathBuf::from("unused.png")));
+            app.show_panel(crate::dock::Panel::Properties);
+            if selected {
+                for (x, stroke) in [(40.0, "#00ff00"), (240.0, "#cc0000")] {
+                    let shape = json!({"x": x, "y": 40.0, "w": 80.0, "h": 60.0, "fill": "#336699", "stroke": stroke, "stroke_width": 6, "object": object});
+                    app.run("draw.rect", shape).expect("a rectangle");
+                }
+                app.run("edit.select_all", json!({})).expect("selected");
+            } else {
+                app.tool = Tool::Rect;
+                // Between two 8-bit values, as the Eyedropper can take it.
+                app.s.style.stroke = Rgba::new(0.301, 0.4, 0.5, 1.0);
+            }
+            let tool_colour = app.s.style.stroke;
+            let frame = |app: &mut App, events: Vec<Event>| -> Vec<Node> {
+                let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1200.0))), events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+                out.textures_delta.clear();
+                out.platform_output.accesskit_update.map(|u| u.nodes.into_iter().map(|(_, n)| n).collect()).unwrap_or_default()
+            };
+            let click_at = |app: &mut App, pos: Pos2| {
+                frame(app, vec![Event::PointerMoved(pos)]);
+                for pressed in [true, false] {
+                    frame(app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }]);
+                }
+                (0..4).map(|_| frame(app, vec![])).last().unwrap_or_default()
+            };
+            let click = |app: &mut App, node: &Node| {
+                let b = node.bounds().expect("on screen");
+                click_at(app, Pos2::new(((b.x0 + b.x1) * 0.5) as f32, ((b.y0 + b.y1) * 0.5) as f32))
+            };
+            // (The Tools panel's swatch has no value.)
+            let swatch = |nodes: &[Node]| {
+                nodes.iter().find(|n| n.role() == Role::ColorWell && n.label() == Some("Stroke colour") && n.value().is_some()).cloned().expect("the Stroke swatch in Properties")
+            };
+            let labelled = |nodes: &[Node], label: &str| nodes.iter().find(|n| n.label() == Some(label)).cloned().unwrap_or_else(|| panic!("{label}"));
+            let strokes = |app: &App| -> Vec<_> {
+                app.s.selected_elements().iter().filter_map(|(_, el)| if let ElementKind::Shape(sh) = &el.kind { sh.stroke.clone() } else { None }).collect()
+            };
+            let used = |app: &App| if selected { !strokes(app).is_empty() } else { app.s.style.use_stroke };
+
+            let nodes = (0..4).map(|_| frame(&mut app, vec![])).last().unwrap_or_default();
+            let (colour, before) = (swatch(&nodes).value().map(str::to_owned), strokes(&app));
+            assert!(used(&app) && colour.as_deref().is_some_and(|v| v.starts_with("Solid colour")), "selected: {selected}, object: {object}: {colour:?}");
+            let open = click(&mut app, &swatch(&nodes));
+            let nodes = click(&mut app, &labelled(&open, "No colour"));
+            assert!(!used(&app), "selected: {selected}: No colour turns the stroke off");
+            assert_eq!(swatch(&nodes).value(), Some("No colour"), "selected: {selected}");
+
+            let open = click(&mut app, &swatch(&nodes));
+            let nodes = click(&mut app, &labelled(&open, "No colour"));
+            assert!(used(&app), "selected: {selected}: No colour again turns it on");
+            assert_eq!(swatch(&nodes).value().map(str::to_owned), colour, "selected: {selected}, object: {object}");
+            assert_eq!(strokes(&app), before, "the strokes come back as they were");
+            assert_eq!(app.s.style.stroke, tool_colour, "the tool's colour is still exact");
+
+            let open = click(&mut app, &swatch(&nodes));
+            let nodes = click(&mut app, &labelled(&open, "No colour"));
+            let open = click(&mut app, &swatch(&nodes));
+            let grid = open.iter().find(|n| n.label().is_some_and(|label| label.starts_with("Colour swatches"))).and_then(|n| n.bounds()).expect("the swatches");
+            click_at(&mut app, crate::colour::green_swatch(grid));
+            assert!(used(&app), "selected: {selected}: a colour turns the stroke on");
+            assert_eq!(strokes(&app).len(), before.len(), "every shape has its stroke again");
+            let green = Rgba::new(0.0, 1.0, 0.0, 1.0);
+            let colours: Vec<Rgba> = if selected { strokes(&app).iter().map(|stroke| stroke.color).collect() } else { vec![app.s.style.stroke] };
+            assert!(colours.iter().all(|colour| *colour == green), "object: {object}: every stroke takes the colour, the one that had it too: {colours:?}");
+        }
     }
 
     /// The swatch's value tells No fill apart from a solid and from a gradient.

@@ -29,7 +29,7 @@ pub fn specs() -> Vec<CommandSpec> {
         c("element.translate", "Move", "", None, "{dx, dy, snap?, from?: [x, y]} moves the selection, on every layer; with `snap` (a distance) one of its corners or ends, or its box's corners or centre (the nearest to `from`), then snaps within that distance by the snap engine's priority (ADR 0076): a point, guide, line or fill edge of the rest, the grid, a whole pixel", true, translate),
         c("element.set_transform", "Transform", "", None, "{x?, y?, sx?, sy?, rotation? (degrees)} x and y place the registration point. A new scale or rotation alone is applied about a symbol instance's transformation point when it has one (modify.transformation_point), else about the registration point", true, |s, p| s.each_layer(true, |s| set_transform(s, p))),
         c("element.set_fill", "Fill Colour", "", None, "{color: \"#rrggbb\" | \"#rrggbbaa\" | null, or on: true | false, or alpha: 0..1 (alone: only the opacity of each selected solid fill, which keeps its colour; gradient and bitmap fills are left as they are → {changed})} (the alpha is the fill's own; 00 is a clear fill, not the same as null. on: false turns the fill off like null; on: true puts back the fill each shape had before, else the tool's fill colour. With only raw lines selected the fill goes to what they surround)", true, |s, p| s.each_layer(false, |s| set_fill(s, p))),
-        c("element.set_stroke", "Stroke", "", None, "{on?: true | false (false removes the stroke like color: null; true puts back the stroke each shape had before, else the tool's), color?: \"#rrggbb\" | \"#rrggbbaa\" | null, width?, profile?: uniform|taper_both|taper_start|taper_end|bulge|pinch | [[t, left, right], ..], cap?, join?, miter?, style?, dash?, dash_offset?, dot_spacing? (as stroke.set_style)}", true, |s, p| s.each_layer(false, |s| set_stroke(s, p))),
+        c("element.set_stroke", "Stroke", "", None, "{on?: true | false (false removes the stroke like color: null; true puts back the stroke each shape had before, else the tool's; alone, it leaves the shapes that had none as they are when another selected shape has or had one), color?: \"#rrggbb\" | \"#rrggbbaa\" | null, width?, profile?: uniform|taper_both|taper_start|taper_end|bulge|pinch | [[t, left, right], ..], cap?, join?, miter?, style?, dash?, dash_offset?, dot_spacing? (as stroke.set_style)}", true, set_strokes),
         c("element.set_alpha", "Alpha", "", None, "{alpha: 0..1} sets the alpha multiplier and keeps the rest of the colour effect (None becomes Alpha; Brightness and Tint become Advanced below 1)", true, |s, p| s.each_layer(true, |s| set_alpha(s, p))),
         c("element.set_color_effect", "Colour Effect", "", None, "{style?: none|brightness|tint|advanced|alpha (default: the style the values belong to, else each element's own), alpha? (%, 0..100), brightness? (%, -100..100), tint? (#rrggbb), tint_amount? (%, 0..100), red_multiplier?, green_multiplier?, blue_multiplier?, alpha_multiplier? (%, -100..100), red_offset?, green_offset?, blue_offset?, alpha_offset? (-255..255)} on every selected element (ADR 0056); values not given keep each element's own. A new style starts from the look it can keep: Advanced is exactly the effect before, Alpha keeps the opacity, Brightness and Tint start at 0 %. The camera has no opacity (no Alpha style, alpha multiplier or offset)", true, |s, p| s.each_layer(true, |s| set_color_effect(s, p))),
         c("element.set_blend", "Blending", "", None, "{mode: normal|layer|darken|multiply|lighten|screen|overlay|hardlight|add|subtract|difference|invert|alpha|erase} on the selected movie clip and button instances", true, |s, p| s.each_layer(false, |s| set_blend(s, p))),
@@ -599,7 +599,26 @@ fn set_fill_with(s: &mut Session, fill: &Switch, memory: &mut crate::PaintMemory
     Err(EngineError::State("the selected lines don't close off an area to fill; close the outline, or click inside it with the Paint Bucket".into()))
 }
 
-pub(crate) fn set_stroke(s: &mut Session, p: &Value) -> Result<Value> {
+/// `element.set_stroke` on the whole selection, whichever layers it is on.
+fn set_strokes(s: &mut Session, p: &Value) -> Result<Value> {
+    let only_back = brings_strokes_back(s, p);
+    let selected = s.selected_elements().iter().map(|(_, e)| e.id).collect();
+    let remembered = s.paint_memory.strokes.len();
+    let done = s.each_layer(false, |s| set_stroke(s, p, only_back))?;
+    if s.paint_memory.strokes.len() > remembered {
+        s.paint_memory.forget_other_strokes(&selected);
+    }
+    Ok(done)
+}
+
+/// Whether `p` only turns strokes on and a selected shape has, or had, one to go back to.
+fn brings_strokes_back(s: &Session, p: &Value) -> bool {
+    let has_or_had = |e: &anicraft_doc::Element| s.remembered_stroke(e.id).is_some() || matches!(&e.kind, ElementKind::Shape(sh) if sh.stroke.is_some());
+    *p == json!({"on": true}) && s.selected_elements().iter().any(|(_, e)| has_or_had(e))
+}
+
+/// The strokes of the selection on one layer. `only_back`: shapes that had none stay without.
+pub(crate) fn set_stroke(s: &mut Session, p: &Value, only_back: bool) -> Result<Value> {
     let on = opt_bool(p, "on")?;
     let remove = on == Some(false) || (on.is_none() && p.get("color").is_some_and(Value::is_null));
     let restore = on == Some(true);
@@ -613,14 +632,14 @@ pub(crate) fn set_stroke(s: &mut Session, p: &Value) -> Result<Value> {
     // Checked once up front, so a bad style param changes nothing.
     opt_stroke_style(p, &default.line, default.stroke_width)?;
     let mut memory = std::mem::take(&mut s.paint_memory);
-    let result = set_stroke_with(s, p, (remove, restore), (color, width, profile), &default, &mut memory);
+    let result = set_stroke_with(s, p, (remove, restore, only_back), (color, width, profile), &default, &mut memory);
     s.paint_memory = memory;
     result
 }
 
 type StrokeEdit = (Option<anicraft_doc::Rgba>, Option<f32>, Option<Option<anicraft_doc::WidthProfile>>);
 
-fn set_stroke_with(s: &mut Session, p: &Value, (remove, restore): (bool, bool), (color, width, profile): StrokeEdit, default: &crate::ToolStyle, memory: &mut crate::PaintMemory) -> Result<Value> {
+fn set_stroke_with(s: &mut Session, p: &Value, (remove, restore, only_back): (bool, bool, bool), (color, width, profile): StrokeEdit, default: &crate::ToolStyle, memory: &mut crate::PaintMemory) -> Result<Value> {
     let mut shapes = Vec::new();
     for e in s.selected_elements_mut()? {
         if let ElementKind::Shape(sh) = &mut e.kind {
@@ -640,12 +659,12 @@ fn set_stroke_with(s: &mut Session, p: &Value, (remove, restore): (bool, bool), 
         if remove {
             // Remembered, so the Stroke checkbox brings it back as it was (#393).
             if let Some(was) = sh.stroke.take() {
-                memory.remember_stroke(id, was);
+                memory.strokes.insert(id, was);
             }
             continue;
         }
         let remembered = if restore { memory.strokes.get(&id).cloned() } else { None };
-        if strokes_selected && sh.merge && sh.stroke.is_none() && remembered.is_none() {
+        if sh.stroke.is_none() && remembered.is_none() && (only_back || strokes_selected && sh.merge) {
             continue;
         }
         let mut st = sh.stroke.take().or(remembered).unwrap_or_else(|| default.new_stroke(default.stroke, default.stroke_width));
