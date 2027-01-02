@@ -119,6 +119,13 @@ fn fills_cut_the_outline_by_colour() {
     b.set_outline(vec![(Rgba::BLACK, String::new(), Path::rect(0.0, 0.0, 1.0, 1.0))]);
     assert!(b.fills.is_empty());
     assert_eq!(b.fill_paths().len(), 1);
+    // A linked block (its first characters are a line break in the link) with one piece outside
+    // the link: the piece stays without one.
+    b.url = "page.html".into();
+    b.set_outline(vec![(Rgba::BLACK, String::new(), Path::rect(0.0, 0.0, 1.0, 1.0))]);
+    assert_eq!(b.fill_paths()[0].1, "");
+    b.set_outline(vec![(Rgba::BLACK, "page.html".into(), Path::rect(0.0, 0.0, 1.0, 1.0))]);
+    assert_eq!((b.fills.len(), b.fill_paths()[0].1), (0, "page.html"));
     // Counts that don't add up never panic: the last fill takes the rest.
     let odd = TextBlock { fills: vec![TextFill { color: red, url: String::new(), cmds: 99 }, TextFill { color: red, url: String::new(), cmds: 0 }], outline: Arc::new(Path::rect(0.0, 0.0, 1.0, 1.0)), ..TextBlock::default() };
     assert_eq!(odd.fill_paths().iter().map(|p| p.2.cmds.len()).collect::<Vec<_>>(), vec![5, 0]);

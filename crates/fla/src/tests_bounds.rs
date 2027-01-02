@@ -396,7 +396,7 @@ fn crowded_shape(seed: u64, edges: usize) -> ShapeRecord {
         strokes: vec![Stroke::new(Rgba::new(0.0, 0.0, 1.0, 1.0), 1.0), Stroke::new(Rgba::new(0.0, 1.0, 0.0, 1.0), 2.0)],
         stroke_kinds: vec![crate::shape::StrokeKind::Solid; 2],
         edges: list,
-        approximations: Vec::new(),
+        approximations: Vec::new(), cubic_hints: true,
         end: 0,
     }
 }
