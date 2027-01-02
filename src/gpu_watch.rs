@@ -1073,7 +1073,17 @@ mod tests {
         );
         assert!(spawned.is_err());
         assert_eq!(failures, 1);
-        let successor = Session::begin(Some(&root), "after", None).unwrap().unwrap();
+        // The child that couldn't start can hold its copy of the lease a moment longer than
+        // `spawn` takes to fail, so wait briefly for the lease.
+        let mut successor = None;
+        for _ in 0..500 {
+            successor = Session::begin(Some(&root), "after", None).unwrap();
+            if successor.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let successor = successor.expect("the lease is free once no session owns it");
         assert!(!successor.previous_unclean());
         successor.finish(false).unwrap();
         original.finish(Some((latest, None, None)));
