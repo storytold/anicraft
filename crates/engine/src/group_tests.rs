@@ -594,3 +594,469 @@ fn groups_draw_their_colour_effect_and_fade_as_one() {
     let want = Affine::IDENTITY.mul(&g.transform).mul(&m.transform);
     assert_eq!(dl.items[0].transform.m, want.m);
 }
+
+/// Gives the first Library symbol a frame per width, each a box that wide.
+fn boxes(s: &mut Session, widths: &[f32]) {
+    let sym = Arc::make_mut(&mut s.doc.library[0]);
+    let l = Arc::make_mut(&mut sym.timeline.layers[0]);
+    let el = l.keyframes[0].elements[0].clone();
+    l.keyframes = (0..).zip(widths).map(|(i, &w)| {
+        let mut el = (*el).clone();
+        let ElementKind::Shape(sh) = &mut el.kind else { panic!("shape") };
+        sh.path = Arc::new(anicraft_geom::Path::rect(0.0, 0.0, w, 20.0));
+        let mut k = anicraft_doc::Keyframe::new(i, 1);
+        k.elements = vec![Arc::new(el)];
+        Arc::new(k)
+    }).collect();
+}
+
+/// What the player shows: where each drawn item is across the stage, and its path.
+fn played(s: &Session, st: &anicraft_doc::player::PlayerState) -> Vec<(f32, Arc<anicraft_geom::Path>)> {
+    anicraft_doc::evaluate_player(&s.doc, st).items.iter().map(|i| (i.transform.m[4], i.path.clone())).collect()
+}
+
+/// #1090: the player knows an instance by its ids, so a copied group needs its own inside too.
+#[test]
+fn a_button_in_a_group_reacts_without_its_copies() {
+    use anicraft_doc::player::{Event, NoScripts, start, step};
+    for how in ["duplicate", "paste", "paste frames", "break apart", "break apart to layers"] {
+        let mut s = Session::default();
+        run(&mut s, "draw.rect", json!({"x": 100, "y": 100, "w": 20, "h": 20, "stroke": null}));
+        run(&mut s, "modify.convert_to_symbol", json!({"name": "Button", "kind": "button"}));
+        // Wider under the pointer.
+        boxes(&mut s, &[20.0, 40.0]);
+        // (In a group in a group.)
+        run(&mut s, "modify.group", json!({}));
+        run(&mut s, "modify.group", json!({}));
+        let right = json!({"dx": 300, "dy": 0});
+        match how {
+            "duplicate" => {
+                run(&mut s, "edit.duplicate", right);
+            }
+            "paste" => {
+                run(&mut s, "edit.copy", json!({}));
+                run(&mut s, "edit.paste_in_place", json!({}));
+                run(&mut s, "element.translate", right);
+            }
+            "paste frames" => {
+                run(&mut s, "timeline.copy_frames", json!({"frame": 0}));
+                let layer = run(&mut s, "layer.new", json!({}))["layer"].clone();
+                run(&mut s, "timeline.paste_frames", json!({"layer": layer, "frame": 0}));
+                run(&mut s, "timeline.remove_frame", json!({"layer": layer, "frame": 1}));
+                let pasted = s.elements_on(s.layer)[0].id.0;
+                run(&mut s, "element.select", json!({"ids": [pasted]}));
+                run(&mut s, "element.translate", right);
+            }
+            // Two instances of a symbol that holds the group.
+            _ => {
+                run(&mut s, "modify.convert_to_symbol", json!({"name": "Panel"}));
+                run(&mut s, "edit.duplicate", right);
+                if how == "break apart" {
+                    run(&mut s, "edit.select_all", json!({}));
+                    run(&mut s, "modify.break_apart", json!({}));
+                } else {
+                    let layer = s.layer;
+                    for id in s.elements_on(layer).iter().map(|e| e.id.0).collect::<Vec<_>>() {
+                        s.layer = layer;
+                        run(&mut s, "element.select", json!({"ids": [id]}));
+                        run(&mut s, "modify.break_apart_to_layers", json!({}));
+                    }
+                }
+            }
+        }
+        let up = start(&s.doc, &mut NoScripts);
+        let over = step(&s.doc, &up.state, &[Event::Move(Vec2::new(110.0, 110.0))], &mut NoScripts);
+        let (up, over) = (played(&s, &up.state), played(&s, &over.state));
+        assert_eq!((up.len(), over.len()), (2, 2), "{how}");
+        let changed: Vec<f32> = up.iter().zip(&over).filter(|(a, b)| a != b).map(|(a, _)| a.0).collect();
+        assert_eq!(changed, [110.0], "{how}: only the button under the pointer changes");
+    }
+}
+
+/// How `clip_on_two_keyframes` holds its clip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Held {
+    Bare,
+    Grouped,
+    /// In one group on the first keyframe and in another on the second.
+    Regrouped,
+    /// In a group on the second keyframe only.
+    GroupedLater,
+    /// In a group in a group.
+    Nested,
+}
+
+/// A movie clip on keyframes at frames 0 and 2 of 4.
+fn clip_on_two_keyframes(held: Held) -> Session {
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 100, "y": 100, "w": 20, "h": 20, "stroke": null}));
+    run(&mut s, "modify.convert_to_symbol", json!({"name": "Clip", "kind": "movie_clip"}));
+    boxes(&mut s, &[10.0, 20.0, 30.0, 40.0]);
+    if matches!(held, Held::Grouped | Held::Regrouped | Held::Nested) {
+        run(&mut s, "modify.group", json!({}));
+    }
+    if held == Held::Nested {
+        run(&mut s, "modify.group", json!({}));
+    }
+    run(&mut s, "timeline.insert_frame", json!({"frame": 0, "count": 3}));
+    run(&mut s, "timeline.insert_keyframe", json!({"frame": 2}));
+    if matches!(held, Held::Regrouped | Held::GroupedLater) {
+        run(&mut s, "timeline.goto", json!({"frame": 2}));
+        run(&mut s, "edit.select_all", json!({}));
+        if held == Held::Regrouped {
+            run(&mut s, "modify.ungroup", json!({}));
+        }
+        run(&mut s, "modify.group", json!({}));
+    }
+    s
+}
+
+/// The ids on `layer`'s keyframe at `frame`, those inside its groups too.
+fn ids_at(s: &Session, layer: anicraft_doc::LayerId, frame: u32) -> Vec<ElementId> {
+    fn within(e: &Element) -> Vec<ElementId> {
+        std::iter::once(e.id).chain(e.kind.group_members().iter().flat_map(|m| within(m))).collect()
+    }
+    let k = s.timeline().layer(layer).and_then(|l| l.keyframe_at(frame)).unwrap_or_else(|| panic!("no keyframe"));
+    k.elements.iter().flat_map(|e| within(e)).collect()
+}
+
+fn all_differ(ids: &[ElementId]) -> bool {
+    ids.iter().collect::<std::collections::HashSet<_>>().len() == ids.len()
+}
+
+#[test]
+fn a_clip_plays_on_across_the_keyframes_it_was_pasted_with() {
+    use anicraft_doc::player::{NoScripts, start, step};
+    // The last copies on one frame, and pastes onto every keyframe.
+    for how in ["timeline.copy_frames", "frames.copy", "edit.copy"] {
+        for held in [Held::Grouped, Held::Regrouped, Held::GroupedLater, Held::Nested, Held::Bare] {
+            let mut s = clip_on_two_keyframes(held);
+            run(&mut s, "timeline.goto", json!({"frame": 0}));
+            run(&mut s, "edit.select_all", json!({}));
+            run(&mut s, how, json!({"frame": 0, "count": 4, "first": 0, "last": 3}));
+            if how == "timeline.copy_frames" {
+                let layer = run(&mut s, "layer.new", json!({}))["layer"].clone();
+                run(&mut s, "timeline.paste_frames", json!({"layer": layer, "frame": 0}));
+            } else {
+                run(&mut s, "frames.paste", json!({"first": 0, "last": 3}));
+            }
+            let mut now = start(&s.doc, &mut NoScripts);
+            for frame in 0..4 {
+                let shown = played(&s, &now.state);
+                assert!(shown.len() == 2 && shown[0] == shown[1], "{how}, {held:?}, frame {frame}: the pasted clip is where the original is");
+                now = step(&s.doc, &now.state, &[], &mut NoScripts);
+            }
+        }
+    }
+}
+
+/// How wide the one clip on the stage is on each of the 4 frames: 10, 20, 30, 40 if it plays on.
+fn widths(s: &Session) -> Vec<f32> {
+    use anicraft_doc::player::{NoScripts, start, step};
+    let mut now = start(&s.doc, &mut NoScripts);
+    let mut out = Vec::new();
+    for _ in 0..4 {
+        out.extend(played(s, &now.state).iter().map(|(_, path)| path.bounds().width()));
+        now = step(&s.doc, &now.state, &[], &mut NoScripts);
+    }
+    out
+}
+
+#[test]
+fn a_clip_plays_on_when_its_symbol_is_broken_apart_to_layers() {
+    for held in [Held::Grouped, Held::Regrouped, Held::GroupedLater, Held::Nested, Held::Bare] {
+        let mut s = clip_on_two_keyframes(held);
+        run(&mut s, "timeline.goto", json!({"frame": 0}));
+        run(&mut s, "modify.layers_to_symbol", json!({}));
+        run(&mut s, "edit.select_all", json!({}));
+        run(&mut s, "modify.break_apart_to_layers", json!({}));
+        assert_eq!(widths(&s), [10.0, 20.0, 30.0, 40.0], "{held:?}");
+    }
+}
+
+/// Break Apart takes a group apart without copying it, so what its own groups hold keeps its ids
+/// and plays on into the next keyframe.
+#[test]
+fn a_clip_in_a_nested_group_plays_on_when_the_outer_group_is_broken_apart() {
+    let mut s = clip_on_two_keyframes(Held::Grouped);
+    for f in [0, 2] {
+        run(&mut s, "timeline.goto", json!({"frame": f}));
+        run(&mut s, "edit.select_all", json!({}));
+        run(&mut s, "modify.group", json!({}));
+    }
+    run(&mut s, "timeline.goto", json!({"frame": 0}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "modify.break_apart", json!({}));
+    assert_eq!(widths(&s), [10.0, 20.0, 30.0, 40.0]);
+}
+
+/// Keyframes that don't line up: one of the copies shares its new keyframe with other artwork,
+/// and the clip is still one clip on both.
+#[test]
+fn a_clip_stays_one_clip_when_other_artwork_lands_beside_it() {
+    let mut s = clip_on_two_keyframes(Held::Grouped);
+    let from = s.layer;
+    // Frame 0: other artwork alone. Frames 1 and 2: the clip.
+    run(&mut s, "timeline.insert_keyframe", json!({"frame": 1}));
+    run(&mut s, "timeline.goto", json!({"frame": 0}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "edit.delete", json!({}));
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 9, "h": 9, "object": true}));
+    assert_eq!(ids_at(&s, from, 1), ids_at(&s, from, 2));
+    run(&mut s, "frames.copy", json!({"first": 0, "last": 3}));
+    run(&mut s, "layer.new", json!({}));
+    run(&mut s, "timeline.insert_keyframe", json!({"frame": 2}));
+    run(&mut s, "frames.paste", json!({"first": 0, "last": 3}));
+    let (first, second) = (ids_at(&s, s.layer, 0), ids_at(&s, s.layer, 2));
+    assert_eq!((first.len(), second.len()), (3, 2));
+    assert_eq!(first[1..], second[..], "the same group and clip on both");
+}
+
+/// A clip copied from two keyframes, pasted where one keyframe covers both frames, is two clips.
+#[test]
+fn copies_pasted_onto_one_keyframe_share_no_ids() {
+    for (held, each) in [(Held::Grouped, 2), (Held::Regrouped, 2), (Held::Nested, 3), (Held::Bare, 1)] {
+        let mut s = clip_on_two_keyframes(held);
+        run(&mut s, "frames.copy", json!({"first": 0, "last": 3}));
+        run(&mut s, "layer.new", json!({}));
+        run(&mut s, "frames.paste", json!({"first": 0, "last": 3}));
+        let ids = ids_at(&s, s.layer, 0);
+        assert!(ids.len() == 2 * each && all_differ(&ids), "{held:?}: {ids:?}");
+    }
+}
+
+/// Files saved before #1090 hold groups with the same ids inside. Copied together they come out
+/// apart, and each stays itself on every keyframe.
+#[test]
+fn groups_saved_with_the_same_ids_inside_are_copied_apart() {
+    for how in ["edit.duplicate", "edit.copy", "timeline.copy_frames", "frames.copy"] {
+        let mut s = clip_on_two_keyframes(Held::Grouped);
+        let layer = s.layer;
+        for f in [0, 2] {
+            s.frame = f;
+            let els = &mut s.editable_keyframe().unwrap_or_else(|e| panic!("{e}")).elements;
+            let mut twin = (*els[0]).clone();
+            twin.id = ElementId(900);
+            // In front on the first keyframe, behind on the second.
+            els.insert(if f == 0 { 1 } else { 0 }, Arc::new(twin));
+        }
+        assert!(!all_differ(&ids_at(&s, layer, 2)));
+        run(&mut s, "edit.select_all", json!({}));
+        if how == "edit.duplicate" {
+            run(&mut s, "modify.group", json!({}));
+        }
+        run(&mut s, how, json!({"frame": 0, "count": 4, "first": 0, "last": 3}));
+        let copies = |s: &Session, f| ids_at(s, layer, f).split_off(if how == "timeline.copy_frames" { 0 } else { 4 });
+        match how {
+            "edit.duplicate" => {
+                run(&mut s, "modify.ungroup", json!({}));
+                let ids = ids_at(&s, layer, 2);
+                assert!(ids.len() == 9 && all_differ(&ids[5..]), "{how}: {ids:?}");
+            }
+            "edit.copy" => {
+                run(&mut s, "edit.paste_in_place", json!({}));
+                let ids = copies(&s, 2);
+                assert!(ids.len() == 4 && all_differ(&ids), "{how}: {ids:?}");
+            }
+            _ => {
+                run(&mut s, if how == "frames.copy" { "frames.paste" } else { "timeline.paste_frames" }, json!({"first": 0, "last": 3, "layer": layer.0, "frame": 0}));
+                let (first, second) = (copies(&s, 0), copies(&s, 2));
+                assert!(first.len() == 4 && all_differ(&first), "{how}: {first:?}");
+                assert_eq!([&first[2..], &first[..2]].concat(), second, "{how}: each group and its clip, now the other way round");
+            }
+        }
+    }
+}
+
+/// The second group only comes in on the later keyframe, behind the first or on a layer above. It
+/// is copied before the first there, and must not take over its clip.
+#[test]
+fn a_group_that_comes_in_later_does_not_take_over_a_clip() {
+    for above in [false, true] {
+        for how in ["timeline.copy_frames", "frames.copy"] {
+            let mut s = clip_on_two_keyframes(Held::Grouped);
+            let one = s.layer;
+            let mut twin = (*s.elements_on(one)[0]).clone();
+            twin.id = ElementId(900);
+            if above {
+                run(&mut s, "layer.new", json!({}));
+                run(&mut s, "timeline.insert_keyframe", json!({"frame": 2}));
+            }
+            let two = s.layer;
+            s.frame = 2;
+            s.editable_keyframe().unwrap_or_else(|e| panic!("{e}")).elements.insert(0, Arc::new(twin));
+            let layers = if above { vec![two.0, one.0] } else { vec![one.0] };
+            run(&mut s, how, json!({"frame": 0, "count": 4, "first": 0, "last": 3, "layers": layers}));
+            run(&mut s, if how == "frames.copy" { "frames.paste" } else { "timeline.paste_frames" }, json!({"first": 0, "last": 3, "layer": two.0, "frame": 0}));
+            let from = |f| if how == "frames.copy" { ids_at(&s, one, f).len() / 2 } else { 0 };
+            let (first, second) = (ids_at(&s, one, 0).split_off(from(0)), ids_at(&s, one, 2).split_off(from(2)));
+            assert!(second.ends_with(&first), "{how}, above {above}: {first:?}, then {second:?}");
+            assert!(all_differ(&second));
+            if above {
+                let other = ids_at(&s, two, 2);
+                assert!(other.iter().rev().take(2).all(|id| !second.contains(id)), "{how}: {other:?} beside {second:?}");
+            }
+        }
+    }
+}
+
+/// The same inside a group: one of its groups only comes in on the later keyframe.
+#[test]
+fn a_nested_group_that_comes_in_later_does_not_take_over_a_clip() {
+    for how in ["timeline.copy_frames", "frames.copy"] {
+        for at in [0, 1] {
+            let mut s = clip_on_two_keyframes(Held::Nested);
+            s.frame = 2;
+            let outer = Arc::make_mut(&mut s.editable_keyframe().unwrap_or_else(|e| panic!("{e}")).elements[0]);
+            let ElementKind::Group { members } = &mut outer.kind else { panic!("group") };
+            let inside = &mut Arc::make_mut(&mut Arc::make_mut(&mut members.layers[0]).keyframes[0]).elements;
+            let mut twin = (*inside[0]).clone();
+            twin.id = ElementId(900);
+            inside.insert(at, Arc::new(twin));
+            run(&mut s, how, json!({"frame": 0, "count": 4, "first": 0, "last": 3}));
+            let layer = run(&mut s, "layer.new", json!({}))["layer"].clone();
+            run(&mut s, "timeline.insert_keyframe", json!({"frame": 2}));
+            run(&mut s, if how == "frames.copy" { "frames.paste" } else { "timeline.paste_frames" }, json!({"first": 0, "last": 3, "layer": layer, "frame": 0}));
+            let (first, mut second) = (ids_at(&s, s.layer, 0), ids_at(&s, s.layer, 2));
+            assert!(second.len() == 5 && all_differ(&second), "{how}: {second:?}");
+            // Without the newcomer and its clip.
+            second.drain(if at == 0 { 1..3 } else { 3..5 });
+            assert_eq!(first, second, "{how}, newcomer at {at}");
+        }
+    }
+}
+
+/// The same on another layer inside the group, below the first or above it.
+#[test]
+fn a_clip_on_another_layer_of_a_group_does_not_take_over_a_clip() {
+    for how in ["timeline.copy_frames", "frames.copy"] {
+        for at in [0, 1] {
+            let mut s = clip_on_two_keyframes(Held::Grouped);
+            s.frame = 2;
+            let group = Arc::make_mut(&mut s.editable_keyframe().unwrap_or_else(|e| panic!("{e}")).elements[0]);
+            let ElementKind::Group { members } = &mut group.kind else { panic!("group") };
+            let mut other = (*members.layers[0]).clone();
+            other.id = anicraft_doc::LayerId(900);
+            members.layers.insert(at, Arc::new(other));
+            run(&mut s, how, json!({"frame": 0, "count": 4, "first": 0, "last": 3}));
+            let layer = run(&mut s, "layer.new", json!({}))["layer"].clone();
+            run(&mut s, "timeline.insert_keyframe", json!({"frame": 2}));
+            run(&mut s, if how == "frames.copy" { "frames.paste" } else { "timeline.paste_frames" }, json!({"first": 0, "last": 3, "layer": layer, "frame": 0}));
+            let (first, mut second) = (ids_at(&s, s.layer, 0), ids_at(&s, s.layer, 2));
+            assert!(second.len() == 3 && all_differ(&second), "{how}: {second:?}");
+            // Without the newcomer: the layer below comes first.
+            second.remove(if at == 0 { 2 } else { 1 });
+            assert_eq!(first, second, "{how}, new layer at {at}");
+        }
+    }
+}
+
+/// Alt-dragging frames copies them with their ids, so a clip can be on two layers at once. Copied
+/// together, the clip below still plays on, and the one above is another.
+#[test]
+fn a_clip_plays_on_below_an_alt_dragged_copy_of_it() {
+    for how in ["timeline.copy_frames", "frames.copy"] {
+        for held in [Held::Grouped, Held::Regrouped, Held::GroupedLater, Held::Nested, Held::Bare] {
+            for by in [1, 3] {
+                let mut s = clip_on_two_keyframes(held);
+                let below = s.layer;
+                let above = anicraft_doc::LayerId(run(&mut s, "layer.new", json!({}))["layer"].as_u64().unwrap_or_default());
+                // The first keyframe also on the layer above, for one frame.
+                run(&mut s, "timeline.move_spans", json!({"layer": below.0, "from": 0, "by": by, "layer_by": -1, "copy": true}));
+                run(&mut s, "timeline.remove_frame", json!({"layer": above.0, "frame": by + 1}));
+                assert_eq!(ids_at(&s, above, by), ids_at(&s, below, 0));
+                run(&mut s, how, json!({"frame": 0, "count": 4, "first": 0, "last": 3, "layers": [above.0, below.0]}));
+                run(&mut s, if how == "frames.copy" { "frames.paste" } else { "timeline.paste_frames" }, json!({"first": 0, "last": 3, "layer": above.0, "frame": 0}));
+                let clip = |layer, f| ids_at(&s, layer, f).pop();
+                assert_eq!(clip(below, 0), clip(below, 2), "{how}, {held:?}, by {by}: the same clip on both keyframes");
+                assert_ne!(clip(above, by), clip(below, by), "{how}, {held:?}, by {by}: another clip above");
+            }
+        }
+    }
+}
+
+/// The same with a long span: what starts under it, after a shorter one is over, is on together
+/// with it.
+#[test]
+fn a_clip_is_copied_apart_from_one_that_started_long_before() {
+    let mut s = Session::default();
+    let bare = s.layer;
+    run(&mut s, "layer.new", json!({}));
+    let short = s.layer;
+    run(&mut s, "layer.new", json!({}));
+    let long = s.layer;
+    run(&mut s, "draw.rect", json!({"x": 100, "y": 100, "w": 20, "h": 20, "stroke": null}));
+    run(&mut s, "modify.convert_to_symbol", json!({"name": "Clip", "kind": "movie_clip"}));
+    run(&mut s, "modify.group", json!({}));
+    for (by, layer_by) in [(3, 1), (6, 2)] {
+        run(&mut s, "timeline.move_spans", json!({"layer": long.0, "from": 0, "by": by, "layer_by": layer_by, "copy": true}));
+    }
+    run(&mut s, "timeline.insert_frame", json!({"layer": long.0, "frame": 0, "count": 9}));
+    s.layer = bare;
+    run(&mut s, "timeline.goto", json!({"frame": 6}));
+    let group = ids_at(&s, bare, 6)[0].0;
+    run(&mut s, "element.select", json!({"ids": [group]}));
+    run(&mut s, "modify.ungroup", json!({}));
+    assert_eq!(ids_at(&s, long, 6)[1..], ids_at(&s, bare, 6));
+    run(&mut s, "timeline.copy_frames", json!({"frame": 0, "count": 10, "layers": [long.0, short.0, bare.0]}));
+    run(&mut s, "timeline.paste_frames", json!({"layer": long.0, "frame": 0}));
+    let ids = [ids_at(&s, long, 6), ids_at(&s, bare, 6)].concat();
+    assert!(ids.len() == 3 && all_differ(&ids), "{ids:?}");
+}
+
+#[test]
+fn stretches_of_frames_are_joined() {
+    let mut on = crate::cmds_group::Frames::default();
+    for frames in [0..10, 2..3, 12..14, 10..12, 20..21] {
+        on.add(&frames);
+    }
+    assert_eq!(on.stretches().collect::<Vec<_>>(), [0..14, 20..21]);
+    assert!(on.meet(&(4..5)) && !on.meet(&(14..20)), "after a short stretch inside a long one");
+}
+
+/// The same on two layers, where the second group starts while the first is showing.
+#[test]
+fn groups_with_the_same_ids_inside_are_copied_apart_across_layers() {
+    for how in ["timeline.copy_frames", "frames.copy"] {
+        let mut s = clip_on_two_keyframes(Held::Grouped);
+        let one = s.layer;
+        let mut twin = (*s.elements_on(one)[0]).clone();
+        twin.id = ElementId(900);
+        run(&mut s, "layer.new", json!({}));
+        let two = s.layer;
+        run(&mut s, "timeline.insert_keyframe", json!({"frame": 1}));
+        s.frame = 1;
+        s.editable_keyframe().unwrap_or_else(|e| panic!("{e}")).elements.push(Arc::new(twin));
+        run(&mut s, how, json!({"frame": 0, "count": 4, "first": 0, "last": 3, "layers": [two.0, one.0]}));
+        run(&mut s, if how == "frames.copy" { "frames.paste" } else { "timeline.paste_frames" }, json!({"first": 0, "last": 3, "layer": two.0, "frame": 0}));
+        let skip = if how == "frames.copy" { 2 } else { 0 };
+        for f in 1..4 {
+            let ids = [ids_at(&s, one, f).split_off(skip), ids_at(&s, two, f).split_off(skip)].concat();
+            assert!(ids.len() == 4 && all_differ(&ids), "{how}, frame {f}: {ids:?}");
+        }
+    }
+}
+
+/// A motion tween moves the object it names, so it follows that object's new id.
+#[test]
+fn a_copied_motion_tween_names_the_copied_object() {
+    for how in ["paste frames", "break apart to layers"] {
+        let mut s = Session::default();
+        run(&mut s, "draw.rect", json!({"x": 100, "y": 100, "w": 20, "h": 20, "stroke": null}));
+        run(&mut s, "modify.convert_to_symbol", json!({"name": "Clip", "kind": "movie_clip"}));
+        run(&mut s, "timeline.insert_frame", json!({"frame": 0, "count": 3}));
+        run(&mut s, "timeline.create_motion_tween", json!({"frame": 0}));
+        let from = s.layer;
+        if how == "paste frames" {
+            run(&mut s, "timeline.copy_frames", json!({"frame": 0, "count": 4}));
+            let layer = run(&mut s, "layer.new", json!({}))["layer"].clone();
+            run(&mut s, "timeline.paste_frames", json!({"layer": layer, "frame": 0}));
+        } else {
+            run(&mut s, "modify.layers_to_symbol", json!({}));
+            run(&mut s, "edit.select_all", json!({}));
+            run(&mut s, "modify.break_apart_to_layers", json!({}));
+        }
+        let tweens: Vec<_> = s.timeline().layers.iter().filter(|l| l.id != from).flat_map(|l| &l.keyframes).filter_map(|k| k.motion.as_ref().map(|m| (m.target, k.elements[0].id))).collect();
+        assert!(tweens.len() == 1 && tweens[0].0 == tweens[0].1, "{how}: {tweens:?}");
+    }
+}

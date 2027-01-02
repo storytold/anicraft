@@ -14,7 +14,8 @@ use anicraft_doc::{ColorEffect, Element, ElementId, ElementKind, LayerId, MAX_GR
 use anicraft_geom::planar::{self, Item};
 use anicraft_geom::{Affine, FillRule, Path, Rect, Vec2};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
 use std::sync::Arc;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -107,6 +108,125 @@ fn recenter(center: Vec2, members: Vec<Arc<Element>>) -> (Affine, Vec<Arc<Elemen
         })
         .collect();
     (Affine::translate(center.x, center.y), members)
+}
+
+/// The new ids one command gives the objects it copies, those inside groups too. The player and
+/// the data bindings tell instances apart by id, so a copy that kept one would react with its
+/// original.
+///
+/// An id that comes again on later frames is the same instance there, so it becomes the same new
+/// id and a clip plays on. One that comes twice on the same frame is two instances: they get an id
+/// each. So do two places (a layer, the groups in it and their layers) that hold the same id and
+/// are on together anywhere, as Alt-dragged frames do, and groups in a file from before #1090.
+#[derive(Default)]
+pub(crate) struct NewIds {
+    /// Every place an object is copied from, as a path of layers, groups and objects: each by
+    /// what holds it (`None` for a layer of the timeline) and its id there.
+    places: HashMap<(Option<usize>, u64), usize>,
+    /// Which of `ids` the object at each place gets: more than one when it comes twice on a frame.
+    given: HashMap<usize, Vec<usize>>,
+    ids: Vec<NewId>,
+}
+
+#[derive(Default)]
+struct NewId {
+    id: Option<ElementId>,
+    /// The frames it is on so far.
+    on: Frames,
+}
+
+/// Stretches of frames that don't touch: where each ends, by its first frame.
+#[derive(Default)]
+pub(crate) struct Frames(BTreeMap<u32, u32>);
+
+impl Frames {
+    pub(crate) fn add(&mut self, frames: &Range<u32>) {
+        let (mut start, mut end) = (frames.start, frames.end);
+        while let Some((&from, &to)) = self.0.range(..=end).next_back().filter(|&(_, &to)| to >= start) {
+            self.0.remove(&from);
+            (start, end) = (start.min(from), end.max(to));
+        }
+        self.0.insert(start, end);
+    }
+
+    pub(crate) fn meet(&self, frames: &Range<u32>) -> bool {
+        self.0.range(..frames.end).next_back().is_some_and(|(_, &end)| end > frames.start)
+    }
+
+    pub(crate) fn stretches(&self) -> impl Iterator<Item = Range<u32>> + '_ {
+        self.0.iter().map(|(&start, &end)| start..end)
+    }
+}
+
+impl NewIds {
+    /// For a copy onto several keyframes: every object it copies, with the layer it is from and
+    /// the frames it goes on.
+    pub(crate) fn across<'a>(copies: impl IntoIterator<Item = (u64, &'a Element, Range<u32>)>) -> Self {
+        let mut new = Self::default();
+        let mut found: BTreeMap<usize, (ElementId, Frames)> = BTreeMap::new();
+        for (layer, e, frames) in copies {
+            let mut todo = vec![(new.place(None, layer), e)];
+            while let Some((holder, e)) = todo.pop() {
+                let at = new.place(Some(holder), e.id.0);
+                found.entry(at).or_insert_with(|| (e.id, Frames::default())).1.add(&frames);
+                if let ElementKind::Group { members } = &e.kind {
+                    for l in &members.layers {
+                        let layer = new.place(Some(at), l.id.0);
+                        todo.extend(l.keyframes.iter().flat_map(|k| &k.elements).map(|e| (layer, &**e)));
+                    }
+                }
+            }
+        }
+        // An object can change places between keyframes (a clip that is in a group on some only),
+        // so places that are never on together share its new id, the first ones first.
+        let mut found: Vec<_> = found.into_iter().collect();
+        found.sort_by_key(|(_, (_, on))| on.0.first_key_value().map(|(&start, _)| start));
+        let mut shared: HashMap<ElementId, Vec<(usize, Frames)>> = HashMap::new();
+        for (at, (old, on)) in found {
+            let known = shared.entry(old).or_default();
+            let n = if let Some((n, taken)) = known.iter_mut().find(|(_, taken)| !on.stretches().any(|f| taken.meet(&f))) {
+                on.stretches().for_each(|f| taken.add(&f));
+                *n
+            } else {
+                known.push((new.ids.len(), on));
+                new.ids.push(NewId::default());
+                new.ids.len() - 1
+            };
+            new.given.insert(at, vec![n]);
+        }
+        new
+    }
+
+    fn place(&mut self, holder: Option<usize>, id: u64) -> usize {
+        let next = self.places.len();
+        *self.places.entry((holder, id)).or_insert(next)
+    }
+
+    /// Gives `e`, a copy from `layer` that goes on `frames`, and everything inside it their new ids.
+    pub(crate) fn renew(&mut self, doc: &mut anicraft_doc::Document, layer: u64, e: &mut Element, frames: &Range<u32>) {
+        let mut todo = vec![(self.place(None, layer), e)];
+        while let Some((holder, e)) = todo.pop() {
+            let at = self.place(Some(holder), e.id.0);
+            let given = self.given.entry(at).or_default();
+            let free = given.iter().copied().find(|&n| self.ids.get(n).is_some_and(|n| !n.on.meet(frames)));
+            let n = free.unwrap_or(self.ids.len());
+            if n == self.ids.len() {
+                self.ids.push(NewId::default());
+                given.push(n);
+            }
+            if let Some(n) = self.ids.get_mut(n) {
+                n.on.add(frames);
+                e.id = *n.id.get_or_insert_with(|| ElementId(doc.alloc_id()));
+            }
+            if let ElementKind::Group { members } = &mut e.kind {
+                for l in &mut members.layers {
+                    let layer = self.place(Some(at), l.id.0);
+                    let keys = Arc::make_mut(l).keyframes.iter_mut().map(Arc::make_mut);
+                    todo.extend(keys.flat_map(|k| &mut k.elements).map(|e| (layer, Arc::make_mut(e))));
+                }
+            }
+        }
+    }
 }
 
 fn group(s: &mut Session, _: &Value) -> Result<Value> {

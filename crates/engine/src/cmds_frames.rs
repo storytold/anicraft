@@ -16,7 +16,6 @@ use crate::cmds_timeline::{count_param, insert_keyframe_at, remove_frame, shift_
 use crate::{CommandSpec, EngineError, MAX_FRAME, Result, Session};
 use anicraft_doc::{Element, ElementId, Keyframe, Layer, LayerId};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::sync::Arc;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -123,9 +122,10 @@ fn paste_frames(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut row = s.timeline().layers.iter().position(|l| l.id == top).ok_or_else(|| EngineError::State(format!("no layer with id {}", top.0)))?;
     let map = crate::transfer::bring(s, &clip.carried);
-    let mut remap: HashMap<ElementId, ElementId> = HashMap::new();
+    let keys = (0..).zip(&clip.layers).flat_map(|(from, l)| l.keys.iter().map(move |k| (from, k)));
+    let mut ids = crate::cmds_group::NewIds::across(keys.flat_map(|(from, k)| k.elements.iter().map(move |e| (from, &**e, k.start + frame..k.end() + frame))));
     let mut pasted = Vec::new();
-    for sl in &clip.layers {
+    for (from, sl) in (0..).zip(&clip.layers) {
         // Missing layers below are created, named after the copied ones.
         if s.timeline().layers.get(row).is_none() {
             if s.timeline().layers.len() >= 1000 {
@@ -144,13 +144,13 @@ fn paste_frames(s: &mut Session, p: &Value) -> Result<Value> {
             let mut k = (**k).clone();
             k.start += frame;
             map.keyframe(&mut k);
+            let target = k.motion.as_ref().and_then(|m| m.target_index(&k.elements));
+            let frames = k.start..k.end();
             for e in &mut k.elements {
-                let old = e.id;
-                let new = *remap.entry(old).or_insert_with(|| ElementId(s.doc.alloc_id()));
-                Arc::make_mut(e).id = new;
+                ids.renew(&mut s.doc, from, Arc::make_mut(e), &frames);
             }
             if let Some(m) = k.motion.as_mut() {
-                m.target = *remap.entry(m.target).or_insert_with(|| ElementId(s.doc.alloc_id()));
+                m.target = target.and_then(|i| k.elements.get(i)).map_or_else(|| ElementId(s.doc.alloc_id()), |e| e.id);
             }
             keys.push(Arc::new(k));
         }

@@ -982,10 +982,11 @@ fn duplicate(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(EngineError::State("nothing is selected".into()));
     }
     let copies: Vec<Element> = s.editable_keyframe()?.elements.iter().filter(|e| sel.contains(&e.id)).map(|e| (**e).clone()).collect();
+    let mut ids = crate::cmds_group::NewIds::default();
     let mut new_ids = Vec::new();
     let mut out = Vec::new();
     for mut e in copies {
-        e.id = ElementId(s.doc.alloc_id());
+        ids.renew(&mut s.doc, s.layer.0, &mut e, &(s.frame..s.frame + 1));
         e.transform = Affine::translate(dx, dy).mul(&e.transform);
         new_ids.push(e.id);
         out.push(Arc::new(e));
@@ -1313,6 +1314,7 @@ fn break_apart(s: &mut Session, _: &Value) -> Result<Value> {
         return Err(EngineError::State("nothing is selected".into()));
     }
     let library = s.doc.library.clone();
+    let mut ids = crate::cmds_group::NewIds::default();
     let mut fresh_ids = Vec::new();
     let kf_elements: Vec<Arc<Element>> = s.editable_keyframe()?.elements.clone();
     let mut out = Vec::new();
@@ -1378,7 +1380,7 @@ fn break_apart(s: &mut Session, _: &Value) -> Result<Value> {
         for layer in sym.timeline.layers.iter().rev() {
             for child in layer.keyframes.first().map(|k| k.elements.as_slice()).unwrap_or(&[]) {
                 let mut c = (**child).clone();
-                c.id = ElementId(s.doc.alloc_id());
+                ids.renew(&mut s.doc, s.layer.0, &mut c, &(s.frame..s.frame + 1));
                 c.transform = e.transform.mul(&child.transform);
                 c.color = e.color.nested(&child.color);
                 fresh_ids.push(c.id);

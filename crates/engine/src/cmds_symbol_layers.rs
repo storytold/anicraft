@@ -112,15 +112,28 @@ fn break_apart_to_layers(s: &mut Session, _: &Value) -> Result<Value> {
     head.parent = parent;
     head.keyframes.clear();
     made.push(Arc::new(head));
-    for l in copy.layers {
+    let keys = sym.timeline.layers.iter().flat_map(|l| l.keyframes.iter().map(move |k| (l.id.0, k)));
+    let mut ids = crate::cmds_group::NewIds::across(keys.flat_map(|(layer, k)| k.elements.iter().map(move |e| (layer, &**e, k.start + start..k.end() + start))));
+    for (l, from) in copy.layers.into_iter().zip(&sym.timeline.layers) {
+        let layer = from.id.0;
         let mut l = Arc::unwrap_or_clone(l);
         l.parent = l.parent.or(Some(folder));
-        for k in &mut l.keyframes {
+        for (k, from) in l.keyframes.iter_mut().zip(&from.keyframes) {
             let k = Arc::make_mut(k);
             k.start += start;
             let target = k.motion.as_ref().and_then(|m| m.target_index(&k.elements));
+            let frames = k.start..k.end();
+            // From the symbol's own artwork: `fresh_ids` renames an object but not what is inside
+            // a group, so one that is grouped on some keyframes only would become two.
+            k.elements.clone_from(&from.elements);
             for (i, e) in k.elements.iter_mut().enumerate() {
                 let e = Arc::make_mut(e);
+                ids.renew(&mut s.doc, layer, e, &frames);
+                if Some(i) == target
+                    && let Some(m) = &mut k.motion
+                {
+                    m.target = e.id;
+                }
                 if Some(i) == target
                     && let Some(m) = &mut k.motion
                     && !(even && m.place_scaled(a, anicraft_geom::Vec2::new(tx, ty)))

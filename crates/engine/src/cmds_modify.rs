@@ -219,8 +219,9 @@ fn paste_with(s: &mut Session, offset: Vec2, float: bool) -> Result<Value> {
     let mut all = Vec::new();
     let mut merged = false;
     let mut floating = Vec::new();
+    let mut ids = crate::cmds_group::NewIds::default();
     for (c, &layer) in copied.iter().zip(&targets) {
-        let (fresh, m) = s.with_layer(layer, |s| paste_layer(s, &c.elements, offset, float, &map))?;
+        let (fresh, m) = s.with_layer(layer, |s| paste_layer(s, c, offset, float, &map, &mut ids))?;
         merged |= m;
         if float {
             // The raw shapes among them: every pasted element that can merge.
@@ -253,17 +254,24 @@ fn paste_with(s: &mut Session, offset: Vec2, float: bool) -> Result<Value> {
     Ok(v)
 }
 
-/// Pastes `elements` moved by `offset` into the active layer's keyframe at the playhead; their
-/// new ids, and whether raw shapes merged. With `float` raw shapes go on top whole, like
-/// objects, so the new ids are in the order of `elements`.
+/// The frames of `layer`'s keyframe at `frame`.
+pub(crate) fn frames_at(s: &Session, layer: LayerId, frame: u32) -> std::ops::Range<u32> {
+    s.timeline().layer(layer).and_then(|l| l.keyframe_at(frame)).map_or(frame..frame + 1, |k| k.start..k.end())
+}
+
+/// Pastes the `copied` artwork moved by `offset` into the active layer's keyframe at the
+/// playhead; its new ids, and whether raw shapes merged. With `float` raw shapes go on top
+/// whole, like objects, so the new ids are in the order of its elements.
 /// `map`: what the Library items they use are called in this document (ADR 0112).
-pub(crate) fn paste_layer(s: &mut Session, elements: &[Element], offset: Vec2, float: bool, map: &crate::transfer::IdMap) -> Result<(Vec<ElementId>, bool)> {
+/// `ids`: the new ids of the whole paste, for one that goes on several layers or keyframes.
+pub(crate) fn paste_layer(s: &mut Session, copied: &ClipLayer, offset: Vec2, float: bool, map: &crate::transfer::IdMap, ids: &mut crate::cmds_group::NewIds) -> Result<(Vec<ElementId>, bool)> {
     let mut fresh = Vec::new();
     let mut out = Vec::new();
     let mut raw = Vec::new();
-    for e in elements.iter().cloned() {
+    let frames = frames_at(s, s.layer, s.frame);
+    for e in copied.elements.iter().cloned() {
         let mut e = e;
-        e.id = ElementId(s.doc.alloc_id());
+        ids.renew(&mut s.doc, copied.layer.0, &mut e, &frames);
         map.element(&mut e);
         e.transform = Affine::translate(offset.x, offset.y).mul(&e.transform);
         // Raw shapes go into the drawing where they land, cutting and joining what they touch

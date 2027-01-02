@@ -486,8 +486,12 @@ fn paste_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     let map = crate::transfer::bring(s, &clip.carried);
     let mut items = Vec::new();
     let mut keyframes: HashSet<(LayerId, u32)> = HashSet::new();
+    let mut ids = crate::cmds_group::NewIds::across(plan.iter().flat_map(|(layer, start, c)| {
+        let frames = crate::cmds_modify::frames_at(s, *layer, *start);
+        c.elements.iter().map(move |e| (c.layer.0, e, frames.clone()))
+    }));
     for (layer, start, c) in plan {
-        let (fresh, _) = at_keyframe(s, layer, start, |s| crate::cmds_modify::paste_layer(s, &c.elements, Vec2::ZERO, false, &map))?;
+        let (fresh, _) = at_keyframe(s, layer, start, |s| crate::cmds_modify::paste_layer(s, c, Vec2::ZERO, false, &map, &mut ids))?;
         keyframes.insert((layer, start));
         items.extend(fresh.into_iter().map(|element| FrameItem { layer, frame: start, element }));
     }
