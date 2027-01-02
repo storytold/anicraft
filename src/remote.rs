@@ -313,6 +313,13 @@ mod tests {
         loop {
             let mut app = window(ctx, dir, AgentSwitch::fixed(true, true));
             super::poll(&mut app, ctx);
+            // The link starts its server off this thread and reports `starting` meanwhile: poll, as
+            // the window's frames do, until it listens or says why not.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while super::agents_status(&app).is_some_and(|s| s.starting) && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                super::poll(&mut app, ctx);
+            }
             tries += 1;
             let token_failed = super::agents_status(&app).is_some_and(|s| s.port.is_none() && matches!(s.problem, Some(LinkProblem::TokenFile(_))));
             if !token_failed || tries == 3 {

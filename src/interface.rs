@@ -126,13 +126,13 @@ fn library_theme(t: Tokens) -> Option<craft::theme::ThemeDef> {
                 egui::Color32::TRANSPARENT
             },
         ),
-        (C::StatusBadFg, t.error),
+        (C::StatusBadText, t.error),
         (C::StatusBadBorder, t.error),
         (C::StatusBadSolid, t.danger),
-        (C::StatusGoodFg, t.ok),
+        (C::StatusGoodText, t.ok),
         (C::StatusGoodBorder, t.ok),
         (C::StatusGoodSolid, t.ok),
-        (C::AccentSolid, t.accent),
+        (C::AccentIndicator, t.accent),
         (C::AccentSoft, t.accent_dim),
         (C::AccentBorder, t.accent),
         (C::StateHover, t.hover),
@@ -149,8 +149,10 @@ fn library_theme(t: Tokens) -> Option<craft::theme::ThemeDef> {
     .collect();
     theme
         .shape
-        .get_or_insert(craft::theme::ShapeSeed { radius: None, radius_offset: None, button_radius: None, edge: None, knob: None, wells: None })
-        .button_radius = Some(t.rc());
+        .get_or_insert(craft::theme::ShapeSeed { radius: None, radius_offset: None, edge: None, knob: None, wells: None })
+        .radius
+        .get_or_insert(craft::theme::RadiusSeed { control: None, surface: None, window: None, panel: None, button: None, pill: None })
+        .button = Some(t.rc());
     theme.id = id;
     theme.name = "AniCraft".into();
     theme.pins = ModePins { dark: pins.clone(), light: pins };
@@ -740,7 +742,7 @@ mod tests {
             let tokens = craft::theme::resolve(&theme, appearance, None).tokens;
             assert_eq!(tokens.color(C::StatusBadBorder), Rgba(t.error.to_srgba_unmultiplied()), "{palette:?}: the invalid field");
             assert_eq!(tokens.color(C::StatusBadSolid), Rgba(t.danger.to_srgba_unmultiplied()), "{palette:?}: the destructive fill");
-            assert_eq!(tokens.color(C::StatusGoodFg), Rgba(t.ok.to_srgba_unmultiplied()), "{palette:?}: the success message");
+            assert_eq!(tokens.color(C::StatusGoodText), Rgba(t.ok.to_srgba_unmultiplied()), "{palette:?}: the success message");
             assert_eq!(tokens.color(C::StateTextSelection), Rgba(t.accent_dim.to_srgba_unmultiplied()), "{palette:?}: the selection fill");
             assert_eq!(tokens.color(C::StateTextSelectionInk), Rgba(t.text.to_srgba_unmultiplied()), "{palette:?}: the selected text");
         }

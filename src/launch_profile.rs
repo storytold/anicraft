@@ -98,10 +98,14 @@ mod tests {
     #[test]
     fn launcher_and_plain_version_queries_are_recognized() {
         let contract = craft_nightly::NIGHTLY_V1_CONTRACT;
+        let asked = craft_nightly::version_query_arguments(Path::new(absolute()));
+        assert!(parse_startup(BuildFlavor::NightlyV1, asked).unwrap().is_version_query());
         for flag in ["--version", "-V"] {
             assert!(parse_startup(BuildFlavor::NightlyV1, args(&[flag])).unwrap().is_version_query());
             assert!(parse_startup(BuildFlavor::Stable, args(&[flag])).unwrap().is_version_query());
-            assert!(parse_startup(BuildFlavor::NightlyV1, nightly(&[flag])).unwrap().is_version_query());
+            // What follows the Launcher's `--` is the person's own argument, a file name even when it
+            // reads as a flag; the Launcher asks for the version with `version_query_arguments`.
+            assert!(!parse_startup(BuildFlavor::NightlyV1, nightly(&[flag])).unwrap().is_version_query());
             assert!(
                 parse_startup(BuildFlavor::NightlyV1, args(&["--launch-profile", contract, "--profile-root", absolute(), flag]))
                     .unwrap()
